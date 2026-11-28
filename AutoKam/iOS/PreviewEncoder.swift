@@ -11,10 +11,11 @@ final class PreviewEncoder {
     private var busy = false
     private var lastRun: CFTimeInterval = 0
 
-    func encode(_ pixelBuffer: CVPixelBuffer, orientation: CGImagePropertyOrientation, mirrored: Bool, _ done: @escaping (Data) -> Void) {
+    func encode(_ pixelBuffer: CVPixelBuffer, orientation: CGImagePropertyOrientation, mirrored: Bool,
+                fps: Double = 15, size: Double = 720, _ done: @escaping (Data) -> Void) {
         let now = CACurrentMediaTime()
         lock.lock()
-        if busy || now - lastRun < 0.066 {
+        if busy || now - lastRun < 1 / max(fps, 1) {
             lock.unlock()
             return
         }
@@ -27,7 +28,7 @@ final class PreviewEncoder {
             if mirrored { image = image.oriented(.upMirrored) }
             let longest = max(image.extent.width, image.extent.height)
             if longest > 0 {
-                let scale = 720 / longest
+                let scale = CGFloat(size) / longest
                 image = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
             }
             if let space = CGColorSpace(name: CGColorSpace.sRGB),

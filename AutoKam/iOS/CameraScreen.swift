@@ -45,18 +45,21 @@ struct CameraScreen: View {
                 model.resetFocus()
             }
 
-            FocusReticle(focus: model.focus)
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
+            if model.settings.showFocusTarget {
+                FocusReticle(focus: model.focus)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+            }
 
             if model.settings.showLevel {
                 LevelIndicator(level: model.level)
             }
 
             if let zone = model.zoneScreenRect {
-                GestureZone(rect: zone, active: model.handInZone || model.gestureProgress != nil)
-                    .ignoresSafeArea()
-                    .allowsHitTesting(false)
+                GestureZone(rect: zone, active: model.handInZone || model.gestureProgress != nil) { newRect in
+                    model.setZone(newRect)
+                }
+                .ignoresSafeArea()
             }
 
             if model.isRecording {
@@ -75,7 +78,7 @@ struct CameraScreen: View {
                     HStack(spacing: 12) {
                         VStack(spacing: 10) {
                             topBar
-                            gestureStrip
+                            if model.settings.showGestureBar { gestureStrip }
                             noticeView
                             middle
                             toastView
@@ -88,7 +91,7 @@ struct CameraScreen: View {
                 } else {
                     VStack(spacing: 12) {
                         topBar
-                        gestureStrip
+                        if model.settings.showGestureBar { gestureStrip }
                         noticeView
                         middle
                         toastView
@@ -131,7 +134,7 @@ struct CameraScreen: View {
                     .foregroundStyle(.white)
             }
             HStack(spacing: 6) {
-                MicChip(meter: model.meter)
+                if model.settings.showMicChip { MicChip(meter: model.meter) }
                 if let mode = model.activeMode {
                     Text(mode.label)
                         .font(.caption.weight(.bold).monospacedDigit())
@@ -199,7 +202,7 @@ struct CameraScreen: View {
             }
             HStack {
                 Spacer()
-                VUMeter(meter: model.meter)
+                if model.settings.showVUMeter { VUMeter(meter: model.meter) }
             }
         }
         .frame(maxHeight: .infinity)
@@ -456,147 +459,261 @@ struct SettingsView: View {
     @ObservedObject var link: PhoneLink
     @ObservedObject var store: TakeStore
     @Environment(\.dismiss) private var dismiss
+    @State private var confirmReset = false
+
+    private var st: Binding<CaptureSettings> { $model.settings }
 
     var body: some View {
         NavigationStack {
             Form {
+                computer
+                gestures
+                countIn
+                takes
+                video
+                focus
+                sound
+                screen
+                liveView
+                storage
                 Section {
-                    if link.macs.isEmpty {
-                        HStack {
-                            ProgressView()
-                            Text("Looking for AutoKam on your Mac…")
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    ForEach(link.macs) { mac in
-                        Button { link.choose(mac) } label: {
-                            HStack {
-                                Image(systemName: "desktopcomputer")
-                                Text(mac.name)
-                                Spacer()
-                                if link.connectedName == mac.name {
-                                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                                } else if link.connectingName == mac.name {
-                                    ProgressView()
-                                }
-                            }
-                        }
-                        .foregroundStyle(.primary)
-                    }
-                } header: {
-                    Text("Computer")
-                } footer: {
-                    Text("Open AutoKam on your Mac. Both devices need Wi-Fi turned on; they don't have to be on the same network.")
-                }
-
-                Section("Session") {
-                    LabeledContent("Folder on Mac", value: model.sessionName.isEmpty ? "—" : model.sessionName)
-                    LabeledContent("Next take", value: String(format: "%03d", model.currentNumber))
-                }
-
-                Section {
-                    Toggle("Hand gestures", isOn: $model.settings.gesturesEnabled)
-                    Picker("Gesture mode", selection: $model.settings.gestureMode) {
-                        ForEach(GestureMode.allCases) { mode in
-                            Text(mode.label).tag(mode)
-                        }
-                    }
-                    .disabled(!model.settings.gesturesEnabled)
-                    if model.settings.gestureMode == .corner {
-                        Picker("Corner", selection: $model.settings.cornerSide) {
-                            ForEach(CornerSide.allCases) { side in
-                                Text(side.label).tag(side)
-                            }
-                        }
-                    }
-                    ForEach(HandGesture.allCases, id: \.self) { gesture in
-                        Toggle("\(gesture.emoji)  \(gesture.meaning)", isOn: Binding(
-                            get: { model.isGestureOn(gesture) },
-                            set: { model.setGesture(gesture, on: $0) }
-                        ))
-                        .font(.subheadline)
-                        .disabled(!model.settings.gesturesEnabled)
-                    }
-                    Picker("Countdown", selection: $model.settings.countdown) {
-                        Text("Off").tag(0)
-                        Text("3 seconds").tag(3)
-                        Text("5 seconds").tag(5)
-                    }
-                    Picker("Sensitivity", selection: $model.settings.gestureSpeed) {
-                        ForEach(GestureSpeed.allCases) { speed in
-                            Text(speed.label).tag(speed)
-                        }
-                    }
-                    Toggle("Count-in beeps", isOn: $model.settings.countInBeeps)
-                    // The "recognised" beep always plays.
-                    Toggle("Show what it sees", isOn: $model.settings.gestureDebug)
-                    Toggle("Cut the gesture off kept takes", isOn: $model.settings.trimGesture)
-                } header: {
-                    Text("Gestures")
-                } footer: {
-                    Text("Corner (default): hold the gesture with one hand inside the box in the top corner for one second — a double beep says it registered. Hands anywhere else are ignored. Both hands: both hands make the same shape at once. Anywhere: one hand, anywhere (most likely to fire by accident).\nSensitivity: High reacts fastest and accepts looser shapes; Low needs a clear pose held longer. Medium is the default. The hand has to stay still while it's read, so talking with your hands doesn't count. Tap the gesture bar on the camera screen to pause gestures.\n✋ Open hand: start — or, while recording, goofed: redo this segment.\n✊ Fist: cut — keep this take and count in the next segment.\n👍 Thumbs up: keep this take and stop.\n✌️ Peace sign: stop without keeping.\nRetakes and cuts always count in at least 2 seconds.")
-                }
-
-                Section {
-                    Toggle("Warn when the external mic isn't connected", isOn: $model.settings.warnNoExternalMic)
-                } header: {
-                    Text("Sound")
-                } footer: {
-                    Text("A small note also appears if a take starts and no sound is coming in.")
-                }
-
-                Section("Video") {
-                    Picker("Camera", selection: $model.settings.frontCamera) {
-                        Text("Front (selfie)").tag(true)
-                        Text("Back").tag(false)
-                    }
-                    .disabled(model.phase != .idle)
-                    Picker("Resolution", selection: $model.settings.uhd) {
-                        Text("4K").tag(true)
-                        Text("1080p HD").tag(false)
-                    }
-                    .disabled(model.phase != .idle)
-                    Picker("Frame rate", selection: $model.settings.fps) {
-                        Text("60 fps").tag(60)
-                        Text("30 fps").tag(30)
-                    }
-                    .disabled(model.phase != .idle)
-                    Picker("Quality", selection: $model.settings.quality) {
-                        ForEach(VideoQuality.allCases) { quality in
-                            Text(quality.label).tag(quality)
-                        }
-                    }
-                    if let mode = model.activeMode {
-                        LabeledContent("Camera is running", value: mode.label)
-                    }
-                    Toggle("Smaller files (HEVC)", isOn: $model.settings.hevc)
-                    Toggle("Live view on Mac", isOn: $model.settings.sendPreview)
-                    Toggle("Show level", isOn: $model.settings.showLevel)
-                    Toggle("Focus on things I hold up", isOn: $model.settings.focusOnShownObjects)
-                }
-
-                Section {
-                    Toggle("Delete from iPhone once on Mac", isOn: $model.settings.deleteAfterTransfer)
-                    LabeledContent("Waiting to send", value: "\(store.pendingCount)")
-                    Button("Send waiting takes now") { model.retryTransfers() }
                     Button("Show the walkthrough") {
                         dismiss()
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { model.showWalkthrough = true }
                     }
-                        .disabled(!link.isConnected || store.pendingCount == 0)
-                } header: {
-                    Text("Storage")
-                } footer: {
-                    Text("Takes are streamed to the Mac while you record. Anything that couldn't be sent is kept here and sent as soon as the Mac is back.")
+                    Button("Reset all settings", role: .destructive) { confirmReset = true }
                 }
             }
-            .navigationTitle("AutoKam")
+            .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
+            .confirmationDialog("Reset every setting to its default?", isPresented: $confirmReset, titleVisibility: .visible) {
+                Button("Reset", role: .destructive) { model.resetAllSettings() }
+            }
+        }
+    }
+
+    // MARK: Sections
+
+    private var computer: some View {
+        Section {
+            if link.macs.isEmpty {
+                HStack {
+                    ProgressView()
+                    Text("Looking for AutoKam on your Mac…").foregroundStyle(.secondary)
                 }
             }
+            ForEach(link.macs) { mac in
+                Button { link.choose(mac) } label: {
+                    HStack {
+                        Image(systemName: "desktopcomputer")
+                        Text(mac.name)
+                        Spacer()
+                        if link.connectedName == mac.name {
+                            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                        } else if link.connectingName == mac.name {
+                            ProgressView()
+                        }
+                    }
+                }
+                .foregroundStyle(.primary)
+            }
+            LabeledContent("Session folder", value: model.sessionName.isEmpty ? "—" : model.sessionName)
+        } header: {
+            Text("Computer")
+        } footer: {
+            Text("Open AutoKam on the Mac. Both need Wi‑Fi on; the same network is fastest.")
+        }
+    }
+
+    private var gestures: some View {
+        Section {
+            Toggle("Hand gestures", isOn: st.gesturesEnabled)
+            Picker("Mode", selection: st.gestureMode) {
+                ForEach(GestureMode.allCases) { Text($0.label).tag($0) }
+            }
+            if model.settings.gestureMode == .corner {
+                Button("Put the gesture box back in the top right") { model.settings.resetZone() }
+            }
+            SliderRow(title: "Hold for", value: st.holdSeconds, range: 0.2 ... 2.5, step: 0.05, format: "%.2f s")
+            ForEach(HandGesture.allCases, id: \.self) { gesture in
+                Toggle("\(gesture.emoji)  \(gesture.meaning)", isOn: Binding(
+                    get: { model.isGestureOn(gesture) },
+                    set: { model.setGesture(gesture, on: $0) }
+                ))
+                .font(.subheadline)
+            }
+            HStack {
+                Text("Shape preset")
+                Spacer()
+                ForEach(GesturePreset.allCases) { preset in
+                    Button(preset.label) { model.applyPreset(preset) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                }
+            }
+            DisclosureGroup("Fine tuning") {
+                SliderRow(title: "Joint certainty", value: st.jointConfidence, range: 0.05 ... 0.8, step: 0.01, format: "%.2f")
+                SliderRow(title: "Straight finger ≥", value: st.straightAngle, range: 110 ... 175, step: 1, format: "%.0f°")
+                SliderRow(title: "Folded finger ≤", value: st.bentAngle, range: 80 ... 160, step: 1, format: "%.0f°")
+                SliderRow(title: "Hand may lean", value: st.maxTilt, range: 20 ... 90, step: 1, format: "%.0f°")
+                SliderRow(title: "Allowed drift", value: st.stillness, range: 0.2 ... 2.5, step: 0.05, format: "%.2f hands")
+                SliderRow(title: "Frames needed", value: intBinding(st.minFrames), range: 1 ... 12, step: 1, format: "%.0f")
+                SliderRow(title: "Pause between gestures", value: st.cooldownSeconds, range: 0.3 ... 4, step: 0.1, format: "%.1f s")
+                SliderRow(title: "Ignore gestures after a take starts", value: st.lockoutSeconds, range: 0 ... 3, step: 0.1, format: "%.1f s")
+            }
+            Toggle("Show what it sees", isOn: st.gestureDebug)
+        } header: {
+            Text("Gestures")
+        } footer: {
+            Text("In the corner mode, drag the box on the camera screen to move it and its round handle to resize it. ✋ start / redo · ✊ cut · 👍 keep · ✌️ stop.")
+        }
+    }
+
+    private var countIn: some View {
+        Section("Count-in and beeps") {
+            Stepper("Count-in: \(model.settings.countdown == 0 ? "off" : "\(model.settings.countdown) s")",
+                    value: st.countdown, in: 0 ... 10)
+            Stepper("After a retake or cut: at least \(model.settings.minCountIn) s", value: st.minCountIn, in: 0 ... 10)
+            Toggle("Count-in beeps", isOn: st.countInBeeps)
+            Toggle("Beep when a gesture registers", isOn: st.confirmBeep)
+            SliderRow(title: "Beep volume", value: st.beepVolume, range: 0 ... 1, step: 0.05, format: "%.0f%%", scale: 100)
+        }
+    }
+
+    private var takes: some View {
+        Section("Takes") {
+            Toggle("Cut the gesture off kept takes", isOn: st.trimGesture)
+            if model.settings.trimGesture {
+                SliderRow(title: "Cut this much before it", value: st.trimOffset, range: 0 ... 2, step: 0.05, format: "%.2f s")
+            }
+            HStack {
+                Text("Segment")
+                Spacer()
+                Button { model.changeSegment(by: -1) } label: { Image(systemName: "minus.circle") }
+                    .disabled(model.segment <= 1)
+                Text("\(model.segment)").monospacedDigit().frame(minWidth: 28)
+                Button { model.changeSegment(by: 1) } label: { Image(systemName: "plus.circle") }
+            }
+            .buttonStyle(.borderless)
+        }
+    }
+
+    private var video: some View {
+        Section("Video") {
+            Picker("Shape", selection: $model.orientationMode) {
+                ForEach(OrientationMode.allCases) { Text($0.label).tag($0) }
+            }
+            .disabled(model.phase != .idle)
+            Picker("Camera", selection: st.frontCamera) {
+                Text("Front (selfie)").tag(true)
+                Text("Back").tag(false)
+            }
+            .disabled(model.phase != .idle)
+            Picker("Resolution", selection: st.uhd) {
+                Text("4K").tag(true)
+                Text("1080p HD").tag(false)
+            }
+            .disabled(model.phase != .idle)
+            Picker("Frame rate", selection: st.fps) {
+                Text("60 fps").tag(60)
+                Text("30 fps").tag(30)
+            }
+            .disabled(model.phase != .idle)
+            Picker("Quality", selection: st.quality) {
+                ForEach(VideoQuality.allCases) { Text($0.label).tag($0) }
+            }
+            Toggle("Smaller files (HEVC)", isOn: st.hevc)
+            Toggle("Mirror the front camera on this screen", isOn: st.mirrorPreview)
+            if let mode = model.activeMode {
+                LabeledContent("Camera is running", value: mode.label)
+            }
+        }
+    }
+
+    private var focus: some View {
+        Section {
+            Toggle("Show the focus target", isOn: st.showFocusTarget)
+            Toggle("Focus on things I hold up", isOn: st.focusOnShownObjects)
+            if model.settings.focusOnShownObjects {
+                SliderRow(title: "Hold steady for", value: st.objectHoldSeconds, range: 0.1 ... 2, step: 0.05, format: "%.2f s")
+                SliderRow(title: "Back to the face after", value: st.objectReleaseSeconds, range: 0.2 ... 3, step: 0.1, format: "%.1f s")
+            }
+        } header: {
+            Text("Focus")
+        } footer: {
+            Text("Tap the picture to focus there; hold a finger down to go back to automatic.")
+        }
+    }
+
+    private var sound: some View {
+        Section("Sound") {
+            Toggle("Warn when the external mic isn't connected", isOn: st.warnNoExternalMic)
+            SliderRow(title: "\"No sound\" below", value: st.silenceThreshold, range: -90 ... -30, step: 1, format: "%.0f dB")
+            SliderRow(title: "Warn after", value: st.silenceSeconds, range: 1 ... 15, step: 0.5, format: "%.1f s")
+        }
+    }
+
+    private var screen: some View {
+        Section("On screen") {
+            Toggle("Level", isOn: st.showLevel)
+            Toggle("Sound meter", isOn: st.showVUMeter)
+            Toggle("Mic name", isOn: st.showMicChip)
+            Toggle("Gesture bar", isOn: st.showGestureBar)
+        }
+    }
+
+    private var liveView: some View {
+        Section("Live view on the Mac") {
+            Toggle("Send live view", isOn: st.sendPreview)
+            if model.settings.sendPreview {
+                SliderRow(title: "Frames per second", value: st.previewFPS, range: 2 ... 30, step: 1, format: "%.0f")
+                Picker("Size", selection: st.previewSize) {
+                    Text("Small (480)").tag(480.0)
+                    Text("Medium (720)").tag(720.0)
+                    Text("Large (1080)").tag(1080.0)
+                }
+            }
+        }
+    }
+
+    private var storage: some View {
+        Section {
+            Toggle("Delete from iPhone once on Mac", isOn: st.deleteAfterTransfer)
+            LabeledContent("Waiting to send", value: "\(store.pendingCount)")
+            Button("Send waiting takes now") { model.retryTransfers() }
+                .disabled(!link.isConnected || store.pendingCount == 0)
+        } header: {
+            Text("Storage")
+        } footer: {
+            Text("Each take goes to the Mac as soon as it stops. Anything that couldn't be sent is kept here and sent when the Mac is back.")
+        }
+    }
+
+    private func intBinding(_ binding: Binding<Int>) -> Binding<Double> {
+        Binding(get: { Double(binding.wrappedValue) }, set: { binding.wrappedValue = Int($0.rounded()) })
+    }
+}
+
+/// A labelled slider with its value shown.
+struct SliderRow: View {
+    let title: String
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    let step: Double
+    let format: String
+    var scale: Double = 1
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(title)
+                Spacer()
+                Text(String(format: format, value * scale)).monospacedDigit().foregroundStyle(.secondary)
+            }
+            Slider(value: $value, in: range, step: step)
         }
     }
 }
