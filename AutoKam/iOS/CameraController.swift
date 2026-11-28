@@ -77,6 +77,14 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             session.beginConfiguration()
             if !configured {
                 configured = true
+                // Our own audio session so beeps come out of the speaker (not the earpiece),
+                // play with the ringer on silent, and don't interrupt recording.
+                session.automaticallyConfiguresApplicationAudioSession = false
+                let audio = AVAudioSession.sharedInstance()
+                try? audio.setCategory(.playAndRecord, mode: .videoRecording,
+                                       options: [.defaultToSpeaker, .allowBluetoothA2DP])
+                try? audio.setAllowHapticsAndSystemSoundsDuringRecording(true)
+                try? audio.setActive(true)
                 if let mic = AVCaptureDevice.default(for: .audio),
                    let micInput = try? AVCaptureDeviceInput(device: mic), session.canAddInput(micInput) {
                     session.addInput(micInput)

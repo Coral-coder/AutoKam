@@ -23,7 +23,7 @@ struct GestureTuning {
     static let medium = GestureTuning(hold: 0.4, jointConfidence: 0.25, straight: 148, bent: 122,
                                       maxTilt: 65, stillness: 0.7, minFrames: 4)
     /// For the gesture corner: as loose as it gets, since only a hand in the corner is read.
-    static let corner = GestureTuning(hold: 0.25, jointConfidence: 0.12, straight: 128, bent: 140,
+    static let corner = GestureTuning(hold: 1.0, jointConfidence: 0.12, straight: 128, bent: 140,
                                       maxTilt: 85, stillness: 1.3, minFrames: 3)
     static let low = GestureTuning(hold: 0.6, jointConfidence: 0.35, straight: 158, bent: 110,
                                    maxTilt: 50, stillness: 0.5, minFrames: 6)
@@ -161,7 +161,9 @@ final class GestureDetector {
 
     private func hold(for gesture: HandGesture) -> Double {
         // A hand passes through a fist on its way to a thumbs-up, so a fist needs a bit longer.
-        gesture == .fist ? tuning.hold * 1.3 : tuning.hold
+        // Outside the corner a hand passes through a fist on its way to a thumbs-up, so a fist
+        // needs a bit longer there; in the corner every gesture is the same full second.
+        (gesture == .fist && tuning.hold < 1) ? tuning.hold * 1.3 : tuning.hold
     }
 
     private func reset() {

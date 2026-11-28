@@ -528,12 +528,13 @@ struct SettingsView: View {
                         }
                     }
                     Toggle("Count-in beeps", isOn: $model.settings.countInBeeps)
+                    // The "recognised" beep always plays.
                     Toggle("Show what it sees", isOn: $model.settings.gestureDebug)
                     Toggle("Cut the gesture off kept takes", isOn: $model.settings.trimGesture)
                 } header: {
                     Text("Gestures")
                 } footer: {
-                    Text("Corner (default, most forgiving): make the gesture with one hand inside the box drawn in the top corner of the screen; hands anywhere else are ignored. Both hands: both hands make the same shape at once. Anywhere: one hand, anywhere (most likely to fire by accident).\nSensitivity: High reacts fastest and accepts looser shapes; Low needs a clear pose held longer. Medium is the default. The hand has to stay still while it's read, so talking with your hands doesn't count. Tap the gesture bar on the camera screen to pause gestures.\n✋ Open hand: start — or, while recording, goofed: redo this segment.\n✊ Fist: cut — keep this take and count in the next segment.\n👍 Thumbs up: keep this take and stop.\n✌️ Peace sign: stop without keeping.\nRetakes and cuts always count in at least 2 seconds.")
+                    Text("Corner (default): hold the gesture with one hand inside the box in the top corner for one second — a double beep says it registered. Hands anywhere else are ignored. Both hands: both hands make the same shape at once. Anywhere: one hand, anywhere (most likely to fire by accident).\nSensitivity: High reacts fastest and accepts looser shapes; Low needs a clear pose held longer. Medium is the default. The hand has to stay still while it's read, so talking with your hands doesn't count. Tap the gesture bar on the camera screen to pause gestures.\n✋ Open hand: start — or, while recording, goofed: redo this segment.\n✊ Fist: cut — keep this take and count in the next segment.\n👍 Thumbs up: keep this take and stop.\n✌️ Peace sign: stop without keeping.\nRetakes and cuts always count in at least 2 seconds.")
                 }
 
                 Section {

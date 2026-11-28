@@ -30,7 +30,7 @@ enum Walkthrough {
             "A small yellow note appears if the external mic isn't connected, or if a take starts and no sound is coming in. Tap it to hide it for a couple of minutes.",
         ]),
         WalkthroughPage(symbol: "hand.raised.fill", title: "4 · Hand gestures — in the corner", lines: [
-            "A box is drawn in the top corner of the camera screen. Make the gesture with one hand inside that box and hold it still for a moment. Hands anywhere else — holding a product or a mirror, talking — are ignored.",
+            "A box is drawn in the top corner of the camera screen. Make the gesture with one hand inside that box and hold it for one second — you'll hear a double beep when it registers. Hands anywhere else — holding a product or a mirror, talking — are ignored.",
             "✋  Open hand: start recording. While recording it means \"goofed\": that take is tossed and the same segment counts in again.",
             "✊  Fist: cut. This take is kept, then the next segment counts in, so there's time to drop your hand.",
             "👍  Thumbs up: keep this take and stop.",

@@ -281,6 +281,7 @@ final class CameraAppModel: ObservableObject {
     let meter = AudioMeter()
     let focus = FocusTracker()
     let level = LevelMeter()
+    private let beeper = Beeper()
 
     let camera = CameraController()
     let link = PhoneLink()
@@ -928,7 +929,7 @@ final class CameraAppModel: ObservableObject {
 
     private func showRecognized(_ gesture: HandGesture, action: String) {
         // Heard and seen the instant it registers, so she can drop her hand.
-        if settings.countInBeeps { AudioServicesPlaySystemSound(1016) }
+        beeper.play(.confirm) // always: she needs to hear that it registered
         flash(.green)
         recognizedWork?.cancel()
         recognized = RecognizedGesture(gesture: gesture, action: action)
@@ -940,7 +941,7 @@ final class CameraAppModel: ObservableObject {
 
     private func beep() {
         guard settings.countInBeeps else { return }
-        AudioServicesPlaySystemSound(1057)
+        beeper.play(.tick)
     }
 
     private func handle(_ message: Message, _ payload: Data) {
