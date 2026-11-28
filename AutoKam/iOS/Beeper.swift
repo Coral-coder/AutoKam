@@ -13,8 +13,9 @@ final class Beeper {
         players[.confirm] = Self.player(tones: [(1320, 0.09), (0, 0.05), (1760, 0.12)])
     }
 
-    func play(_ sound: Sound) {
+    func play(_ sound: Sound, volume: Double = 1) {
         guard let player = players[sound] else { return }
+        player.volume = Float(min(max(volume, 0), 1))
         player.currentTime = 0
         player.play()
     }

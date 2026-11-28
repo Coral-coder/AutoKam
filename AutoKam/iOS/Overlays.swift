@@ -38,16 +38,23 @@ struct FocusReticle: View {
     }
 }
 
-/// The corner where one-hand gestures are read. Lights up when a hand is in it.
+/// The box where one-hand gestures are read. Lights up when a hand is in it. Drag it to move
+/// it; drag the round handle to resize it.
 struct GestureZone: View {
     let rect: CGRect
     let active: Bool
+    var onChange: (CGRect) -> Void
+
+    @State private var move = CGSize.zero
+    @State private var resize = CGSize.zero
 
     var body: some View {
-        GeometryReader { _ in
+        GeometryReader { geo in
+            let handleOnLeft = rect.midX > geo.size.width / 2
+            let shown = current(handleOnLeft: handleOnLeft)
             ZStack(alignment: .top) {
                 RoundedRectangle(cornerRadius: 14)
-                    .fill(active ? Color.green.opacity(0.18) : Color.clear)
+                    .fill(active ? Color.green.opacity(0.18) : Color.white.opacity(0.001))
                 RoundedRectangle(cornerRadius: 14)
                     .strokeBorder(active ? Color.green : Color.white.opacity(0.7),
                                   style: StrokeStyle(lineWidth: active ? 3 : 2, dash: active ? [] : [8, 6]))
@@ -57,10 +64,51 @@ struct GestureZone: View {
                     .shadow(color: .black.opacity(0.6), radius: 1)
                     .padding(.top, 6)
             }
-            .frame(width: rect.width, height: rect.height)
-            .position(x: rect.midX, y: rect.midY)
+            .frame(width: shown.width, height: shown.height)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 8)
+                    .onChanged { move = $0.translation }
+                    .onEnded { value in
+                        move = .zero
+                        onChange(rect.offsetBy(dx: value.translation.width, dy: value.translation.height))
+                    }
+            )
+            .overlay(alignment: handleOnLeft ? .bottomLeading : .bottomTrailing) {
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: 22, height: 22)
+                    .overlay(Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 10, weight: .bold)).foregroundStyle(.black))
+                    .shadow(radius: 2)
+                    .offset(x: handleOnLeft ? -8 : 8, y: 8)
+                    .gesture(
+                        DragGesture(minimumDistance: 1)
+                            .onChanged { resize = $0.translation }
+                            .onEnded { _ in
+                                let final = current(handleOnLeft: handleOnLeft)
+                                resize = .zero
+                                onChange(final)
+                            }
+                    )
+            }
+            .position(x: shown.midX, y: shown.midY)
             .animation(.easeOut(duration: 0.15), value: active)
         }
+    }
+
+    private func current(handleOnLeft: Bool) -> CGRect {
+        var r = rect.offsetBy(dx: move.width, dy: move.height)
+        if handleOnLeft {
+            r.origin.x += resize.width
+            r.size.width -= resize.width
+        } else {
+            r.size.width += resize.width
+        }
+        r.size.height += resize.height
+        r.size.width = max(r.size.width, 70)
+        r.size.height = max(r.size.height, 70)
+        return r
     }
 }
 

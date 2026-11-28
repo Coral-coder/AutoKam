@@ -71,6 +71,12 @@ final class GestureDetector {
     /// Gestures need both hands making the same shape at once. One hand on its own (holding
     /// something, talking) can't trigger anything.
     var requireBothHands = true
+    /// Seconds after a gesture fires before another can start.
+    var cooldown: Double = 1.5
+    /// How long a hand holding something up must be steady before focus moves to it, and how
+    /// long after the hand leaves before focus goes back.
+    var objectHold: Double = 0.5
+    var objectRelease: Double = 0.7
     /// When set, a one-hand gesture only counts inside this part of the frame (upright picture,
     /// 0–1, y up). Hands anywhere else are ignored.
     var zone: CGRect?
@@ -161,9 +167,7 @@ final class GestureDetector {
 
     private func hold(for gesture: HandGesture) -> Double {
         // A hand passes through a fist on its way to a thumbs-up, so a fist needs a bit longer.
-        // Outside the corner a hand passes through a fist on its way to a thumbs-up, so a fist
-        // needs a bit longer there; in the corner every gesture is the same full second.
-        (gesture == .fist && tuning.hold < 1) ? tuning.hold * 1.3 : tuning.hold
+        tuning.hold
     }
 
     private func reset() {
@@ -204,7 +208,7 @@ final class GestureDetector {
             let seenAt = firstSeen
             let gesture = sighting.gesture
             reset()
-            cooldownUntil = now + 1.5
+            cooldownUntil = now + cooldown
             report(nil)
             DispatchQueue.main.async { self.onGesture?(gesture, seenAt) }
         } else {
@@ -226,7 +230,7 @@ final class GestureDetector {
                     reportShowing(shown.point, aspect: aspect)
                 }
             } else if let anchor = showingAnchor, Hand.d(anchor, shown.point) < shown.scale * 0.5 {
-                if now - showingSince > 0.5 {
+                if now - showingSince > objectHold {
                     showingActive = true
                     lastShownPoint = shown.point
                     reset()
@@ -241,7 +245,7 @@ final class GestureDetector {
             showingAnchor = nil
         }
         // Done showing once the hand has left the frame.
-        if showingActive && now - lastHandSeen > 0.7 {
+        if showingActive && now - lastHandSeen > objectRelease {
             showingActive = false
             showingAnchor = nil
             lastShownPoint = nil

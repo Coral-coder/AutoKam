@@ -68,59 +68,159 @@ enum VideoQuality: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+/// Starting points for the gesture shape thresholds.
+enum GesturePreset: String, CaseIterable, Identifiable {
+    case loose, medium, strict
+    var id: String { rawValue }
+    var label: String { rawValue.capitalized }
+}
+
+/// Every setting the app has. Older saved settings are missing newer keys; those get the
+/// default, everything else is kept.
 struct CaptureSettings: Codable, Equatable {
+    // Gestures
     var gesturesEnabled = true
+    var gestureMode = GestureMode.corner
+    var disabledGestures: [String] = []
+    /// The gesture box, as a share of the picture as it appears on screen (origin top-left).
+    var zoneX = 0.55, zoneY = 0.0, zoneW = 0.45, zoneH = 0.4
+    var holdSeconds = 1.0
+    var jointConfidence = 0.12
+    var straightAngle = 128.0
+    var bentAngle = 140.0
+    var maxTilt = 85.0
+    var stillness = 1.3
+    var minFrames = 3
+    var cooldownSeconds = 1.5
+    var lockoutSeconds = 0.8
+    var gestureDebug = false
+    // Count-in and beeps
     var countdown = 3
+    var minCountIn = 2
+    var countInBeeps = true
+    var confirmBeep = true
+    var beepVolume = 1.0
+    // Takes
+    var trimGesture = true
+    var trimOffset = 0.4
+    var deleteAfterTransfer = true
+    // Video
+    var frontCamera = true
     var uhd = true
     var fps = 60
     var quality = VideoQuality.high
     var hevc = true
-    var trimGesture = true
-    var deleteAfterTransfer = true
-    var frontCamera = true
-    var sendPreview = true
-    var gestureSpeed = GestureSpeed.normal
-    /// Gestures switched off (raw values).
-    var disabledGestures: [String] = []
-    var countInBeeps = true
-    var warnNoExternalMic = true
-    var showLevel = true
+    var mirrorPreview = true
+    // Focus
     var focusOnShownObjects = true
-    var gestureDebug = false
-    var gestureMode = GestureMode.corner
-    var cornerSide = CornerSide.right
+    var objectHoldSeconds = 0.5
+    var objectReleaseSeconds = 0.7
+    var showFocusTarget = true
+    // Sound
+    var warnNoExternalMic = true
+    var silenceThreshold = -65.0
+    var silenceSeconds = 4.0
+    // On screen
+    var showLevel = true
+    var showVUMeter = true
+    var showGestureBar = true
+    var showMicChip = true
+    // Live view on the Mac
+    var sendPreview = true
+    var previewFPS = 15.0
+    var previewSize = 720.0
+    // Older key kept so old settings still load.
+    var gestureSpeed = GestureSpeed.normal
 
     init() {}
 
-    // Settings saved by an older version are missing the newer keys; keep what's there.
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = CaptureSettings()
-        gesturesEnabled = try c.decodeIfPresent(Bool.self, forKey: .gesturesEnabled) ?? d.gesturesEnabled
-        countdown = try c.decodeIfPresent(Int.self, forKey: .countdown) ?? d.countdown
-        uhd = try c.decodeIfPresent(Bool.self, forKey: .uhd) ?? d.uhd
-        fps = try c.decodeIfPresent(Int.self, forKey: .fps) ?? d.fps
-        quality = try c.decodeIfPresent(VideoQuality.self, forKey: .quality) ?? d.quality
-        // Before the quality settings existed everything ran at 1080p 30; start at 4K 60.
-        if try c.decodeIfPresent(Int.self, forKey: .fps) == nil { uhd = true }
-        hevc = try c.decodeIfPresent(Bool.self, forKey: .hevc) ?? d.hevc
-        trimGesture = try c.decodeIfPresent(Bool.self, forKey: .trimGesture) ?? d.trimGesture
-        deleteAfterTransfer = try c.decodeIfPresent(Bool.self, forKey: .deleteAfterTransfer) ?? d.deleteAfterTransfer
-        frontCamera = try c.decodeIfPresent(Bool.self, forKey: .frontCamera) ?? d.frontCamera
-        sendPreview = try c.decodeIfPresent(Bool.self, forKey: .sendPreview) ?? d.sendPreview
-        gestureSpeed = try c.decodeIfPresent(GestureSpeed.self, forKey: .gestureSpeed) ?? d.gestureSpeed
-        disabledGestures = try c.decodeIfPresent([String].self, forKey: .disabledGestures) ?? d.disabledGestures
-        // Builds before the stricter recognizer defaulted to Quick, which fired far too easily.
-        if try c.decodeIfPresent([String].self, forKey: .disabledGestures) == nil, gestureSpeed == .quick {
-            gestureSpeed = .normal
+        func v<T: Decodable>(_ key: CodingKeys, _ fallback: T) -> T {
+            ((try? c.decodeIfPresent(T.self, forKey: key)) ?? nil) ?? fallback
         }
-        countInBeeps = try c.decodeIfPresent(Bool.self, forKey: .countInBeeps) ?? d.countInBeeps
-        warnNoExternalMic = try c.decodeIfPresent(Bool.self, forKey: .warnNoExternalMic) ?? d.warnNoExternalMic
-        showLevel = try c.decodeIfPresent(Bool.self, forKey: .showLevel) ?? d.showLevel
-        focusOnShownObjects = try c.decodeIfPresent(Bool.self, forKey: .focusOnShownObjects) ?? d.focusOnShownObjects
-        gestureDebug = try c.decodeIfPresent(Bool.self, forKey: .gestureDebug) ?? d.gestureDebug
-        gestureMode = try c.decodeIfPresent(GestureMode.self, forKey: .gestureMode) ?? d.gestureMode
-        cornerSide = try c.decodeIfPresent(CornerSide.self, forKey: .cornerSide) ?? d.cornerSide
+        gesturesEnabled = v(.gesturesEnabled, d.gesturesEnabled)
+        gestureMode = v(.gestureMode, d.gestureMode)
+        disabledGestures = v(.disabledGestures, d.disabledGestures)
+        zoneX = v(.zoneX, d.zoneX); zoneY = v(.zoneY, d.zoneY); zoneW = v(.zoneW, d.zoneW); zoneH = v(.zoneH, d.zoneH)
+        if c.contains(.zoneX) == false, let legacy = try? decoder.container(keyedBy: LegacyKeys.self),
+           (try? legacy.decodeIfPresent(String.self, forKey: .cornerSide)) == "left" {
+            zoneX = 0 // the earlier top-left corner choice
+        }
+        holdSeconds = v(.holdSeconds, d.holdSeconds)
+        jointConfidence = v(.jointConfidence, d.jointConfidence)
+        straightAngle = v(.straightAngle, d.straightAngle)
+        bentAngle = v(.bentAngle, d.bentAngle)
+        maxTilt = v(.maxTilt, d.maxTilt)
+        stillness = v(.stillness, d.stillness)
+        minFrames = v(.minFrames, d.minFrames)
+        cooldownSeconds = v(.cooldownSeconds, d.cooldownSeconds)
+        lockoutSeconds = v(.lockoutSeconds, d.lockoutSeconds)
+        gestureDebug = v(.gestureDebug, d.gestureDebug)
+        countdown = v(.countdown, d.countdown)
+        minCountIn = v(.minCountIn, d.minCountIn)
+        countInBeeps = v(.countInBeeps, d.countInBeeps)
+        confirmBeep = v(.confirmBeep, d.confirmBeep)
+        beepVolume = v(.beepVolume, d.beepVolume)
+        trimGesture = v(.trimGesture, d.trimGesture)
+        trimOffset = v(.trimOffset, d.trimOffset)
+        deleteAfterTransfer = v(.deleteAfterTransfer, d.deleteAfterTransfer)
+        frontCamera = v(.frontCamera, d.frontCamera)
+        uhd = v(.uhd, d.uhd)
+        fps = v(.fps, d.fps)
+        if c.contains(.fps) == false { uhd = true } // older builds ran at 1080p 30; start at 4K 60
+        quality = v(.quality, d.quality)
+        hevc = v(.hevc, d.hevc)
+        mirrorPreview = v(.mirrorPreview, d.mirrorPreview)
+        focusOnShownObjects = v(.focusOnShownObjects, d.focusOnShownObjects)
+        objectHoldSeconds = v(.objectHoldSeconds, d.objectHoldSeconds)
+        objectReleaseSeconds = v(.objectReleaseSeconds, d.objectReleaseSeconds)
+        showFocusTarget = v(.showFocusTarget, d.showFocusTarget)
+        warnNoExternalMic = v(.warnNoExternalMic, d.warnNoExternalMic)
+        silenceThreshold = v(.silenceThreshold, d.silenceThreshold)
+        silenceSeconds = v(.silenceSeconds, d.silenceSeconds)
+        showLevel = v(.showLevel, d.showLevel)
+        showVUMeter = v(.showVUMeter, d.showVUMeter)
+        showGestureBar = v(.showGestureBar, d.showGestureBar)
+        showMicChip = v(.showMicChip, d.showMicChip)
+        sendPreview = v(.sendPreview, d.sendPreview)
+        previewFPS = v(.previewFPS, d.previewFPS)
+        previewSize = v(.previewSize, d.previewSize)
+        gestureSpeed = v(.gestureSpeed, d.gestureSpeed)
+    }
+
+    private enum LegacyKeys: String, CodingKey { case cornerSide }
+
+    enum CodingKeys: String, CodingKey {
+        case gesturesEnabled, gestureMode, disabledGestures, zoneX, zoneY, zoneW, zoneH, holdSeconds,
+             jointConfidence, straightAngle, bentAngle, maxTilt, stillness, minFrames, cooldownSeconds,
+             lockoutSeconds, gestureDebug, countdown, minCountIn, countInBeeps, confirmBeep, beepVolume,
+             trimGesture, trimOffset, deleteAfterTransfer, frontCamera, uhd, fps, quality, hevc,
+             mirrorPreview, focusOnShownObjects, objectHoldSeconds, objectReleaseSeconds, showFocusTarget,
+             warnNoExternalMic, silenceThreshold, silenceSeconds, showLevel, showVUMeter, showGestureBar,
+             showMicChip, sendPreview, previewFPS, previewSize, gestureSpeed
+    }
+
+    /// The gesture reader's thresholds from these settings.
+    var tuning: GestureTuning {
+        GestureTuning(hold: holdSeconds, jointConfidence: Float(jointConfidence), straight: CGFloat(straightAngle),
+                      bent: CGFloat(bentAngle), maxTilt: CGFloat(maxTilt), stillness: CGFloat(stillness),
+                      minFrames: minFrames)
+    }
+
+    mutating func apply(_ preset: GesturePreset) {
+        switch preset {
+        case .loose: (jointConfidence, straightAngle, bentAngle, maxTilt, stillness, minFrames) = (0.12, 128, 140, 85, 1.3, 3)
+        case .medium: (jointConfidence, straightAngle, bentAngle, maxTilt, stillness, minFrames) = (0.25, 148, 122, 65, 0.7, 4)
+        case .strict: (jointConfidence, straightAngle, bentAngle, maxTilt, stillness, minFrames) = (0.4, 160, 110, 45, 0.45, 6)
+        }
+    }
+
+    /// The gesture box in screen terms; resets to the top right.
+    mutating func resetZone() {
+        let d = CaptureSettings()
+        (zoneX, zoneY, zoneW, zoneH) = (d.zoneX, d.zoneY, d.zoneW, d.zoneH)
     }
 }
 
@@ -137,12 +237,14 @@ final class AudioMeter: ObservableObject {
     @Published private(set) var isExternal = false
     /// Last time the mic picked up anything above a dead-quiet level.
     private(set) var lastSoundAt = Date()
+    /// Below this (dBFS) counts as no sound at all.
+    var silenceThreshold: Float = -65
 
     var isStereo: Bool { channels.count >= 2 }
 
     func update(_ levels: [CameraController.ChannelLevel]) {
         let new = levels.prefix(2).map { Channel(average: $0.average, peak: $0.peak) }
-        if new.contains(where: { $0.peak > -65 }) { lastSoundAt = Date() }
+        if new.contains(where: { $0.peak > silenceThreshold }) { lastSoundAt = Date() }
         if new != channels { channels = new }
     }
 
@@ -321,6 +423,9 @@ final class CameraAppModel: ObservableObject {
     // Read on the capture queue.
     private var previewEnabled = true
     private var previewMirrored = false // the Mac view matches the recording: never mirrored
+    // Read on the capture queue.
+    private var previewFPS = 15.0
+    private var previewSize = 720.0
 
     init() {
         let defaults = UserDefaults.standard
@@ -443,7 +548,7 @@ final class CameraAppModel: ObservableObject {
         guard phase == .recording else { return }
         stopTake(good: false, quiet: true)
         showToast("✋ Retake — Seg \(String(format: "%02d", segment)), take \(segmentTake)", color: .orange)
-        startTake(minimumCountIn: 2)
+        startTake(minimumCountIn: settings.minCountIn)
     }
 
     /// ✊ Keep this take, move on to the next segment and count it in.
@@ -453,12 +558,12 @@ final class CameraAppModel: ObservableObject {
             stopTake(good: true, gestureAt: gestureAt, quiet: true)
             setSegment(segment + 1)
             showToast("✊ Cut — Segment \(segment) next", color: .green)
-            startTake(minimumCountIn: 2)
+            startTake(minimumCountIn: settings.minCountIn)
         case .idle:
             // Nothing recorded yet for this segment: just start it.
             if hasTakes(inSegment: segment) { setSegment(segment + 1) }
             showToast("✊ Segment \(segment)", color: .green)
-            startTake(minimumCountIn: 2)
+            startTake(minimumCountIn: settings.minCountIn)
         case .countdown:
             break
         }
@@ -538,43 +643,66 @@ final class CameraAppModel: ObservableObject {
         focus.set(converted.bounds.insetBy(dx: -converted.bounds.width * 0.1, dy: -converted.bounds.height * 0.1), mode: .face)
     }
 
-    /// Size of the gesture corner, as a share of the frame.
-    private static let zoneSize = CGSize(width: 0.45, height: 0.4)
-
-    /// Inside the corner nothing else can set a gesture off, so read it as loosely as possible
-    /// (unless she picked Low).
-    private var currentTuning: GestureTuning {
-        if settings.gestureMode == .corner && settings.gestureSpeed != .careful { return .corner }
-        return settings.gestureSpeed.tuning
-    }
-
-    /// Tells the detector which gestures count where, and places the corner on screen.
+    /// Tells the detector which gestures count where, and places the box on screen.
     private func applyGestureMode() {
-        gestures.tuning = currentTuning
+        gestures.tuning = settings.tuning
         gestures.requireBothHands = settings.gestureMode == .bothHands
+        gestures.cooldown = settings.cooldownSeconds
+        gestures.objectHold = settings.objectHoldSeconds
+        gestures.objectRelease = settings.objectReleaseSeconds
+        meter.silenceThreshold = Float(settings.silenceThreshold)
+        previewFPS = settings.previewFPS
+        previewSize = settings.previewSize
         if settings.gestureMode == .corner {
-            // The preview isn't mirrored, so the corner on screen is the same corner of the picture.
-            let pictureRight = settings.cornerSide == .right
-            let w = Self.zoneSize.width, h = Self.zoneSize.height
-            gestures.zone = CGRect(x: pictureRight ? 1 - w : 0, y: 1 - h, width: w, height: h)
+            // The box is set as seen on screen; a mirrored preview shows the picture flipped,
+            // so flip it back for the detector (which sees the picture as recorded).
+            let x = previewIsMirrored ? 1 - settings.zoneX - settings.zoneW : settings.zoneX
+            gestures.zone = CGRect(x: x, y: 1 - settings.zoneY - settings.zoneH, width: settings.zoneW, height: settings.zoneH)
         } else {
             gestures.zone = nil
         }
         updateZoneOnScreen()
     }
 
+    private var previewIsMirrored: Bool { settings.frontCamera && settings.mirrorPreview }
+
+    /// Where the picture sits on screen (the preview letterboxes it).
+    private var videoRectOnScreen: CGRect? {
+        guard let layer = previewLayer, layer.connection != nil else { return nil }
+        let video = layer.layerRectConverted(fromMetadataOutputRect: CGRect(x: 0, y: 0, width: 1, height: 1))
+        return video.width > 0 && video.height > 0 ? video : nil
+    }
+
     private func updateZoneOnScreen() {
-        guard settings.gestureMode == .corner, settings.gesturesEnabled, let layer = previewLayer,
-              layer.connection != nil else {
+        guard settings.gestureMode == .corner, settings.gesturesEnabled, let video = videoRectOnScreen else {
             if zoneScreenRect != nil { zoneScreenRect = nil }
             return
         }
-        // Where the picture sits on screen (the preview letterboxes it).
-        let video = layer.layerRectConverted(fromMetadataOutputRect: CGRect(x: 0, y: 0, width: 1, height: 1))
-        guard video.width > 0, video.height > 0 else { return }
-        let w = video.width * Self.zoneSize.width, h = video.height * Self.zoneSize.height
-        let rect = CGRect(x: settings.cornerSide == .right ? video.maxX - w : video.minX, y: video.minY, width: w, height: h)
+        let rect = CGRect(x: video.minX + settings.zoneX * video.width, y: video.minY + settings.zoneY * video.height,
+                          width: settings.zoneW * video.width, height: settings.zoneH * video.height)
         if zoneScreenRect != rect { zoneScreenRect = rect }
+    }
+
+    /// She dragged or resized the gesture box (screen coordinates).
+    func setZone(_ rect: CGRect) {
+        guard let video = videoRectOnScreen else { return }
+        var w = min(max(rect.width / video.width, 0.15), 1)
+        var h = min(max(rect.height / video.height, 0.15), 1)
+        let x = min(max((rect.minX - video.minX) / video.width, 0), 1 - w)
+        let y = min(max((rect.minY - video.minY) / video.height, 0), 1 - h)
+        w = min(w, 1 - x); h = min(h, 1 - y)
+        settings.zoneX = Double(x); settings.zoneY = Double(y)
+        settings.zoneW = Double(w); settings.zoneH = Double(h)
+    }
+
+    func applyPreset(_ preset: GesturePreset) {
+        settings.apply(preset)
+        showToast("Gestures: \(preset.label)", color: .white)
+    }
+
+    func resetAllSettings() {
+        settings = CaptureSettings()
+        showToast("Settings reset", color: .white)
     }
 
     /// Without a face, autofocus works on the middle of the frame (or the tapped point).
@@ -612,7 +740,7 @@ final class CameraAppModel: ObservableObject {
             warning = "No external mic — using the \(meter.micName)"
         }
         if phase == .recording, let start = recordingStart,
-           Date().timeIntervalSince(max(start, meter.lastSoundAt)) > 4 {
+           Date().timeIntervalSince(max(start, meter.lastSoundAt)) > settings.silenceSeconds {
             warning = "No sound detected — check the mic"
         }
         if let snoozed = snoozedWarning, snoozed.text == warning, Date() < snoozed.until {
@@ -656,7 +784,7 @@ final class CameraAppModel: ObservableObject {
                 info.duration = result.duration
                 info.good = info.good || good
                 if good, trim, let gestureAt, let started {
-                    let end = gestureAt.timeIntervalSince(started) - 0.4
+                    let end = gestureAt.timeIntervalSince(started) - self.settings.trimOffset
                     if end > 0.5 && end < result.duration { info.trimEnd = end }
                 }
                 self.store.update(info)
@@ -707,7 +835,7 @@ final class CameraAppModel: ObservableObject {
     // MARK: - Private
 
     private func wire() {
-        gestures.tuning = currentTuning
+        gestures.tuning = settings.tuning
         gestures.disabled = Set(settings.disabledGestures.compactMap(HandGesture.init(rawValue:)))
         gestures.detectShowing = settings.focusOnShownObjects
         gestures.debug = settings.gestureDebug
@@ -787,10 +915,10 @@ final class CameraAppModel: ObservableObject {
 
     private func applyPreviewAngle(_ angle: CGFloat) {
         guard let connection = previewLayer?.connection else { return }
-        // Show the picture the way it's recorded — not mirrored, even on the front camera.
+        // Front camera: mirrored like a mirror, or as recorded (Settings → Video).
         if connection.isVideoMirroringSupported {
             connection.automaticallyAdjustsVideoMirroring = false
-            connection.isVideoMirrored = false
+            connection.isVideoMirrored = previewIsMirrored
         }
         if connection.isVideoRotationAngleSupported(angle) { connection.videoRotationAngle = angle }
     }
@@ -825,7 +953,7 @@ final class CameraAppModel: ObservableObject {
         if let data = try? JSONEncoder().encode(settings) {
             UserDefaults.standard.set(data, forKey: "settings")
         }
-        gestures.tuning = currentTuning
+        gestures.tuning = settings.tuning
         gestures.disabled = Set(settings.disabledGestures.compactMap(HandGesture.init(rawValue:)))
         gestures.detectShowing = settings.focusOnShownObjects
         gestures.debug = settings.gestureDebug
@@ -834,6 +962,9 @@ final class CameraAppModel: ObservableObject {
         gestures.enabled = settings.gesturesEnabled
         if !settings.gesturesEnabled { gestureProgress = nil }
         previewEnabled = settings.sendPreview
+        if old.mirrorPreview != settings.mirrorPreview || old.frontCamera != settings.frontCamera {
+            applyPreviewAngle(rotationCoordinator?.videoRotationAngleForHorizonLevelPreview ?? 90)
+        }
         if cameraReady && (old.frontCamera != settings.frontCamera || old.uhd != settings.uhd || old.fps != settings.fps) {
             configureCamera()
         }
@@ -883,7 +1014,8 @@ final class CameraAppModel: ObservableObject {
         gestures.process(pixelBuffer, orientation: orientation)
         if previewEnabled && link.hasReadyPeer {
             let link = self.link
-            previewEncoder.encode(pixelBuffer, orientation: orientation, mirrored: previewMirrored) { jpeg in
+            previewEncoder.encode(pixelBuffer, orientation: orientation, mirrored: previewMirrored,
+                                  fps: previewFPS, size: previewSize) { jpeg in
                 link.sendPreview(jpeg)
             }
         }
@@ -892,7 +1024,7 @@ final class CameraAppModel: ObservableObject {
     private func handleGesture(_ gesture: HandGesture, seenAt: Date) {
         // Right after a take starts her hand may still be coming down from the last gesture;
         // don't let that end the new take.
-        if phase == .recording, let start = recordingStart, Date().timeIntervalSince(start) < 0.8 { return }
+        if phase == .recording, let start = recordingStart, Date().timeIntervalSince(start) < settings.lockoutSeconds { return }
         let action: String
         switch gesture {
         case .openPalm:
@@ -929,7 +1061,7 @@ final class CameraAppModel: ObservableObject {
 
     private func showRecognized(_ gesture: HandGesture, action: String) {
         // Heard and seen the instant it registers, so she can drop her hand.
-        beeper.play(.confirm) // always: she needs to hear that it registered
+        if settings.confirmBeep { beeper.play(.confirm, volume: settings.beepVolume) }
         flash(.green)
         recognizedWork?.cancel()
         recognized = RecognizedGesture(gesture: gesture, action: action)
@@ -941,7 +1073,7 @@ final class CameraAppModel: ObservableObject {
 
     private func beep() {
         guard settings.countInBeeps else { return }
-        beeper.play(.tick)
+        beeper.play(.tick, volume: settings.beepVolume)
     }
 
     private func handle(_ message: Message, _ payload: Data) {
