@@ -645,7 +645,7 @@ final class CameraAppModel: ObservableObject {
 
     /// Tells the detector which gestures count where, and places the box on screen.
     private func applyGestureMode() {
-        gestures.tuning = currentTuning
+        gestures.tuning = settings.tuning
         gestures.requireBothHands = settings.gestureMode == .bothHands
         gestures.cooldown = settings.cooldownSeconds
         gestures.objectHold = settings.objectHoldSeconds
@@ -835,7 +835,7 @@ final class CameraAppModel: ObservableObject {
     // MARK: - Private
 
     private func wire() {
-        gestures.tuning = currentTuning
+        gestures.tuning = settings.tuning
         gestures.disabled = Set(settings.disabledGestures.compactMap(HandGesture.init(rawValue:)))
         gestures.detectShowing = settings.focusOnShownObjects
         gestures.debug = settings.gestureDebug
@@ -953,7 +953,7 @@ final class CameraAppModel: ObservableObject {
         if let data = try? JSONEncoder().encode(settings) {
             UserDefaults.standard.set(data, forKey: "settings")
         }
-        gestures.tuning = currentTuning
+        gestures.tuning = settings.tuning
         gestures.disabled = Set(settings.disabledGestures.compactMap(HandGesture.init(rawValue:)))
         gestures.detectShowing = settings.focusOnShownObjects
         gestures.debug = settings.gestureDebug
