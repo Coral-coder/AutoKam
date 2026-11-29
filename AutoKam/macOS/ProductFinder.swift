@@ -116,20 +116,27 @@ enum ProductFinder {
             let label = labelText(sighting.image)
             var google: GoogleVision.Result?
             if let key = keys.google { google = await GoogleVision.analyze(jpeg: sighting.jpeg, key: key) }
-            let labelAll = (label + (google.map { [$0.text] } ?? [])).joined(separator: " ")
-            let evidence = words(labelAll + " " + (google?.bestGuesses.joined(separator: " ") ?? "")
-                                 + " " + (google?.pages.map(\.title).joined(separator: " ") ?? ""))
+            var labelParts: [String] = label
+            if let text = google?.text { labelParts.append(text) }
+            let labelAll: String = labelParts.joined(separator: " ")
+            let guesses: String = google?.bestGuesses.joined(separator: " ") ?? ""
+            let titles: [String] = google?.pages.map { $0.title } ?? []
+            let evidence: Set<String> = words([labelAll, guesses, titles.joined(separator: " ")].joined(separator: " "))
             let spoken = transcript.filter { $0.end >= sighting.at - 6 && $0.start <= sighting.at + 10 }
                 .map(\.text).joined(separator: " ")
 
             var name: String?
+            let guessList: String = google.map { $0.bestGuesses.joined(separator: "; ") } ?? "none"
+            let pageList: String = titles.isEmpty ? "none" : titles.prefix(6).joined(separator: " | ")
+            let labelShort = String(labelAll.prefix(600))
+            let spokenShort = String(spoken.prefix(400))
             if let answer = await askModel("""
                 A skincare creator is holding up a product on camera. Identify the exact product \
                 (brand and product name).
-                Text printed on the product: \(labelAll.prefix(600))
-                Google image search best guess: \(google?.bestGuesses.joined(separator: "; ") ?? "none")
-                Google pages with this image: \(google?.pages.prefix(6).map(\.title).joined(separator: " | ") ?? "none")
-                What she says (speech recognition, may misspell names): "\(spoken.prefix(400))"
+                Text printed on the product: \(labelShort)
+                Google image search best guess: \(guessList)
+                Google pages with this image: \(pageList)
+                What she says (speech recognition, may misspell names): "\(spokenShort)"
                 Answer with only the brand and product name taken from the printed text or Google results, \
                 or NONE if it can't be identified.
                 """) {
