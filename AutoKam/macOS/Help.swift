@@ -101,8 +101,8 @@ struct HelpView: View {
             var search = plain.startIndex
             while let r = plain.range(of: word, range: search ..< plain.endIndex) {
                 let start = plain.distance(from: plain.startIndex, to: r.lowerBound)
-                let lower = text.index(text.startIndex, offsetByCharacters: start)
-                let upper = text.index(lower, offsetByCharacters: word.count)
+                let lower = text.characters.index(text.characters.startIndex, offsetBy: start)
+                let upper = text.characters.index(lower, offsetBy: word.count)
                 text[lower ..< upper].backgroundColor = .yellow.opacity(0.45)
                 search = r.upperBound
             }
