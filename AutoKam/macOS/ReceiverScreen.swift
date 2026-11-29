@@ -252,6 +252,8 @@ private struct TakesPane: View {
             }
             .font(.callout)
 
+            FinalCutBox(model: model)
+
             Picker("", selection: $showAll) {
                 Text("This session").tag(false)
                 Text("Everything").tag(true)
@@ -376,6 +378,49 @@ private struct TakeRow: View {
         }
         parts.append(take.info.createdAt.formatted(date: .omitted, time: .shortened))
         return parts.joined(separator: " · ")
+    }
+}
+#endif
+
+#if os(macOS)
+private struct FinalCutBox: View {
+    @ObservedObject var model: ReceiverModel
+
+    var body: some View {
+        GroupBox {
+            if model.fcpInstalled {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Image(systemName: "film")
+                        Text(model.fcpLibrary.map { "Library: \($0.deletingPathExtension().lastPathComponent)" }
+                             ?? "Library: whichever is open in Final Cut")
+                            .lineLimit(1)
+                        Spacer()
+                        Button("Choose…") { model.chooseFinalCutLibrary() }
+                        if model.fcpLibrary != nil {
+                            Button("Use the open one") { model.clearFinalCutLibrary() }
+                        }
+                    }
+                    Toggle("Import every take into Final Cut as it arrives", isOn: $model.fcpImportTakes)
+                    HStack {
+                        Toggle("Rebuild the rough-cut timeline when a take is kept", isOn: $model.fcpAutoTimeline)
+                        Spacer()
+                        Button("Send rough cut now") { model.sendRoughCut() }
+                    }
+                    if let status = model.fcpStatus {
+                        Text(status).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                Text("Install Final Cut Pro to have takes imported automatically.")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        } label: {
+            Text("Final Cut Pro")
+        }
+        .help("Each take is imported into an event named after the session (keyword per segment, kept takes marked Favorite). The rough cut is a project with the latest kept take of each segment, in order; Final Cut can't change an existing project from outside, so each rebuild is a new project version.")
     }
 }
 #endif

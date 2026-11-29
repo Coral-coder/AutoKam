@@ -13,6 +13,8 @@ struct AutoKamApp: App {
             CameraScreen(model: model, link: model.link, store: model.store)
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .background { model.enteredBackground() }
+                    // Keep the screen awake whenever AutoKam is in front.
+                    UIApplication.shared.isIdleTimerDisabled = phase == .active
                 }
         }
     }

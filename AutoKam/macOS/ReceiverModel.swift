@@ -33,6 +33,15 @@ final class ReceiverModel: ObservableObject {
     @Published private(set) var sessionName: String
     @Published private(set) var rootURL: URL
 
+    // Final Cut Pro
+    @Published var fcpImportTakes: Bool { didSet { UserDefaults.standard.set(fcpImportTakes, forKey: "fcpImportTakes") } }
+    @Published var fcpAutoTimeline: Bool { didSet { UserDefaults.standard.set(fcpAutoTimeline, forKey: "fcpAutoTimeline") } }
+    @Published private(set) var fcpLibrary: URL?
+    @Published private(set) var fcpStatus: String?
+    let fcpInstalled = FinalCut.isInstalled
+    private var displayAwake: NSObjectProtocol?
+    private var appObservers: [NSObjectProtocol] = []
+
     private var listener: NWListener?
     private var peers: [PeerConnection] = []
     private var handles: [UUID: FileHandle] = [:]
@@ -41,9 +50,11 @@ final class ReceiverModel: ObservableObject {
     private var activity: NSObjectProtocol?
     private var scopedURL: URL?
 
+    /// The real home folder (NSHomeDirectory() points into the sandbox container).
+    static let homeDirectory: String = getpwuid(getuid()).flatMap { String(validatingUTF8: $0.pointee.pw_dir) } ?? NSHomeDirectory()
+
     private static let defaultRoot: URL = {
-        let home = getpwuid(getuid()).flatMap { String(validatingUTF8: $0.pointee.pw_dir) } ?? NSHomeDirectory()
-        return URL(fileURLWithPath: home).appendingPathComponent("Movies/AutoKam", isDirectory: true)
+        URL(fileURLWithPath: homeDirectory).appendingPathComponent("Movies/AutoKam", isDirectory: true)
     }()
 
     private var storeURL: URL {
@@ -55,6 +66,12 @@ final class ReceiverModel: ObservableObject {
 
     init() {
         let defaults = UserDefaults.standard
+        fcpImportTakes = defaults.object(forKey: "fcpImportTakes") as? Bool ?? true
+        fcpAutoTimeline = defaults.object(forKey: "fcpAutoTimeline") as? Bool ?? true
+        if let bookmark = defaults.data(forKey: "fcpLibraryBookmark") {
+            var stale = false
+            fcpLibrary = try? URL(resolvingBookmarkData: bookmark, options: .withSecurityScope, relativeTo: nil, bookmarkDataIsStale: &stale)
+        }
         sessionName = defaults.string(forKey: "sessionName") ?? Self.newSessionName()
         rootURL = Self.defaultRoot
         if let bookmark = defaults.data(forKey: "rootBookmark") {
@@ -69,6 +86,105 @@ final class ReceiverModel: ObservableObject {
         activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep],
                                                          reason: "Receiving takes from iPhone")
         startListening()
+        keepDisplayAwakeWhileInFront()
+    }
+
+    /// While AutoKam is the frontmost app the display doesn't sleep.
+    private func keepDisplayAwakeWhileInFront() {
+        let center = NotificationCenter.default
+        appObservers.append(center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self, self.displayAwake == nil else { return }
+            self.displayAwake = ProcessInfo.processInfo.beginActivity(options: [.idleDisplaySleepDisabled, .userInitiated],
+                                                                      reason: "AutoKam is in front")
+        })
+        appObservers.append(center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self, let token = self.displayAwake else { return }
+            ProcessInfo.processInfo.endActivity(token)
+            self.displayAwake = nil
+        })
+    }
+
+    // MARK: - Final Cut Pro
+
+    func chooseFinalCutLibrary() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.treatsFilePackagesAsDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Use This Library"
+        panel.message = "Choose the Final Cut Pro library (.fcpbundle) takes should go into."
+        panel.directoryURL = URL(fileURLWithPath: Self.homeDirectory).appendingPathComponent("Movies")
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard url.pathExtension == "fcpbundle" else {
+            fcpStatus = "That isn't a Final Cut library (.fcpbundle)."
+            return
+        }
+        if let bookmark = try? url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil) {
+            UserDefaults.standard.set(bookmark, forKey: "fcpLibraryBookmark")
+        }
+        fcpLibrary = url
+        fcpStatus = "Takes will go into \(url.deletingPathExtension().lastPathComponent)."
+    }
+
+    func clearFinalCutLibrary() {
+        UserDefaults.standard.removeObject(forKey: "fcpLibraryBookmark")
+        fcpLibrary = nil
+    }
+
+    private func finalCutClip(_ take: ReceivedTake, useGoodCopy: Bool) -> FinalCut.Clip? {
+        guard let path = useGoodCopy ? (take.goodPath ?? take.finalPath) : take.finalPath else { return nil }
+        return FinalCut.Clip(url: URL(fileURLWithPath: path), name: take.info.displayName,
+                             uid: take.id.uuidString + (useGoodCopy && take.goodPath != nil ? "-good" : ""),
+                             segment: take.info.segment, good: take.info.good)
+    }
+
+    /// The kept takes of a session, latest one per segment, in segment order.
+    private func roughCutClips(for session: String) -> [FinalCut.Clip] {
+        let kept = takes.filter { $0.info.session == session && $0.info.good && $0.saved && $0.finalPath != nil }
+        var bySegment: [Int: ReceivedTake] = [:]
+        var loose: [ReceivedTake] = []
+        for take in kept {
+            if let segment = take.info.segment {
+                if let current = bySegment[segment], current.info.createdAt > take.info.createdAt { continue }
+                bySegment[segment] = take
+            } else {
+                loose.append(take)
+            }
+        }
+        let ordered = bySegment.keys.sorted().compactMap { bySegment[$0] } + loose.sorted { $0.info.createdAt < $1.info.createdAt }
+        return ordered.compactMap { finalCutClip($0, useGoodCopy: true) }
+    }
+
+    private func sendTakeToFinalCut(_ id: UUID) {
+        guard fcpInstalled, fcpImportTakes, let take = takes.first(where: { $0.id == id }),
+              let clip = finalCutClip(take, useGoodCopy: false) else { return }
+        let session = take.info.session
+        let folder = sessionDirectory(for: session).appendingPathComponent(".finalcut", isDirectory: true)
+        let library = fcpLibrary
+        Task {
+            let ok = await FinalCut.send(event: session, clips: [clip], timeline: nil, library: library, writeTo: folder)
+            await MainActor.run { self.fcpStatus = ok ? "\(take.info.displayName) sent to Final Cut" : "Couldn't send \(take.info.displayName) to Final Cut" }
+        }
+    }
+
+    /// Builds the session's rough cut in Final Cut (a new project version each time).
+    func sendRoughCut(session: String? = nil) {
+        let session = session ?? sessionName
+        guard fcpInstalled else { fcpStatus = "Final Cut Pro isn't installed on this Mac."; return }
+        let clips = roughCutClips(for: session)
+        guard !clips.isEmpty else { fcpStatus = "No kept takes in this session yet."; return }
+        let folder = sessionDirectory(for: session).appendingPathComponent(".finalcut", isDirectory: true)
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH.mm.ss"
+        let name = "\(session) — Rough Cut \(formatter.string(from: Date()))"
+        let library = fcpLibrary
+        Task {
+            let ok = await FinalCut.send(event: session, clips: [], timeline: (name, clips), library: library, writeTo: folder)
+            await MainActor.run {
+                self.fcpStatus = ok ? "Rough cut with \(clips.count) take\(clips.count == 1 ? "" : "s") sent to Final Cut" : "Couldn't send the rough cut to Final Cut"
+            }
+        }
     }
 
     // MARK: - User actions
@@ -337,6 +453,7 @@ final class ReceiverModel: ObservableObject {
                 if check.duration > 0 { self.takes[j].info.duration = check.duration }
                 if !check.hasAudio { self.takes[j].problem = "No sound in this take — check the mic" }
                 self.persist()
+                self.sendTakeToFinalCut(id)
             }
         }
     }
@@ -379,6 +496,7 @@ final class ReceiverModel: ObservableObject {
                     guard let j = self.index(id) else { return }
                     if filed { self.takes[j].goodPath = destination.path }
                     self.persist()
+                    if filed && self.fcpAutoTimeline { self.sendRoughCut(session: self.takes[j].info.session) }
                     // It may have been un-kept while we were copying.
                     if !self.takes[j].info.good { self.applyGood(id) }
                 }
