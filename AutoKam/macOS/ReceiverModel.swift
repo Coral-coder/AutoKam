@@ -146,6 +146,7 @@ final class ReceiverModel: ObservableObject {
         }
         fcpLibrary = url
         fcpStatus = "Takes will go into \(url.deletingPathExtension().lastPathComponent)."
+        flushImports() // anything that was waiting goes in now
     }
 
     func clearFinalCutLibrary() {
@@ -419,15 +420,49 @@ final class ReceiverModel: ObservableObject {
         shopDomains.move(fromOffsets: source, toOffset: destination)
     }
 
+    /// Takes waiting to go to Final Cut, by session — sent together a moment after the last one
+    /// arrives (or once a library is chosen), so Final Cut gets one import instead of many.
+    private var pendingImports: [String: [UUID]] = [:]
+    private var importWork: DispatchWorkItem?
+    /// A rough cut waiting for a library to be chosen.
+    private var roughCutNeedsLibrary: String?
+
+    /// No Final Cut library chosen yet, so imports are on hold (Final Cut would ask every time).
+    var fcpNeedsLibrary: Bool { fcpInstalled && fcpLibrary == nil && (!pendingImports.isEmpty || roughCutNeedsLibrary != nil) }
+
     private func sendTakeToFinalCut(_ id: UUID) {
-        guard fcpInstalled, fcpImportTakes, let take = takes.first(where: { $0.id == id }),
-              let clip = finalCutClip(take, useGoodCopy: false) else { return }
-        let session = take.info.session
-        let folder = sessionDirectory(for: session).appendingPathComponent(".finalcut", isDirectory: true)
-        let library = fcpLibrary
-        Task {
-            let ok = await FinalCut.send(event: session, clips: [clip], timeline: nil, library: library, writeTo: folder)
-            await MainActor.run { self.fcpStatus = ok ? "\(take.info.displayName) sent to Final Cut" : "Couldn't send \(take.info.displayName) to Final Cut" }
+        guard fcpInstalled, fcpImportTakes, let take = takes.first(where: { $0.id == id }) else { return }
+        pendingImports[take.info.session, default: []].append(id)
+        guard fcpLibrary != nil else {
+            fcpStatus = "Choose your Final Cut library — \(pendingImports.values.reduce(0) { $0 + $1.count }) take(s) are waiting to import."
+            objectWillChange.send()
+            return
+        }
+        importWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.flushImports() }
+        importWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: work)
+    }
+
+    private func flushImports() {
+        guard let library = fcpLibrary else { return }
+        let batches = pendingImports
+        pendingImports = [:]
+        for (session, ids) in batches {
+            let clips = ids.compactMap { id in takes.first { $0.id == id }.flatMap { finalCutClip($0, useGoodCopy: false) } }
+            guard !clips.isEmpty else { continue }
+            let folder = sessionDirectory(for: session).appendingPathComponent(".finalcut", isDirectory: true)
+            Task {
+                let ok = await FinalCut.send(event: session, clips: clips, timeline: nil, library: library, writeTo: folder)
+                await MainActor.run {
+                    self.fcpStatus = ok ? "\(clips.count) take\(clips.count == 1 ? "" : "s") imported into \(library.deletingPathExtension().lastPathComponent) → \(session)"
+                                        : "Couldn't send takes to Final Cut"
+                }
+            }
+        }
+        if let session = roughCutNeedsLibrary {
+            roughCutNeedsLibrary = nil
+            sendRoughCut(session: session)
         }
     }
 
@@ -442,6 +477,12 @@ final class ReceiverModel: ObservableObject {
         if !waiting.isEmpty {
             roughCutWaiting = session
             fcpStatus = "Captioning, then sending the rough cut…"
+            return
+        }
+        guard fcpLibrary != nil else {
+            roughCutNeedsLibrary = session
+            fcpStatus = "Choose your Final Cut library, then the rough cut goes straight in."
+            objectWillChange.send()
             return
         }
         let folder = sessionDirectory(for: session).appendingPathComponent(".finalcut", isDirectory: true)

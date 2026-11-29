@@ -257,7 +257,12 @@ enum FinalCut {
             """
         }
         let eventXML = "<event name=\"\(xml(event))\">\n\(eventBody)\n</event>"
-        let body = library.map { "<library location=\"\(xml($0.absoluteString))\">\n\(eventXML)\n</library>" } ?? eventXML
+        // Final Cut matches the library by its exact URL, as a folder (ending in "/").
+        let body = library.map { lib -> String in
+            var location = URL(fileURLWithPath: lib.path, isDirectory: true).absoluteString
+            if !location.hasSuffix("/") { location += "/" }
+            return "<library location=\"\(xml(location))\">\n\(eventXML)\n</library>"
+        } ?? eventXML
         let document = """
         <?xml version="1.0" encoding="UTF-8"?>
         <!DOCTYPE fcpxml>

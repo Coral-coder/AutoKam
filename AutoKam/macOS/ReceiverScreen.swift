@@ -16,8 +16,11 @@ struct ReceiverScreen: View {
         }
         .toolbar {
             ToolbarItem {
+                HelpLink(topic: nil, title: "Help", icon: "questionmark.circle")
+            }
+            ToolbarItem {
                 Button { showWalkthrough = true } label: {
-                    Label("How it works", systemImage: "questionmark.circle")
+                    Label("Walkthrough", systemImage: "play.rectangle")
                 }
             }
         }
@@ -224,6 +227,7 @@ private struct PhonePane: View {
 
 private struct TakesPane: View {
     @ObservedObject var model: ReceiverModel
+    @State private var search = ""
     @State private var dropTargeted = false
     @State private var draftSession = ""
     @State private var showAll = false
@@ -264,7 +268,16 @@ private struct TakesPane: View {
             .labelsHidden()
             .frame(maxWidth: 260)
 
-            let list = showAll ? model.takes : model.sessionTakes
+            TextField("Search takes: words she said, product, take name", text: $search)
+                .textFieldStyle(.roundedBorder)
+            let all = showAll ? model.takes : model.sessionTakes
+            let list = search.isEmpty ? all : all.filter { take in
+                let q = search.lowercased()
+                return take.info.displayName.lowercased().contains(q)
+                    || (take.transcript?.lowercased().contains(q) ?? false)
+                    || (take.product?.name.lowercased().contains(q) ?? false)
+                    || take.info.session.lowercased().contains(q)
+            }
             if list.isEmpty {
                 VStack(spacing: 8) {
                     Spacer()
@@ -459,16 +472,24 @@ private struct FinalCutBox: View {
         GroupBox {
             if model.fcpInstalled {
                 VStack(alignment: .leading, spacing: 8) {
+                    if model.fcpLibrary == nil {
+                        HStack {
+                            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                            Text(model.fcpNeedsLibrary ? "Takes are waiting — choose the Final Cut library to import into."
+                                                       : "Choose the Final Cut library to import into, so Final Cut never has to ask.")
+                            Spacer()
+                            Button("Choose Library…") { model.chooseFinalCutLibrary() }
+                                .buttonStyle(.borderedProminent)
+                        }
+                    }
                     HStack {
                         Image(systemName: "film")
                         Text(model.fcpLibrary.map { "Library: \($0.deletingPathExtension().lastPathComponent)" }
-                             ?? "Library: whichever is open in Final Cut")
+                             ?? "Library: not chosen")
                             .lineLimit(1)
                         Spacer()
                         Button("Choose…") { model.chooseFinalCutLibrary() }
-                        if model.fcpLibrary != nil {
-                            Button("Use the open one") { model.clearFinalCutLibrary() }
-                        }
+
                     }
                     HStack {
                         Toggle("Caption every take on this Mac", isOn: $model.captionTakes)
@@ -490,7 +511,11 @@ private struct FinalCutBox: View {
                         Button("Send rough cut now") { model.sendRoughCut() }
                     }
                     if let status = model.fcpStatus {
-                        Text(status).font(.caption).foregroundStyle(.secondary)
+                        HStack {
+                            Text(status).font(.caption).foregroundStyle(.secondary)
+                            Spacer()
+                            HelpLink(topic: "finalcut", title: "What next?")
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
