@@ -2,14 +2,50 @@
 import Foundation
 import Speech
 import AVFoundation
+#if canImport(WhisperKit)
+import WhisperKit
+#endif
 
 /// Turns a take's speech into caption lines, on the Mac (no upload).
+/// Whisper large-v3 turbo (WhisperKit, Neural Engine + GPU) by default; Apple's built-in
+/// recognizer as the alternative and the fallback.
 enum Transcriber {
     struct Line: Codable, Hashable {
         var start: Double // seconds into the take
         var end: Double
         var text: String
     }
+
+    enum Engine: String, CaseIterable, Identifiable {
+        case whisper, apple
+        var id: String { rawValue }
+        var label: String {
+            switch self {
+            case .whisper: return "Whisper large-v3 turbo (best)"
+            case .apple: return "Apple built-in (fastest start)"
+            }
+        }
+    }
+
+    /// A word (or short token) and its timing.
+    struct Word {
+        var text: String
+        var start: Double
+        var end: Double
+    }
+
+    /// Caption lines for a movie, or nil if no engine could run.
+    static func transcribe(_ movie: URL, engine: Engine, status: (@Sendable (String) -> Void)? = nil) async -> [Line]? {
+        let audio = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".m4a")
+        guard await extractAudio(from: movie, to: audio) else { return nil }
+        defer { try? FileManager.default.removeItem(at: audio) }
+        if engine == .whisper, let words = await WhisperEngine.shared.words(in: audio, status: status) {
+            return lines(from: words)
+        }
+        return await appleWords(in: audio).map(lines(from:))
+    }
+
+    // MARK: Apple's recognizer
 
     static func authorize() async -> Bool {
         if SFSpeechRecognizer.authorizationStatus() == .authorized { return true }
@@ -18,20 +54,14 @@ enum Transcriber {
         }
     }
 
-    /// Caption lines for a movie, or nil if speech recognition isn't available.
-    static func transcribe(_ movie: URL, locale: Locale = Locale(identifier: "en-US")) async -> [Line]? {
+    private static func appleWords(in audio: URL) async -> [Word]? {
         guard await authorize(),
-              let recognizer = SFSpeechRecognizer(locale: locale) ?? SFSpeechRecognizer(),
+              let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US")) ?? SFSpeechRecognizer(),
               recognizer.isAvailable else { return nil }
-        let audio = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".m4a")
-        guard await extractAudio(from: movie, to: audio) else { return nil }
-        defer { try? FileManager.default.removeItem(at: audio) }
-
         let request = SFSpeechURLRecognitionRequest(url: audio)
         request.shouldReportPartialResults = false
         request.addsPunctuation = true
         if recognizer.supportsOnDeviceRecognition { request.requiresOnDeviceRecognition = true }
-
         return await withCheckedContinuation { continuation in
             let lock = NSLock()
             var finished = false
@@ -42,7 +72,10 @@ enum Transcriber {
                 guard !finished else { return }
                 if let result, result.isFinal {
                     finished = true
-                    continuation.resume(returning: lines(from: result.bestTranscription))
+                    let words = result.bestTranscription.segments.map {
+                        Word(text: $0.substring, start: $0.timestamp, end: $0.timestamp + $0.duration)
+                    }
+                    continuation.resume(returning: words)
                     _ = task
                 } else if error != nil {
                     finished = true
@@ -52,27 +85,30 @@ enum Transcriber {
         }
     }
 
+    // MARK: Lines
+
     /// Groups words into readable caption lines: a sentence end, a pause, ~42 characters or
     /// ~3.5 s starts a new line.
-    private static func lines(from transcription: SFTranscription) -> [Line] {
+    static func lines(from words: [Word]) -> [Line] {
         var result: [Line] = []
-        var words: [String] = []
+        var current: [String] = []
         var start = 0.0, end = 0.0
         func flush() {
-            guard !words.isEmpty else { return }
-            result.append(Line(start: start, end: max(end, start + 0.5), text: words.joined(separator: " ")))
-            words = []
+            guard !current.isEmpty else { return }
+            result.append(Line(start: start, end: max(end, start + 0.5), text: current.joined(separator: " ")))
+            current = []
         }
-        for segment in transcription.segments {
-            let s = segment.timestamp, e = segment.timestamp + segment.duration
-            if !words.isEmpty {
-                let length = words.joined(separator: " ").count + segment.substring.count + 1
-                if s - end > 0.8 || length > 42 || e - start > 3.5 { flush() }
+        for word in words {
+            let text = word.text.trimmingCharacters(in: .whitespaces)
+            guard !text.isEmpty else { continue }
+            if !current.isEmpty {
+                let length = current.joined(separator: " ").count + text.count + 1
+                if word.start - end > 0.8 || length > 42 || word.end - start > 3.5 { flush() }
             }
-            if words.isEmpty { start = s }
-            words.append(segment.substring)
-            end = e
-            if let last = segment.substring.last, ".?!".contains(last) { flush() }
+            if current.isEmpty { start = word.start }
+            current.append(text)
+            end = word.end
+            if let last = text.last, ".?!".contains(last) { flush() }
         }
         flush()
         return result
@@ -99,5 +135,61 @@ enum Transcriber {
             "\(i + 1)\n\(stamp(line.start)) --> \(stamp(line.end))\n\(line.text)\n"
         }.joined(separator: "\n")
     }
+}
+
+/// Whisper large-v3 turbo through WhisperKit: loaded once (downloaded the first time, ~1.6 GB,
+/// into the app's container) and kept in memory.
+actor WhisperEngine {
+    static let shared = WhisperEngine()
+    static let model = "large-v3-v20240930_turbo"
+
+    #if canImport(WhisperKit)
+    private var pipe: WhisperKit?
+    private var loadFailed = false
+
+    private func pipeline(status: (@Sendable (String) -> Void)?) async -> WhisperKit? {
+        if let pipe { return pipe }
+        if loadFailed { return nil }
+        status?("Getting the Whisper speech model ready (first time downloads ~1.6 GB)…")
+        do {
+            let loaded = try await WhisperKit(WhisperKitConfig(model: Self.model, verbose: false, logLevel: .none))
+            pipe = loaded
+            status?("Whisper is ready")
+            return loaded
+        } catch {
+            loadFailed = true
+            status?("Whisper couldn't load (\(error.localizedDescription)); using Apple's recognizer")
+            return nil
+        }
+    }
+
+    /// Words with timings, or nil if Whisper isn't available.
+    func words(in audio: URL, status: (@Sendable (String) -> Void)?) async -> [Transcriber.Word]? {
+        guard let pipe = await pipeline(status: status) else { return nil }
+        let options = DecodingOptions(task: .transcribe, language: "en", skipSpecialTokens: true, wordTimestamps: true)
+        guard let results = try? await pipe.transcribe(audioPath: audio.path, decodeOptions: options) else { return nil }
+        var words: [Transcriber.Word] = []
+        for result in results {
+            for segment in result.segments {
+                if let timed = segment.words, !timed.isEmpty {
+                    words += timed.map { Transcriber.Word(text: $0.word, start: Double($0.start), end: Double($0.end)) }
+                } else {
+                    // No word timings: spread the segment's words over its time.
+                    let text = segment.text.replacingOccurrences(of: "<\\|[^|]*\\|>", with: "", options: .regularExpression)
+                    let parts = text.split(separator: " ").map(String.init)
+                    guard !parts.isEmpty else { continue }
+                    let step = Double(segment.end - segment.start) / Double(parts.count)
+                    for (i, part) in parts.enumerated() {
+                        let s = Double(segment.start) + step * Double(i)
+                        words.append(Transcriber.Word(text: part, start: s, end: s + step))
+                    }
+                }
+            }
+        }
+        return words
+    }
+    #else
+    func words(in audio: URL, status: (@Sendable (String) -> Void)?) async -> [Transcriber.Word]? { nil }
+    #endif
 }
 #endif

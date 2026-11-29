@@ -47,6 +47,8 @@ final class ReceiverModel: ObservableObject {
     @Published private(set) var fcpLibrary: URL?
     @Published private(set) var fcpStatus: String?
     @Published var captionTakes: Bool { didSet { UserDefaults.standard.set(captionTakes, forKey: "captionTakes") } }
+    @Published var captionEngine: Transcriber.Engine { didSet { UserDefaults.standard.set(captionEngine.rawValue, forKey: "captionEngine") } }
+    @Published private(set) var captionStatus: String?
     private var captioning = Set<UUID>()
     private var lookingUp = Set<UUID>()
     @Published var lookUpProducts: Bool { didSet { UserDefaults.standard.set(lookUpProducts, forKey: "lookUpProducts") } }
@@ -84,6 +86,7 @@ final class ReceiverModel: ObservableObject {
         fcpImportTakes = defaults.object(forKey: "fcpImportTakes") as? Bool ?? true
         fcpAutoTimeline = defaults.object(forKey: "fcpAutoTimeline") as? Bool ?? true
         captionTakes = defaults.object(forKey: "captionTakes") as? Bool ?? true
+        captionEngine = Transcriber.Engine(rawValue: defaults.string(forKey: "captionEngine") ?? "") ?? .whisper
         lookUpProducts = defaults.object(forKey: "lookUpProducts") as? Bool ?? true
         shopDomains = defaults.stringArray(forKey: "shopDomains") ?? ProductFinder.defaultDomains
         if let bookmark = defaults.data(forKey: "fcpLibraryBookmark") {
@@ -197,7 +200,10 @@ final class ReceiverModel: ObservableObject {
         captioning.insert(id)
         let url = URL(fileURLWithPath: path)
         Task {
-            let lines = await Transcriber.transcribe(url)
+            let engine = await MainActor.run { self.captionEngine }
+            let lines = await Transcriber.transcribe(url, engine: engine) { message in
+                Task { @MainActor in self.captionStatus = message }
+            }
             if let lines, !lines.isEmpty {
                 try? Transcriber.srt(lines).write(to: url.deletingPathExtension().appendingPathExtension("srt"),
                                                   atomically: true, encoding: .utf8)

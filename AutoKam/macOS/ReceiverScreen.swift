@@ -470,7 +470,19 @@ private struct FinalCutBox: View {
                             Button("Use the open one") { model.clearFinalCutLibrary() }
                         }
                     }
-                    Toggle("Caption every take (speech to text on this Mac)", isOn: $model.captionTakes)
+                    HStack {
+                        Toggle("Caption every take on this Mac", isOn: $model.captionTakes)
+                        Spacer()
+                        Picker("", selection: $model.captionEngine) {
+                            ForEach(Transcriber.Engine.allCases) { Text($0.label).tag($0) }
+                        }
+                        .labelsHidden()
+                        .frame(maxWidth: 260)
+                        .disabled(!model.captionTakes)
+                    }
+                    if let status = model.captionStatus {
+                        Text(status).font(.caption).foregroundStyle(.secondary)
+                    }
                     Toggle("Import every take into Final Cut as it arrives", isOn: $model.fcpImportTakes)
                     HStack {
                         Toggle("Rebuild the rough-cut timeline when a take is kept", isOn: $model.fcpAutoTimeline)
