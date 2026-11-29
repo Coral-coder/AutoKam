@@ -12,8 +12,10 @@ struct ReceivedTake: Identifiable, Codable, Hashable {
     var finalPath: String?
     var goodPath: String?
     var problem: String?
+    var captions: [Transcriber.Line]? = nil
 
     var id: UUID { info.id }
+    var transcript: String? { captions.map { $0.map(\.text).joined(separator: " ") } }
     var progress: Double {
         guard info.totalBytes > 0 else { return 0 }
         return min(1, Double(have) / Double(info.totalBytes))
@@ -38,6 +40,9 @@ final class ReceiverModel: ObservableObject {
     @Published var fcpAutoTimeline: Bool { didSet { UserDefaults.standard.set(fcpAutoTimeline, forKey: "fcpAutoTimeline") } }
     @Published private(set) var fcpLibrary: URL?
     @Published private(set) var fcpStatus: String?
+    @Published var captionTakes: Bool { didSet { UserDefaults.standard.set(captionTakes, forKey: "captionTakes") } }
+    private var captioning = Set<UUID>()
+    private var roughCutWaiting: String?
     let fcpInstalled = FinalCut.isInstalled
     private var displayAwake: NSObjectProtocol?
     private var appObservers: [NSObjectProtocol] = []
@@ -68,6 +73,7 @@ final class ReceiverModel: ObservableObject {
         let defaults = UserDefaults.standard
         fcpImportTakes = defaults.object(forKey: "fcpImportTakes") as? Bool ?? true
         fcpAutoTimeline = defaults.object(forKey: "fcpAutoTimeline") as? Bool ?? true
+        captionTakes = defaults.object(forKey: "captionTakes") as? Bool ?? true
         if let bookmark = defaults.data(forKey: "fcpLibraryBookmark") {
             var stale = false
             fcpLibrary = try? URL(resolvingBookmarkData: bookmark, options: .withSecurityScope, relativeTo: nil, bookmarkDataIsStale: &stale)
@@ -136,7 +142,7 @@ final class ReceiverModel: ObservableObject {
         guard let path = useGoodCopy ? (take.goodPath ?? take.finalPath) : take.finalPath else { return nil }
         return FinalCut.Clip(url: URL(fileURLWithPath: path), name: take.info.displayName,
                              uid: take.id.uuidString + (useGoodCopy && take.goodPath != nil ? "-good" : ""),
-                             segment: take.info.segment, good: take.info.good)
+                             segment: take.info.segment, good: take.info.good, captions: take.captions ?? [])
     }
 
     /// The kept takes of a session, latest one per segment, in segment order.
@@ -154,6 +160,39 @@ final class ReceiverModel: ObservableObject {
         }
         let ordered = bySegment.keys.sorted().compactMap { bySegment[$0] } + loose.sorted { $0.info.createdAt < $1.info.createdAt }
         return ordered.compactMap { finalCutClip($0, useGoodCopy: true) }
+    }
+
+    /// Transcribes a take on this Mac, stores the caption lines and writes an .srt next to it.
+    private func caption(_ id: UUID) {
+        guard captionTakes, let take = takes.first(where: { $0.id == id }), take.captions == nil,
+              let path = take.finalPath else { return }
+        captioning.insert(id)
+        let url = URL(fileURLWithPath: path)
+        Task {
+            let lines = await Transcriber.transcribe(url)
+            if let lines, !lines.isEmpty {
+                try? Transcriber.srt(lines).write(to: url.deletingPathExtension().appendingPathExtension("srt"),
+                                                  atomically: true, encoding: .utf8)
+            }
+            await MainActor.run {
+                self.captioning.remove(id)
+                if let j = self.index(id) {
+                    self.takes[j].captions = lines ?? []
+                    if let goodPath = self.takes[j].goodPath, let lines, !lines.isEmpty {
+                        let good = URL(fileURLWithPath: goodPath).deletingPathExtension().appendingPathExtension("srt")
+                        let end = self.takes[j].info.trimEnd ?? .infinity
+                        let kept = lines.filter { $0.start < end }.map { Transcriber.Line(start: $0.start, end: min($0.end, end), text: $0.text) }
+                        try? Transcriber.srt(kept).write(to: good, atomically: true, encoding: .utf8)
+                    }
+                    self.persist()
+                }
+                if let session = self.roughCutWaiting,
+                   !self.takes.contains(where: { $0.info.session == session && $0.info.good && self.captioning.contains($0.id) }) {
+                    self.roughCutWaiting = nil
+                    self.sendRoughCut(session: session)
+                }
+            }
+        }
     }
 
     private func sendTakeToFinalCut(_ id: UUID) {
@@ -174,6 +213,13 @@ final class ReceiverModel: ObservableObject {
         guard fcpInstalled else { fcpStatus = "Final Cut Pro isn't installed on this Mac."; return }
         let clips = roughCutClips(for: session)
         guard !clips.isEmpty else { fcpStatus = "No kept takes in this session yet."; return }
+        // Wait for captions still being made for these takes, so the rough cut arrives captioned.
+        let waiting = takes.filter { $0.info.session == session && $0.info.good && captioning.contains($0.id) }
+        if !waiting.isEmpty {
+            roughCutWaiting = session
+            fcpStatus = "Captioning, then sending the rough cut…"
+            return
+        }
         let folder = sessionDirectory(for: session).appendingPathComponent(".finalcut", isDirectory: true)
         let formatter = DateFormatter()
         formatter.dateFormat = "HH.mm.ss"
@@ -454,6 +500,7 @@ final class ReceiverModel: ObservableObject {
                 if !check.hasAudio { self.takes[j].problem = "No sound in this take — check the mic" }
                 self.persist()
                 self.sendTakeToFinalCut(id)
+                self.caption(id)
             }
         }
     }

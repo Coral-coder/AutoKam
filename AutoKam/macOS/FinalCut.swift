@@ -18,6 +18,8 @@ enum FinalCut {
         var uid: String
         var segment: Int?
         var good: Bool
+        /// Caption lines, timed from the start of this file.
+        var captions: [Transcriber.Line] = []
     }
 
     /// What Final Cut needs to know about a movie file.
@@ -108,6 +110,21 @@ enum FinalCut {
                     inner += "<keyword start=\"0s\" duration=\"\(duration)\" value=\"Seg \(String(format: "%02d", segment))\"/>"
                 }
                 if clip.good { inner += "<rating start=\"0s\" duration=\"\(duration)\" value=\"favorite\"/>" }
+            }
+            if !markers {
+                // Captions ride along with the clip on the timeline (connected, lane 1).
+                for line in clip.captions {
+                    let s = Int((line.start * Double(m.fps)).rounded(.down))
+                    guard s < m.frames else { continue }
+                    let e = min(m.frames, max(s + 1, Int((line.end * Double(m.fps)).rounded())))
+                    let style = "ts\(next)"
+                    next += 1
+                    let text = xml(line.text)
+                    inner += "<caption lane=\"1\" offset=\"\(s)/\(m.fps)s\" name=\"\(text)\" duration=\"\(e - s)/\(m.fps)s\" role=\"SRT?captionFormat=SRT.en\">"
+                        + "<text placement=\"bottom\"><text-style ref=\"\(style)\">\(text)</text-style></text>"
+                        + "<text-style-def id=\"\(style)\"><text-style font=\".AppleSystemUIFont\" fontSize=\"13\" fontFace=\"Regular\" fontColor=\"1 1 1 1\" backgroundColor=\"0 0 0 1\"/></text-style-def>"
+                        + "</caption>"
+                }
             }
             let offsetAttr = offset.map { " offset=\"\($0)\"" } ?? ""
             return "<asset-clip ref=\"\(id)\" name=\"\(xml(clip.name))\"\(offsetAttr) start=\"0s\" duration=\"\(duration)\" format=\"\(format)\" tcFormat=\"NDF\" audioRole=\"dialogue\">\(inner)</asset-clip>"

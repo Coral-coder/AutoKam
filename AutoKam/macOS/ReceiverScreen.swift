@@ -313,6 +313,14 @@ private struct TakeRow: View {
                 Text(detail)
                     .font(.caption)
                     .foregroundStyle(take.problem == nil ? Color.secondary : Color.red)
+                if let transcript = take.transcript, !transcript.isEmpty {
+                    Text("“\(transcript)”")
+                        .font(.caption)
+                        .italic()
+                        .lineLimit(2)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
                 if !take.saved && take.info.finished {
                     ProgressView(value: take.progress)
                         .frame(maxWidth: 220)
@@ -344,6 +352,12 @@ private struct TakeRow: View {
         .contextMenu {
             Button("Open") { model.open(take) }.disabled(take.finalPath == nil)
             Button("Show in Finder") { model.reveal(take) }
+            if let transcript = take.transcript, !transcript.isEmpty {
+                Button("Copy Transcript") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(transcript, forType: .string)
+                }
+            }
             Button(take.info.good ? "Remove from Good Takes" : "Add to Good Takes") { model.toggleGood(take) }
                 .disabled(!take.saved)
             Divider()
@@ -401,6 +415,7 @@ private struct FinalCutBox: View {
                             Button("Use the open one") { model.clearFinalCutLibrary() }
                         }
                     }
+                    Toggle("Caption every take (speech to text on this Mac)", isOn: $model.captionTakes)
                     Toggle("Import every take into Final Cut as it arrives", isOn: $model.fcpImportTakes)
                     HStack {
                         Toggle("Rebuild the rough-cut timeline when a take is kept", isOn: $model.fcpAutoTimeline)
