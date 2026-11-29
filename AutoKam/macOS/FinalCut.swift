@@ -20,6 +20,17 @@ enum FinalCut {
         var good: Bool
         /// Caption lines, timed from the start of this file.
         var captions: [Transcriber.Line] = []
+        /// A text card (e.g. ingredients) shown over the clip.
+        var overlay: Overlay? = nil
+    }
+
+    struct Overlay {
+        var title: String
+        var text: String
+        var start: Double     // seconds into the clip
+        var duration: Double
+        /// Where it goes in the picture: 0–1, origin top-left.
+        var box: CGRect
     }
 
     /// What Final Cut needs to know about a movie file.
@@ -104,6 +115,13 @@ enum FinalCut {
             """)
         }
 
+        // Basic Title, for overlays.
+        let needsTitle = (timeline?.segments ?? []).flatMap { $0 }.contains { $0.overlay != nil }
+        let titleEffect = needsTitle ? newID() : nil
+        if let titleEffect {
+            resources.append("<effect id=\"\(titleEffect)\" name=\"Basic Title\" uid=\".../Titles.localized/Bumper:Opener.localized/Basic Title.localized/Basic Title.moti\"/>")
+        }
+
         func assetClip(_ clip: Clip, offset: String? = nil, lane: Int? = nil, enabled: Bool = true, markers: Bool) -> String? {
             guard let m = media[clip.url], let id = assetIDs[clip.url], let format = assetFormat[clip.url] else { return nil }
             let duration = "\(m.frames)/\(m.fps)s"
@@ -127,6 +145,26 @@ enum FinalCut {
                         + "<text placement=\"bottom\"><text-style ref=\"\(style)\">\(text)</text-style></text>"
                         + "<text-style-def id=\"\(style)\"><text-style font=\".AppleSystemUIFont\" fontSize=\"13\" fontFace=\"Regular\" fontColor=\"1 1 1 1\" backgroundColor=\"0 0 0 1\"/></text-style-def>"
                         + "</caption>"
+                }
+            }
+            if !markers, let overlay = clip.overlay, let titleEffect {
+                let s = Int((overlay.start * Double(m.fps)).rounded(.down))
+                if s < m.frames {
+                    let e = min(m.frames, s + max(1, Int((overlay.duration * Double(m.fps)).rounded())))
+                    let style = "ts\(next)"
+                    next += 1
+                    // Position: FCP measures from the centre, in percent of the frame height, y up.
+                    let aspect = Double(m.width) / Double(max(m.height, 1))
+                    let x = (Double(overlay.box.midX) - 0.5) * aspect * 100
+                    let y = (0.5 - Double(overlay.box.midY)) * 100
+                    let fontSize = max(18, Int(Double(m.height) * 0.022))
+                    let body = xml(overlay.title.uppercased() + "\n" + wrap(overlay.text, width: 34, maxLines: 14))
+                        .replacingOccurrences(of: "\n", with: "&#xA;")
+                    inner += "<title ref=\"\(titleEffect)\" lane=\"2\" offset=\"\(s)/\(m.fps)s\" name=\"\(xml(overlay.title))\" start=\"0s\" duration=\"\(e - s)/\(m.fps)s\">"
+                        + "<text><text-style ref=\"\(style)\">\(body)</text-style></text>"
+                        + "<text-style-def id=\"\(style)\"><text-style font=\"Helvetica Neue\" fontSize=\"\(fontSize)\" fontFace=\"Medium\" fontColor=\"1 1 1 1\" shadowColor=\"0 0 0 0.8\" shadowOffset=\"3 315\" alignment=\"left\"/></text-style-def>"
+                        + "<adjust-transform position=\"\(String(format: "%.3f", x)) \(String(format: "%.3f", y))\"/>"
+                        + "</title>"
                 }
             }
             let offsetAttr = offset.map { " offset=\"\($0)\"" } ?? ""
@@ -196,6 +234,25 @@ enum FinalCut {
                 continuation.resume(returning: error == nil)
             }
         }
+    }
+
+    /// Wraps text to lines of about `width` characters, at most `maxLines` (ending with …).
+    private static func wrap(_ text: String, width: Int, maxLines: Int) -> String {
+        var lines: [String] = []
+        var line = ""
+        for word in text.split(separator: " ") {
+            if !line.isEmpty && line.count + word.count + 1 > width {
+                lines.append(line)
+                line = ""
+            }
+            line += (line.isEmpty ? "" : " ") + word
+        }
+        if !line.isEmpty { lines.append(line) }
+        if lines.count > maxLines {
+            lines = Array(lines.prefix(maxLines))
+            lines[maxLines - 1] += " …"
+        }
+        return lines.joined(separator: "\n")
     }
 
     private static func xml(_ text: String) -> String {

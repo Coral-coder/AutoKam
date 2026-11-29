@@ -987,9 +987,12 @@ final class CameraAppModel: ObservableObject {
     }
 
     private func beginRecording() {
-        let info = TakeInfo(id: UUID(), number: nextNumber, session: sessionName, createdAt: Date(),
+        var info = TakeInfo(id: UUID(), number: nextNumber, session: sessionName, createdAt: Date(),
                             finished: false, totalBytes: 0, duration: 0, good: false, trimEnd: nil,
                             segment: segment, segmentTake: segmentTake)
+        // The gesture box in the recorded (unmirrored) picture, for placing titles in the edit.
+        let boxX = previewIsMirrored ? 1 - settings.zoneX - settings.zoneW : settings.zoneX
+        info.zone = [boxX, settings.zoneY, settings.zoneW, settings.zoneH]
         currentTake = info
         currentNumber = info.number
         nextNumber += 1

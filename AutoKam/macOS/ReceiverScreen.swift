@@ -253,6 +253,7 @@ private struct TakesPane: View {
             .font(.callout)
 
             FinalCutBox(model: model)
+            IngredientsBox(model: model)
 
             Picker("", selection: $showAll) {
                 Text("This session").tag(false)
@@ -295,6 +296,7 @@ private struct TakeRow: View {
     @ObservedObject var model: ReceiverModel
     let take: ReceivedTake
     let showSession: Bool
+    @State private var editingProduct = false
 
     var body: some View {
         HStack(spacing: 12) {
@@ -313,6 +315,17 @@ private struct TakeRow: View {
                 Text(detail)
                     .font(.caption)
                     .foregroundStyle(take.problem == nil ? Color.secondary : Color.red)
+                if take.product != nil || take.productNote != nil {
+                    HStack(spacing: 6) {
+                        Image(systemName: "drop.fill").foregroundStyle(.pink)
+                        Text([take.product?.name, take.productNote].compactMap { $0 }.joined(separator: " — "))
+                            .font(.caption)
+                            .lineLimit(1)
+                        Button("Edit…") { editingProduct = true }
+                            .buttonStyle(.link)
+                            .font(.caption)
+                    }
+                }
                 if let transcript = take.transcript, !transcript.isEmpty {
                     Text("“\(transcript)”")
                         .font(.caption)
@@ -349,9 +362,13 @@ private struct TakeRow: View {
         .padding(.vertical, 4)
         .contentShape(Rectangle())
         .onTapGesture(count: 2) { model.open(take) }
+        .sheet(isPresented: $editingProduct) {
+            ProductEditor(model: model, take: take)
+        }
         .contextMenu {
             Button("Open") { model.open(take) }.disabled(take.finalPath == nil)
             Button("Show in Finder") { model.reveal(take) }
+            Button("Product & Ingredients…") { editingProduct = true }
             if let transcript = take.transcript, !transcript.isEmpty {
                 Button("Copy Transcript") {
                     NSPasteboard.general.clearContents()
@@ -436,6 +453,102 @@ private struct FinalCutBox: View {
             Text("Final Cut Pro")
         }
         .help("Each take is imported into an event named after the session (keyword per segment, kept takes marked Favorite). The rough cut has one block per segment, in order, with every take of that segment stacked in it — the latest on top and switched on, older ones switched off underneath (select one and press V to swap) — each carrying its own captions. Final Cut can't change an existing project from outside, so each rebuild is a new project version.")
+    }
+}
+#endif
+
+#if os(macOS)
+/// The shop sites searched for ingredients, and the automatic lookup switch.
+private struct IngredientsBox: View {
+    @ObservedObject var model: ReceiverModel
+    @State private var newDomain = ""
+
+    var body: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle("Spot the product in each take and look up its ingredients", isOn: $model.lookUpProducts)
+                Text("Searched in this order (then Open Beauty Facts):")
+                    .font(.caption).foregroundStyle(.secondary)
+                ForEach(model.shopDomains, id: \.self) { domain in
+                    HStack {
+                        Image(systemName: "globe")
+                        Text(domain)
+                        Spacer()
+                        Button {
+                            if let i = model.shopDomains.firstIndex(of: domain), i > 0 {
+                                model.moveDomain(from: IndexSet(integer: i), to: i - 1)
+                            }
+                        } label: { Image(systemName: "arrow.up") }
+                            .buttonStyle(.borderless)
+                            .disabled(model.shopDomains.first == domain)
+                        Button { model.removeDomain(domain) } label: { Image(systemName: "minus.circle") }
+                            .buttonStyle(.borderless)
+                    }
+                }
+                HStack {
+                    TextField("Add a site, e.g. dermstore.com", text: $newDomain)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit(add)
+                    Button("Add", action: add).disabled(newDomain.isEmpty)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } label: {
+            Text("Ingredients")
+        }
+    }
+
+    private func add() {
+        model.addDomain(newDomain)
+        newDomain = ""
+    }
+}
+
+/// Fix the product name or ingredients for a take, or search again.
+private struct ProductEditor: View {
+    @ObservedObject var model: ReceiverModel
+    let take: ReceivedTake
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var ingredients = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("\(take.info.displayName) — product").font(.headline)
+            TextField("Brand and product name", text: $name)
+                .textFieldStyle(.roundedBorder)
+            Text("Ingredients").font(.subheadline)
+            TextEditor(text: $ingredients)
+                .font(.body)
+                .frame(minHeight: 160)
+                .border(Color.secondary.opacity(0.3))
+            if let source = take.product?.source, let url = URL(string: source) {
+                Link("Found on \(url.host ?? source)", destination: url).font(.caption)
+            }
+            HStack {
+                Button("Search again") {
+                    model.lookUpAgain(take, name: name)
+                    dismiss()
+                }
+                Button("Remove", role: .destructive) {
+                    model.setProduct(take, name: "", ingredients: "")
+                    dismiss()
+                }
+                Spacer()
+                Button("Cancel") { dismiss() }
+                Button("Save") {
+                    model.setProduct(take, name: name, ingredients: ingredients)
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding()
+        .frame(width: 520)
+        .onAppear {
+            name = take.product?.name ?? ""
+            ingredients = take.product?.ingredients ?? ""
+        }
     }
 }
 #endif

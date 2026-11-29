@@ -13,6 +13,8 @@ struct ReceivedTake: Identifiable, Codable, Hashable {
     var goodPath: String?
     var problem: String?
     var captions: [Transcriber.Line]? = nil
+    var product: ProductInfo? = nil
+    var productNote: String? = nil
 
     var id: UUID { info.id }
     var transcript: String? { captions.map { $0.map(\.text).joined(separator: " ") } }
@@ -42,6 +44,10 @@ final class ReceiverModel: ObservableObject {
     @Published private(set) var fcpStatus: String?
     @Published var captionTakes: Bool { didSet { UserDefaults.standard.set(captionTakes, forKey: "captionTakes") } }
     private var captioning = Set<UUID>()
+    private var lookingUp = Set<UUID>()
+    @Published var lookUpProducts: Bool { didSet { UserDefaults.standard.set(lookUpProducts, forKey: "lookUpProducts") } }
+    /// Shop sites searched for ingredient lists, in order.
+    @Published var shopDomains: [String] { didSet { UserDefaults.standard.set(shopDomains, forKey: "shopDomains") } }
     private var roughCutWaiting: String?
     let fcpInstalled = FinalCut.isInstalled
     private var displayAwake: NSObjectProtocol?
@@ -74,6 +80,8 @@ final class ReceiverModel: ObservableObject {
         fcpImportTakes = defaults.object(forKey: "fcpImportTakes") as? Bool ?? true
         fcpAutoTimeline = defaults.object(forKey: "fcpAutoTimeline") as? Bool ?? true
         captionTakes = defaults.object(forKey: "captionTakes") as? Bool ?? true
+        lookUpProducts = defaults.object(forKey: "lookUpProducts") as? Bool ?? true
+        shopDomains = defaults.stringArray(forKey: "shopDomains") ?? ProductFinder.defaultDomains
         if let bookmark = defaults.data(forKey: "fcpLibraryBookmark") {
             var stale = false
             fcpLibrary = try? URL(resolvingBookmarkData: bookmark, options: .withSecurityScope, relativeTo: nil, bookmarkDataIsStale: &stale)
@@ -140,9 +148,17 @@ final class ReceiverModel: ObservableObject {
 
     private func finalCutClip(_ take: ReceivedTake, useGoodCopy: Bool) -> FinalCut.Clip? {
         guard let path = useGoodCopy ? (take.goodPath ?? take.finalPath) : take.finalPath else { return nil }
+        var overlay: FinalCut.Overlay?
+        if let product = take.product, !product.ingredients.isEmpty {
+            let z = take.info.zone ?? [0.55, 0, 0.45, 0.4]
+            overlay = FinalCut.Overlay(title: product.name, text: product.ingredients,
+                                       start: product.mentionAt ?? 0, duration: 8,
+                                       box: CGRect(x: z[0], y: z[1], width: z[2], height: z[3]))
+        }
         return FinalCut.Clip(url: URL(fileURLWithPath: path), name: take.info.displayName,
                              uid: take.id.uuidString + (useGoodCopy && take.goodPath != nil ? "-good" : ""),
-                             segment: take.info.segment, good: take.info.good, captions: take.captions ?? [])
+                             segment: take.info.segment, good: take.info.good, captions: take.captions ?? [],
+                             overlay: overlay)
     }
 
     /// Every saved take of a session grouped by segment (segments in order, takes oldest to
@@ -188,13 +204,107 @@ final class ReceiverModel: ObservableObject {
                     }
                     self.persist()
                 }
-                if let session = self.roughCutWaiting,
-                   !self.takes.contains(where: { $0.info.session == session && self.captioning.contains($0.id) }) {
-                    self.roughCutWaiting = nil
-                    self.sendRoughCut(session: session)
-                }
+                self.findProduct(id)
+                self.sendWaitingRoughCut()
             }
         }
+    }
+
+    /// Captions or a product lookup still running for this take.
+    private func isBusy(_ id: UUID) -> Bool { captioning.contains(id) || lookingUp.contains(id) }
+
+    private func sendWaitingRoughCut() {
+        if let session = roughCutWaiting,
+           !takes.contains(where: { $0.info.session == session && isBusy($0.id) }) {
+            roughCutWaiting = nil
+            sendRoughCut(session: session)
+        }
+    }
+
+    // MARK: - Products and ingredients
+
+    /// Works out which product the take is about and looks up its ingredients.
+    private func findProduct(_ id: UUID, name: String? = nil) {
+        guard let i = index(id), let path = takes[i].finalPath else { return }
+        guard name != nil || (lookUpProducts && takes[i].product == nil) else { return }
+        lookingUp.insert(id)
+        takes[i].productNote = name == nil ? "Looking for the product…" : "Looking up \(name!)…"
+        let url = URL(fileURLWithPath: path)
+        let transcript = takes[i].captions ?? []
+        let domains = shopDomains
+        Task {
+            var found: (name: String, mentionAt: Double?)?
+            if let name {
+                found = (name, transcript.first?.start)
+            } else {
+                let text = await ProductFinder.screenText(in: url)
+                found = await ProductFinder.identify(transcript: transcript, screenText: text)
+            }
+            var info: ProductInfo?
+            var note: String?
+            if let found {
+                if var hit = await ProductFinder.lookUp(found.name, domains: domains) {
+                    hit.mentionAt = found.mentionAt
+                    info = hit
+                    note = hit.source.flatMap { URL(string: $0)?.host }.map { "Ingredients from \($0)" }
+                } else {
+                    info = ProductInfo(name: found.name, ingredients: "", source: nil, mentionAt: found.mentionAt)
+                    note = "Couldn't find ingredients for \(found.name) — add them by hand or search again"
+                }
+            } else {
+                note = "No product spotted"
+            }
+            let result = info
+            let message = note
+            await MainActor.run {
+                self.lookingUp.remove(id)
+                if let j = self.index(id) {
+                    self.takes[j].product = result
+                    self.takes[j].productNote = message
+                    self.persist()
+                }
+                self.sendWaitingRoughCut()
+            }
+        }
+    }
+
+    /// Look the product up again, optionally under a name she typed.
+    func lookUpAgain(_ take: ReceivedTake, name: String?) {
+        let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        findProduct(take.id, name: (trimmed?.isEmpty ?? true) ? take.product?.name : trimmed)
+    }
+
+    /// She edited the product name or ingredients by hand.
+    func setProduct(_ take: ReceivedTake, name: String, ingredients: String) {
+        guard let i = index(take.id) else { return }
+        let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if n.isEmpty && ingredients.isEmpty {
+            takes[i].product = nil
+            takes[i].productNote = nil
+        } else {
+            var product = takes[i].product ?? ProductInfo(name: n, ingredients: "", source: nil, mentionAt: nil)
+            product.name = n
+            product.ingredients = ingredients.trimmingCharacters(in: .whitespacesAndNewlines)
+            takes[i].product = product
+            takes[i].productNote = "Edited by hand"
+        }
+        persist()
+    }
+
+    func addDomain(_ raw: String) {
+        var domain = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        for prefix in ["https://", "http://", "www."] where domain.hasPrefix(prefix) { domain.removeFirst(prefix.count) }
+        if let slash = domain.firstIndex(of: "/") { domain = String(domain[..<slash]) }
+        guard domain.contains("."), !shopDomains.contains(domain) else { return }
+        shopDomains.append(domain)
+    }
+
+    func removeDomain(_ domain: String) {
+        shopDomains.removeAll { $0 == domain }
+    }
+
+    func moveDomain(from source: IndexSet, to destination: Int) {
+        shopDomains.move(fromOffsets: source, toOffset: destination)
     }
 
     private func sendTakeToFinalCut(_ id: UUID) {
@@ -216,7 +326,7 @@ final class ReceiverModel: ObservableObject {
         let segments = roughCutSegments(for: session)
         guard !segments.isEmpty else { fcpStatus = "No takes in this session yet."; return }
         // Wait for captions still being made for these takes, so the rough cut arrives captioned.
-        let waiting = takes.filter { $0.info.session == session && captioning.contains($0.id) }
+        let waiting = takes.filter { $0.info.session == session && isBusy($0.id) }
         if !waiting.isEmpty {
             roughCutWaiting = session
             fcpStatus = "Captioning, then sending the rough cut…"

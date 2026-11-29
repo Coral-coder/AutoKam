@@ -58,6 +58,8 @@ struct TakeInfo: Codable, Identifiable, Hashable {
     /// The part of the video this take belongs to, and which try at it this is.
     var segment: Int? = nil
     var segmentTake: Int? = nil
+    /// Where the gesture box was, in the recorded picture: x, y, width, height (0–1, top-left).
+    var zone: [Double]? = nil
 
     var displayName: String {
         if let segment, let segmentTake {
