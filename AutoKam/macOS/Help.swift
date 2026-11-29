@@ -149,6 +149,12 @@ enum Help {
             ("Fixing a take", "Each take shows the product it found. **Edit…** to correct the name or ingredients, or search again under a name you type."),
             ("Product photos", "Drag photos onto the take list — each goes to the take whose product matches the text on the photo or its file name (or drop it on a specific take). In the rough cut the photo pops up in the gesture-box spot when the product is mentioned, then the ingredients."),
         ]),
+        HelpTopic(id: "space", title: "Freeing space & deleting projects", symbol: "externaldrive", sections: [
+            ("Projects", "Click **Projects** in the toolbar to see every session folder, how much space it uses and whether Final Cut has its own copy. The trash button deletes the entire project from this Mac after a warning — it can't be undone."),
+            ("Delete after import", "With **Copy takes into the library** on (Final Cut box), Final Cut copies each take into your library when it imports. Once a whole project is in the library and the shoot is over (a rough cut was sent, or you started a new session), AutoKam asks whether to delete its own copy."),
+            ("Your Final Cut library is never touched", "AutoKam only reads the library to check its copies. It never deletes or changes anything in a Final Cut library, and refuses to delete a folder that holds one."),
+            ("Takes imported earlier", "Takes imported before copying was on are used by Final Cut straight from the AutoKam folder. Projects shows these in orange; deleting them makes those clips show as missing in Final Cut. In Final Cut you can use **File → Consolidate Event Media** to copy them into the library first."),
+        ]),
         HelpTopic(id: "trouble", title: "Troubleshooting", symbol: "wrench.and.screwdriver", sections: [
             ("The phone doesn't find this Mac", "Keep AutoKam open on the Mac. Both need Wi‑Fi on; the same network is fastest. On the Mac, allow AutoKam in **System Settings → Privacy & Security → Local Network**."),
             ("Final Cut asks which library", "Choose the library in the Final Cut box (**Choose Library…**). If you moved or renamed the library, choose it again."),

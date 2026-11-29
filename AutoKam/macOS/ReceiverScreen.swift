@@ -6,6 +6,8 @@ struct ReceiverScreen: View {
     @ObservedObject var model: ReceiverModel
     @AppStorage("walkthroughSeen") private var walkthroughSeen = false
     @State private var showWalkthrough = false
+    @State private var showProjects = false
+    @State private var deleteError: String?
 
     var body: some View {
         HSplitView {
@@ -19,6 +21,12 @@ struct ReceiverScreen: View {
                 HelpLink(topic: nil, title: "Help", icon: "questionmark.circle")
             }
             ToolbarItem {
+                Button { showProjects = true } label: {
+                    Label("Projects", systemImage: "externaldrive")
+                }
+                .help("See how much space each project uses, and delete projects")
+            }
+            ToolbarItem {
                 Button { showWalkthrough = true } label: {
                     Label("Walkthrough", systemImage: "play.rectangle")
                 }
@@ -30,9 +38,115 @@ struct ReceiverScreen: View {
                 showWalkthrough = false
             }
         }
+        .sheet(isPresented: $showProjects) {
+            ProjectsView(model: model)
+        }
+        .alert("Delete \(model.offerDelete?.name ?? "") from this Mac?",
+               isPresented: Binding(get: { model.offerDelete != nil }, set: { if !$0 { model.offerDelete = nil } }),
+               presenting: model.offerDelete) { project in
+            Button("Delete from this Mac", role: .destructive) {
+                deleteError = model.deleteProject(project)
+                model.offerDelete = nil
+            }
+            Button("Keep", role: .cancel) { model.offerDelete = nil }
+        } message: { project in
+            Text("All \(project.takeCount) takes are now copied into your Final Cut library. Deleting AutoKam's copy frees about \(ByteCountFormatter.string(fromByteCount: project.bytes, countStyle: .file)) on this Mac. Your Final Cut library is not touched.")
+        }
+        .alert("Not deleted", isPresented: Binding(get: { deleteError != nil }, set: { if !$0 { deleteError = nil } })) {
+            Button("OK") { deleteError = nil }
+        } message: {
+            Text(deleteError ?? "")
+        }
         .onAppear {
             if !walkthroughSeen { showWalkthrough = true }
         }
+    }
+}
+
+/// Every project (session folder) on this Mac, its size, and a way to delete it.
+private struct ProjectsView: View {
+    @ObservedObject var model: ReceiverModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirming: ProjectSummary?
+    @State private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Projects on this Mac").font(.headline)
+                Spacer()
+                Text(ByteCountFormatter.string(fromByteCount: model.projects.reduce(0) { $0 + $1.bytes }, countStyle: .file))
+                    .foregroundStyle(.secondary)
+            }
+            Text("Deleting a project removes its folder from the AutoKam folder only. AutoKam never deletes anything from your Final Cut library.")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            List(model.projects) { project in
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text(project.name).fontWeight(project.isCurrent ? .semibold : .regular)
+                            if project.isCurrent { Text("current").font(.caption2).foregroundStyle(.secondary) }
+                        }
+                        Text(statusText(project)).font(.caption)
+                            .foregroundStyle(project.safeToDelete ? Color.green : project.linkedCount > 0 ? Color.orange : Color.secondary)
+                    }
+                    Spacer()
+                    Text(ByteCountFormatter.string(fromByteCount: project.bytes, countStyle: .file))
+                        .monospacedDigit().foregroundStyle(.secondary)
+                    Button {
+                        NSWorkspace.shared.activateFileViewerSelecting([project.folder])
+                    } label: { Image(systemName: "folder") }
+                        .buttonStyle(.borderless)
+                    Button(role: .destructive) { confirming = project } label: { Image(systemName: "trash") }
+                        .buttonStyle(.borderless)
+                }
+                .padding(.vertical, 2)
+            }
+            .frame(minHeight: 260)
+            HStack {
+                Button("Refresh") { model.refreshProjects() }
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding()
+        .frame(width: 560, height: 440)
+        .onAppear { model.refreshProjects() }
+        .confirmationDialog("Delete the entire project \u{201C}\(confirming?.name ?? "")\u{201D}?",
+                            isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
+                            presenting: confirming) { project in
+            Button("Delete Entire Project", role: .destructive) {
+                error = model.deleteProject(project)
+                confirming = nil
+            }
+            Button("Cancel", role: .cancel) { confirming = nil }
+        } message: { project in
+            Text(warning(project))
+        }
+        .alert("Not deleted", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+            Button("OK") { error = nil }
+        } message: { Text(error ?? "") }
+    }
+
+    private func statusText(_ p: ProjectSummary) -> String {
+        if p.safeToDelete { return "\(p.takeCount) takes · all copied into Final Cut — safe to delete" }
+        if p.linkedCount > 0 { return "\(p.takeCount) takes · Final Cut uses \(p.linkedCount) file\(p.linkedCount == 1 ? "" : "s") from this folder" }
+        if p.sentCount > 0 { return "\(p.takeCount) takes · \(p.copiedCount) of \(p.sentCount) copied into Final Cut" }
+        return "\(p.takeCount) takes · not in Final Cut"
+    }
+
+    private func warning(_ p: ProjectSummary) -> String {
+        var text = "This deletes the ENTIRE project from this Mac — every take, Good Take, caption, product shot and photo in it (\(ByteCountFormatter.string(fromByteCount: p.bytes, countStyle: .file))). It can't be undone."
+        if p.safeToDelete {
+            text += "\n\nEverything is copied into your Final Cut library, so Final Cut keeps working."
+        } else if p.linkedCount > 0 {
+            text += "\n\nWarning: Final Cut still uses \(p.linkedCount) file\(p.linkedCount == 1 ? "" : "s") from this folder instead of its own copy. Those clips will show as missing in Final Cut. (Your library itself is not changed.)"
+        } else {
+            text += "\n\nThese takes aren't in Final Cut, so this is the only copy."
+        }
+        if p.isCurrent { text += "\n\nThis is the current session — a new one will start." }
+        return text
     }
 }
 
@@ -505,6 +619,7 @@ private struct FinalCutBox: View {
                         Text(status).font(.caption).foregroundStyle(.secondary)
                     }
                     Toggle("Import every take into Final Cut as it arrives", isOn: $model.fcpImportTakes)
+                    Toggle("Copy takes into the library (then AutoKam offers to delete its copy)", isOn: $model.fcpCopyMedia)
                     HStack {
                         Toggle("Rebuild the rough-cut timeline when a take is kept", isOn: $model.fcpAutoTimeline)
                         Spacer()
