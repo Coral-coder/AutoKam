@@ -1,6 +1,7 @@
 #if os(macOS)
 import AppKit
 import AVFoundation
+import ImageIO
 
 /// Sends takes to Final Cut Pro as FCPXML, in the background: clips into an event (keyworded by
 /// segment, kept takes marked Favorite), and a rough-cut project of the kept takes in segment
@@ -18,6 +19,29 @@ enum FinalCut {
         var uid: String
         var segment: Int?
         var good: Bool
+        /// Caption lines, timed from the start of this file.
+        var captions: [Transcriber.Line] = []
+        /// A text card (e.g. ingredients) shown over the clip.
+        var overlay: Overlay? = nil
+        /// A still (e.g. a product photo) shown over the clip.
+        var photo: Photo? = nil
+    }
+
+    struct Photo {
+        var url: URL
+        var start: Double     // seconds into the clip
+        var duration: Double
+        /// Where it goes in the picture (fitted inside): 0-1, origin top-left.
+        var box: CGRect
+    }
+
+    struct Overlay {
+        var title: String
+        var text: String
+        var start: Double     // seconds into the clip
+        var duration: Double
+        /// Where it goes in the picture: 0–1, origin top-left.
+        var box: CGRect
     }
 
     /// What Final Cut needs to know about a movie file.
@@ -60,11 +84,14 @@ enum FinalCut {
     /// Imports clips into `event` and, if given, a project made of `timeline` (in order).
     /// Returns false if Final Cut isn't installed or nothing could be read.
     @discardableResult
-    static func send(event: String, clips: [Clip], timeline: (name: String, clips: [Clip])?,
+    /// `timeline.segments`: one entry per segment in order, each holding that segment's takes from
+    /// oldest to latest. They're stacked over a placeholder as long as the longest take, latest
+    /// on top and switched on, older ones underneath switched off.
+    static func send(event: String, clips: [Clip], timeline: (name: String, segments: [[Clip]])?,
                      library: URL?, writeTo folder: URL) async -> Bool {
         guard let app = appURL else { return false }
         var all: [Clip] = clips
-        for clip in timeline?.clips ?? [] where !all.contains(where: { $0.url == clip.url }) { all.append(clip) }
+        for clip in (timeline?.segments ?? []).flatMap({ $0 }) where !all.contains(where: { $0.url == clip.url }) { all.append(clip) }
         var media: [URL: Media] = [:]
         for clip in all { media[clip.url] = await inspect(clip.url) }
         let usable = all.filter { media[$0.url] != nil }
@@ -99,7 +126,32 @@ enum FinalCut {
             """)
         }
 
-        func assetClip(_ clip: Clip, offset: String? = nil, markers: Bool) -> String? {
+        // Stills: one format and asset per photo.
+        var photoAssets: [URL: (id: String, width: Int, height: Int)] = [:]
+        for clip in (timeline?.segments ?? []).flatMap({ $0 }) {
+            guard let photo = clip.photo, photoAssets[photo.url] == nil,
+                  let source = CGImageSourceCreateWithURL(photo.url as CFURL, nil),
+                  let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                  var w = props[kCGImagePropertyPixelWidth] as? Int, var h = props[kCGImagePropertyPixelHeight] as? Int
+            else { continue }
+            if let orientation = props[kCGImagePropertyOrientation] as? Int, orientation >= 5 { swap(&w, &h) }
+            let formatID = newID()
+            resources.append("<format id=\"\(formatID)\" name=\"FFVideoFormatRateUndefined\" width=\"\(w)\" height=\"\(h)\" colorSpace=\"1-13-1\"/>")
+            let id = newID()
+            let name = xml(photo.url.deletingPathExtension().lastPathComponent)
+            let src = xml(photo.url.absoluteString)
+            resources.append("<asset id=\"\(id)\" name=\"\(name)\" uid=\"\(src)\" start=\"0s\" duration=\"0s\" hasVideo=\"1\" format=\"\(formatID)\" videoSources=\"1\"><media-rep kind=\"original-media\" src=\"\(src)\"/></asset>")
+            photoAssets[photo.url] = (id, w, h)
+        }
+
+        // Basic Title, for overlays.
+        let needsTitle = (timeline?.segments ?? []).flatMap { $0 }.contains { $0.overlay != nil }
+        let titleEffect = needsTitle ? newID() : nil
+        if let titleEffect {
+            resources.append("<effect id=\"\(titleEffect)\" name=\"Basic Title\" uid=\".../Titles.localized/Bumper:Opener.localized/Basic Title.localized/Basic Title.moti\"/>")
+        }
+
+        func assetClip(_ clip: Clip, offset: String? = nil, lane: Int? = nil, enabled: Bool = true, markers: Bool) -> String? {
             guard let m = media[clip.url], let id = assetIDs[clip.url], let format = assetFormat[clip.url] else { return nil }
             let duration = "\(m.frames)/\(m.fps)s"
             var inner = ""
@@ -109,21 +161,89 @@ enum FinalCut {
                 }
                 if clip.good { inner += "<rating start=\"0s\" duration=\"\(duration)\" value=\"favorite\"/>" }
             }
+            if !markers {
+                // Captions ride along with the clip on the timeline (connected, lane 1).
+                for line in clip.captions {
+                    let s = Int((line.start * Double(m.fps)).rounded(.down))
+                    guard s < m.frames else { continue }
+                    let e = min(m.frames, max(s + 1, Int((line.end * Double(m.fps)).rounded())))
+                    let style = "ts\(next)"
+                    next += 1
+                    let text = xml(line.text)
+                    inner += "<caption lane=\"1\" offset=\"\(s)/\(m.fps)s\" name=\"\(text)\" duration=\"\(e - s)/\(m.fps)s\" role=\"SRT?captionFormat=SRT.en\">"
+                        + "<text placement=\"bottom\"><text-style ref=\"\(style)\">\(text)</text-style></text>"
+                        + "<text-style-def id=\"\(style)\"><text-style font=\".AppleSystemUIFont\" fontSize=\"13\" fontFace=\"Regular\" fontColor=\"1 1 1 1\" backgroundColor=\"0 0 0 1\"/></text-style-def>"
+                        + "</caption>"
+                }
+            }
+            if !markers, let overlay = clip.overlay, let titleEffect {
+                let s = Int((overlay.start * Double(m.fps)).rounded(.down))
+                if s < m.frames {
+                    let e = min(m.frames, s + max(1, Int((overlay.duration * Double(m.fps)).rounded())))
+                    let style = "ts\(next)"
+                    next += 1
+                    // Position: FCP measures from the centre, in percent of the frame height, y up.
+                    let aspect = Double(m.width) / Double(max(m.height, 1))
+                    let x = (Double(overlay.box.midX) - 0.5) * aspect * 100
+                    let y = (0.5 - Double(overlay.box.midY)) * 100
+                    let fontSize = max(18, Int(Double(m.height) * 0.022))
+                    let body = xml(overlay.title.uppercased() + "\n" + wrap(overlay.text, width: 34, maxLines: 14))
+                        .replacingOccurrences(of: "\n", with: "&#xA;")
+                    inner += "<title ref=\"\(titleEffect)\" lane=\"2\" offset=\"\(s)/\(m.fps)s\" name=\"\(xml(overlay.title))\" start=\"0s\" duration=\"\(e - s)/\(m.fps)s\">"
+                        + "<text><text-style ref=\"\(style)\">\(body)</text-style></text>"
+                        + "<text-style-def id=\"\(style)\"><text-style font=\"Helvetica Neue\" fontSize=\"\(fontSize)\" fontFace=\"Medium\" fontColor=\"1 1 1 1\" shadowColor=\"0 0 0 0.8\" shadowOffset=\"3 315\" alignment=\"left\"/></text-style-def>"
+                        + "<adjust-transform position=\"\(String(format: "%.3f", x)) \(String(format: "%.3f", y))\"/>"
+                        + "</title>"
+                }
+            }
+            if !markers, let photo = clip.photo, let still = photoAssets[photo.url] {
+                let s = Int((photo.start * Double(m.fps)).rounded(.down))
+                if s < m.frames {
+                    let e = min(m.frames, s + max(1, Int((photo.duration * Double(m.fps)).rounded())))
+                    // Final Cut fits a still to the frame; scale that down to fit the box.
+                    let frameW = Double(m.width), frameH = Double(m.height)
+                    let aspect = Double(still.width) / Double(max(still.height, 1))
+                    let fittedW = aspect > frameW / frameH ? frameW : frameH * aspect
+                    let fittedH = aspect > frameW / frameH ? frameW / aspect : frameH
+                    let scale = min(Double(photo.box.width) * frameW / fittedW, Double(photo.box.height) * frameH / fittedH)
+                    let x = (Double(photo.box.midX) - 0.5) * (frameW / frameH) * 100
+                    let y = (0.5 - Double(photo.box.midY)) * 100
+                    let name = xml(photo.url.deletingPathExtension().lastPathComponent)
+                    inner += "<video ref=\"\(still.id)\" lane=\"3\" offset=\"\(s)/\(m.fps)s\" name=\"\(name)\" start=\"0s\" duration=\"\(e - s)/\(m.fps)s\">"
+                        + "<adjust-transform position=\"\(String(format: "%.3f", x)) \(String(format: "%.3f", y))\" scale=\"\(String(format: "%.4f", scale)) \(String(format: "%.4f", scale))\"/>"
+                        + "</video>"
+                }
+            }
             let offsetAttr = offset.map { " offset=\"\($0)\"" } ?? ""
-            return "<asset-clip ref=\"\(id)\" name=\"\(xml(clip.name))\"\(offsetAttr) start=\"0s\" duration=\"\(duration)\" format=\"\(format)\" tcFormat=\"NDF\" audioRole=\"dialogue\">\(inner)</asset-clip>"
+            let laneAttr = lane.map { " lane=\"\($0)\"" } ?? ""
+            let enabledAttr = enabled ? "" : " enabled=\"0\""
+            return "<asset-clip ref=\"\(id)\"\(laneAttr) name=\"\(xml(clip.name))\"\(offsetAttr) start=\"0s\" duration=\"\(duration)\" format=\"\(format)\" tcFormat=\"NDF\" audioRole=\"dialogue\"\(enabledAttr)>\(inner)</asset-clip>"
         }
 
         var eventBody = clips.compactMap { assetClip($0, markers: true) }.joined(separator: "\n")
-        if let timeline, let first = timeline.clips.first(where: { media[$0.url] != nil }),
+        if let timeline, let first = timeline.segments.flatMap({ $0 }).first(where: { media[$0.url] != nil }),
            let format = assetFormat[first.url], let fps = media[first.url]?.fps {
-            // Lay the clips end to end on the primary storyline, in the sequence's timebase.
-            var position = 0 // in 1/(fps*1000)-ish units: use the sequence frame rate
+            // One placeholder per segment on the primary storyline, end to end, as long as the
+            // segment's longest take; the takes are connected above it.
+            var position = 0 // in sequence frames
             var spine: [String] = []
-            for clip in timeline.clips {
-                guard let m = media[clip.url] else { continue }
-                let seqFrames = Int((Double(m.frames) / Double(m.fps) * Double(fps)).rounded(.down))
-                if let item = assetClip(clip, offset: "\(position)/\(fps)s", markers: false) { spine.append(item) }
-                position += seqFrames
+            for (index, segment) in timeline.segments.enumerated() {
+                let takes = segment.filter { media[$0.url] != nil }
+                guard !takes.isEmpty else { continue }
+                let length = takes.map { m -> Int in
+                    let info = media[m.url]!
+                    return Int((Double(info.frames) / Double(info.fps) * Double(fps)).rounded(.down))
+                }.max() ?? 1
+                var stacked: [String] = []
+                for (i, clip) in takes.enumerated() {
+                    let latest = i == takes.count - 1
+                    if let item = assetClip(clip, offset: "0s", lane: i + 1, enabled: latest, markers: false) {
+                        stacked.append(item)
+                    }
+                }
+                let label = takes.last?.segment.map { String(format: "Seg %02d", $0) } ?? "Segment \(index + 1)"
+                spine.append("<gap name=\"\(xml(label))\" offset=\"\(position)/\(fps)s\" start=\"0s\" duration=\"\(max(length, 1))/\(fps)s\">\(stacked.joined())</gap>")
+                position += max(length, 1)
             }
             eventBody += """
 
@@ -161,6 +281,25 @@ enum FinalCut {
                 continuation.resume(returning: error == nil)
             }
         }
+    }
+
+    /// Wraps text to lines of about `width` characters, at most `maxLines` (ending with …).
+    private static func wrap(_ text: String, width: Int, maxLines: Int) -> String {
+        var lines: [String] = []
+        var line = ""
+        for word in text.split(separator: " ") {
+            if !line.isEmpty && line.count + word.count + 1 > width {
+                lines.append(line)
+                line = ""
+            }
+            line += (line.isEmpty ? "" : " ") + word
+        }
+        if !line.isEmpty { lines.append(line) }
+        if lines.count > maxLines {
+            lines = Array(lines.prefix(maxLines))
+            lines[maxLines - 1] += " …"
+        }
+        return lines.joined(separator: "\n")
     }
 
     private static func xml(_ text: String) -> String {

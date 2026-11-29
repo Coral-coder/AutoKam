@@ -15,6 +15,7 @@
 	<key>LSMinimumSystemVersion</key><string>$(MACOSX_DEPLOYMENT_TARGET)</string>
 	<key>ITSAppUsesNonExemptEncryption</key><false/>
 	<key>NSHumanReadableCopyright</key><string>© Lightwave</string>
+	<key>NSSpeechRecognitionUsageDescription</key><string>AutoKam transcribes each take on this Mac to caption it. Nothing is uploaded.</string>
 	<key>NSLocalNetworkUsageDescription</key><string>AutoKam receives takes from the AutoKam camera app on your iPhone.</string>
 	<key>NSBonjourServices</key>
 	<array><string>_autokam._tcp</string></array>

@@ -224,6 +224,7 @@ private struct PhonePane: View {
 
 private struct TakesPane: View {
     @ObservedObject var model: ReceiverModel
+    @State private var dropTargeted = false
     @State private var draftSession = ""
     @State private var showAll = false
 
@@ -253,6 +254,7 @@ private struct TakesPane: View {
             .font(.callout)
 
             FinalCutBox(model: model)
+            IngredientsBox(model: model)
 
             Picker("", selection: $showAll) {
                 Text("This session").tag(false)
@@ -278,7 +280,29 @@ private struct TakesPane: View {
                     TakeRow(model: model, take: take, showSession: showAll)
                 }
                 .listStyle(.inset(alternatesRowBackgrounds: true))
+                .dropDestination(for: URL.self) { urls, _ in
+                    model.addPhotos(urls)
+                    return true
+                } isTargeted: { dropTargeted = $0 }
+                .overlay {
+                    if dropTargeted {
+                        RoundedRectangle(cornerRadius: 10)
+                            .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 3, dash: [8, 6]))
+                            .overlay(Text("Drop product photos — they go to the matching take")
+                                .font(.headline).padding(8)
+                                .background(.regularMaterial, in: Capsule()))
+                            .allowsHitTesting(false)
+                    }
+                }
             }
+
+            HStack(spacing: 6) {
+                Image(systemName: "photo.on.rectangle")
+                Text(model.photoNote ?? "Drag product photos onto the list (or onto one take) to put them in the edit.")
+                    .lineLimit(2)
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
 
             let good = model.sessionTakes.filter { $0.info.good }.count
             Text("\(model.sessionTakes.count) takes in this session · \(good) kept")
@@ -295,11 +319,20 @@ private struct TakeRow: View {
     @ObservedObject var model: ReceiverModel
     let take: ReceivedTake
     let showSession: Bool
+    @State private var editingProduct = false
 
     var body: some View {
         HStack(spacing: 12) {
             statusIcon
                 .frame(width: 22)
+            if let photo = take.photoPath, let image = NSImage(contentsOfFile: photo) {
+                Image(nsImage: image)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: 40, height: 40)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .help("Product photo — shown in the edit when the product comes up")
+            }
             VStack(alignment: .leading, spacing: 3) {
                 HStack {
                     Text(take.info.displayName).font(.headline)
@@ -313,6 +346,25 @@ private struct TakeRow: View {
                 Text(detail)
                     .font(.caption)
                     .foregroundStyle(take.problem == nil ? Color.secondary : Color.red)
+                if take.product != nil || take.productNote != nil {
+                    HStack(spacing: 6) {
+                        Image(systemName: "drop.fill").foregroundStyle(.pink)
+                        Text([take.product?.name, take.productNote].compactMap { $0 }.joined(separator: " — "))
+                            .font(.caption)
+                            .lineLimit(1)
+                        Button("Edit…") { editingProduct = true }
+                            .buttonStyle(.link)
+                            .font(.caption)
+                    }
+                }
+                if let transcript = take.transcript, !transcript.isEmpty {
+                    Text("“\(transcript)”")
+                        .font(.caption)
+                        .italic()
+                        .lineLimit(2)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
                 if !take.saved && take.info.finished {
                     ProgressView(value: take.progress)
                         .frame(maxWidth: 220)
@@ -341,9 +393,26 @@ private struct TakeRow: View {
         .padding(.vertical, 4)
         .contentShape(Rectangle())
         .onTapGesture(count: 2) { model.open(take) }
+        .sheet(isPresented: $editingProduct) {
+            ProductEditor(model: model, take: take)
+        }
+        .dropDestination(for: URL.self) { urls, _ in
+            model.addPhotos(urls, to: take)
+            return true
+        }
         .contextMenu {
             Button("Open") { model.open(take) }.disabled(take.finalPath == nil)
             Button("Show in Finder") { model.reveal(take) }
+            Button("Product & Ingredients…") { editingProduct = true }
+            if take.photoPath != nil {
+                Button("Remove Product Photo") { model.removePhoto(take) }
+            }
+            if let transcript = take.transcript, !transcript.isEmpty {
+                Button("Copy Transcript") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(transcript, forType: .string)
+                }
+            }
             Button(take.info.good ? "Remove from Good Takes" : "Add to Good Takes") { model.toggleGood(take) }
                 .disabled(!take.saved)
             Divider()
@@ -401,6 +470,7 @@ private struct FinalCutBox: View {
                             Button("Use the open one") { model.clearFinalCutLibrary() }
                         }
                     }
+                    Toggle("Caption every take (speech to text on this Mac)", isOn: $model.captionTakes)
                     Toggle("Import every take into Final Cut as it arrives", isOn: $model.fcpImportTakes)
                     HStack {
                         Toggle("Rebuild the rough-cut timeline when a take is kept", isOn: $model.fcpAutoTimeline)
@@ -420,7 +490,103 @@ private struct FinalCutBox: View {
         } label: {
             Text("Final Cut Pro")
         }
-        .help("Each take is imported into an event named after the session (keyword per segment, kept takes marked Favorite). The rough cut is a project with the latest kept take of each segment, in order; Final Cut can't change an existing project from outside, so each rebuild is a new project version.")
+        .help("Each take is imported into an event named after the session (keyword per segment, kept takes marked Favorite). The rough cut has one block per segment, in order, with every take of that segment stacked in it — the latest on top and switched on, older ones switched off underneath (select one and press V to swap) — each carrying its own captions. Final Cut can't change an existing project from outside, so each rebuild is a new project version.")
+    }
+}
+#endif
+
+#if os(macOS)
+/// The shop sites searched for ingredients, and the automatic lookup switch.
+private struct IngredientsBox: View {
+    @ObservedObject var model: ReceiverModel
+    @State private var newDomain = ""
+
+    var body: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle("Spot the product in each take and look up its ingredients", isOn: $model.lookUpProducts)
+                Text("Searched in this order (then Open Beauty Facts):")
+                    .font(.caption).foregroundStyle(.secondary)
+                ForEach(model.shopDomains, id: \.self) { domain in
+                    HStack {
+                        Image(systemName: "globe")
+                        Text(domain)
+                        Spacer()
+                        Button {
+                            if let i = model.shopDomains.firstIndex(of: domain), i > 0 {
+                                model.moveDomain(from: IndexSet(integer: i), to: i - 1)
+                            }
+                        } label: { Image(systemName: "arrow.up") }
+                            .buttonStyle(.borderless)
+                            .disabled(model.shopDomains.first == domain)
+                        Button { model.removeDomain(domain) } label: { Image(systemName: "minus.circle") }
+                            .buttonStyle(.borderless)
+                    }
+                }
+                HStack {
+                    TextField("Add a site, e.g. dermstore.com", text: $newDomain)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit(add)
+                    Button("Add", action: add).disabled(newDomain.isEmpty)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } label: {
+            Text("Ingredients")
+        }
+    }
+
+    private func add() {
+        model.addDomain(newDomain)
+        newDomain = ""
+    }
+}
+
+/// Fix the product name or ingredients for a take, or search again.
+private struct ProductEditor: View {
+    @ObservedObject var model: ReceiverModel
+    let take: ReceivedTake
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var ingredients = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("\(take.info.displayName) — product").font(.headline)
+            TextField("Brand and product name", text: $name)
+                .textFieldStyle(.roundedBorder)
+            Text("Ingredients").font(.subheadline)
+            TextEditor(text: $ingredients)
+                .font(.body)
+                .frame(minHeight: 160)
+                .border(Color.secondary.opacity(0.3))
+            if let source = take.product?.source, let url = URL(string: source) {
+                Link("Found on \(url.host ?? source)", destination: url).font(.caption)
+            }
+            HStack {
+                Button("Search again") {
+                    model.lookUpAgain(take, name: name)
+                    dismiss()
+                }
+                Button("Remove", role: .destructive) {
+                    model.setProduct(take, name: "", ingredients: "")
+                    dismiss()
+                }
+                Spacer()
+                Button("Cancel") { dismiss() }
+                Button("Save") {
+                    model.setProduct(take, name: name, ingredients: ingredients)
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding()
+        .frame(width: 520)
+        .onAppear {
+            name = take.product?.name ?? ""
+            ingredients = take.product?.ingredients ?? ""
+        }
     }
 }
 #endif

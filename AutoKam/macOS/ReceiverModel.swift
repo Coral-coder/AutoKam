@@ -3,6 +3,8 @@ import SwiftUI
 import AppKit
 import AVFoundation
 import Network
+import ImageIO
+import Vision
 
 struct ReceivedTake: Identifiable, Codable, Hashable {
     var info: TakeInfo
@@ -12,8 +14,14 @@ struct ReceivedTake: Identifiable, Codable, Hashable {
     var finalPath: String?
     var goodPath: String?
     var problem: String?
+    var captions: [Transcriber.Line]? = nil
+    var product: ProductInfo? = nil
+    var productNote: String? = nil
+    /// A product photo she dropped in (copied into the session's Product Photos folder).
+    var photoPath: String? = nil
 
     var id: UUID { info.id }
+    var transcript: String? { captions.map { $0.map(\.text).joined(separator: " ") } }
     var progress: Double {
         guard info.totalBytes > 0 else { return 0 }
         return min(1, Double(have) / Double(info.totalBytes))
@@ -38,6 +46,13 @@ final class ReceiverModel: ObservableObject {
     @Published var fcpAutoTimeline: Bool { didSet { UserDefaults.standard.set(fcpAutoTimeline, forKey: "fcpAutoTimeline") } }
     @Published private(set) var fcpLibrary: URL?
     @Published private(set) var fcpStatus: String?
+    @Published var captionTakes: Bool { didSet { UserDefaults.standard.set(captionTakes, forKey: "captionTakes") } }
+    private var captioning = Set<UUID>()
+    private var lookingUp = Set<UUID>()
+    @Published var lookUpProducts: Bool { didSet { UserDefaults.standard.set(lookUpProducts, forKey: "lookUpProducts") } }
+    /// Shop sites searched for ingredient lists, in order.
+    @Published var shopDomains: [String] { didSet { UserDefaults.standard.set(shopDomains, forKey: "shopDomains") } }
+    private var roughCutWaiting: String?
     let fcpInstalled = FinalCut.isInstalled
     private var displayAwake: NSObjectProtocol?
     private var appObservers: [NSObjectProtocol] = []
@@ -68,6 +83,9 @@ final class ReceiverModel: ObservableObject {
         let defaults = UserDefaults.standard
         fcpImportTakes = defaults.object(forKey: "fcpImportTakes") as? Bool ?? true
         fcpAutoTimeline = defaults.object(forKey: "fcpAutoTimeline") as? Bool ?? true
+        captionTakes = defaults.object(forKey: "captionTakes") as? Bool ?? true
+        lookUpProducts = defaults.object(forKey: "lookUpProducts") as? Bool ?? true
+        shopDomains = defaults.stringArray(forKey: "shopDomains") ?? ProductFinder.defaultDomains
         if let bookmark = defaults.data(forKey: "fcpLibraryBookmark") {
             var stale = false
             fcpLibrary = try? URL(resolvingBookmarkData: bookmark, options: .withSecurityScope, relativeTo: nil, bookmarkDataIsStale: &stale)
@@ -134,26 +152,265 @@ final class ReceiverModel: ObservableObject {
 
     private func finalCutClip(_ take: ReceivedTake, useGoodCopy: Bool) -> FinalCut.Clip? {
         guard let path = useGoodCopy ? (take.goodPath ?? take.finalPath) : take.finalPath else { return nil }
+        let z = take.info.zone ?? [0.55, 0, 0.45, 0.4]
+        let box = CGRect(x: z[0], y: z[1], width: z[2], height: z[3])
+        let mention = take.product?.mentionAt ?? 0
+        // The photo first (4 s from when she mentions the product), then the ingredients.
+        var photo: FinalCut.Photo?
+        if let photoPath = take.photoPath {
+            photo = FinalCut.Photo(url: URL(fileURLWithPath: photoPath), start: mention, duration: 4, box: box)
+        }
+        var overlay: FinalCut.Overlay?
+        if let product = take.product, !product.ingredients.isEmpty {
+            overlay = FinalCut.Overlay(title: product.name, text: product.ingredients,
+                                       start: mention + (photo == nil ? 0 : 4), duration: 8, box: box)
+        }
         return FinalCut.Clip(url: URL(fileURLWithPath: path), name: take.info.displayName,
                              uid: take.id.uuidString + (useGoodCopy && take.goodPath != nil ? "-good" : ""),
-                             segment: take.info.segment, good: take.info.good)
+                             segment: take.info.segment, good: take.info.good, captions: take.captions ?? [],
+                             overlay: overlay, photo: photo)
     }
 
-    /// The kept takes of a session, latest one per segment, in segment order.
-    private func roughCutClips(for session: String) -> [FinalCut.Clip] {
-        let kept = takes.filter { $0.info.session == session && $0.info.good && $0.saved && $0.finalPath != nil }
-        var bySegment: [Int: ReceivedTake] = [:]
-        var loose: [ReceivedTake] = []
-        for take in kept {
+    /// Every saved take of a session grouped by segment (segments in order, takes oldest to
+    /// latest). Kept takes use their trimmed copy.
+    private func roughCutSegments(for session: String) -> [[FinalCut.Clip]] {
+        let saved = takes.filter { $0.info.session == session && $0.saved && $0.finalPath != nil }
+            .sorted { $0.info.createdAt < $1.info.createdAt }
+        var bySegment: [Int: [ReceivedTake]] = [:]
+        var loose: [[ReceivedTake]] = []
+        for take in saved {
             if let segment = take.info.segment {
-                if let current = bySegment[segment], current.info.createdAt > take.info.createdAt { continue }
-                bySegment[segment] = take
+                bySegment[segment, default: []].append(take)
             } else {
-                loose.append(take)
+                loose.append([take])
             }
         }
-        let ordered = bySegment.keys.sorted().compactMap { bySegment[$0] } + loose.sorted { $0.info.createdAt < $1.info.createdAt }
-        return ordered.compactMap { finalCutClip($0, useGoodCopy: true) }
+        let groups = bySegment.keys.sorted().compactMap { bySegment[$0] } + loose
+        return groups.map { group in group.compactMap { finalCutClip($0, useGoodCopy: $0.info.good) } }
+            .filter { !$0.isEmpty }
+    }
+
+    /// Transcribes a take on this Mac, stores the caption lines and writes an .srt next to it.
+    private func caption(_ id: UUID) {
+        guard captionTakes, let take = takes.first(where: { $0.id == id }), take.captions == nil,
+              let path = take.finalPath else { return }
+        captioning.insert(id)
+        let url = URL(fileURLWithPath: path)
+        Task {
+            let lines = await Transcriber.transcribe(url)
+            if let lines, !lines.isEmpty {
+                try? Transcriber.srt(lines).write(to: url.deletingPathExtension().appendingPathExtension("srt"),
+                                                  atomically: true, encoding: .utf8)
+            }
+            await MainActor.run {
+                self.captioning.remove(id)
+                if let j = self.index(id) {
+                    self.takes[j].captions = lines ?? []
+                    if let goodPath = self.takes[j].goodPath, let lines, !lines.isEmpty {
+                        let good = URL(fileURLWithPath: goodPath).deletingPathExtension().appendingPathExtension("srt")
+                        let end = self.takes[j].info.trimEnd ?? .infinity
+                        let kept = lines.filter { $0.start < end }.map { Transcriber.Line(start: $0.start, end: min($0.end, end), text: $0.text) }
+                        try? Transcriber.srt(kept).write(to: good, atomically: true, encoding: .utf8)
+                    }
+                    self.persist()
+                }
+                self.findProduct(id)
+                self.sendWaitingRoughCut()
+            }
+        }
+    }
+
+    /// Captions or a product lookup still running for this take.
+    private func isBusy(_ id: UUID) -> Bool { captioning.contains(id) || lookingUp.contains(id) }
+
+    private func sendWaitingRoughCut() {
+        if let session = roughCutWaiting,
+           !takes.contains(where: { $0.info.session == session && isBusy($0.id) }) {
+            roughCutWaiting = nil
+            sendRoughCut(session: session)
+        }
+    }
+
+    // MARK: - Products and ingredients
+
+    /// Works out which product the take is about and looks up its ingredients.
+    private func findProduct(_ id: UUID, name: String? = nil) {
+        guard let i = index(id), let path = takes[i].finalPath else { return }
+        guard name != nil || (lookUpProducts && takes[i].product == nil) else { return }
+        lookingUp.insert(id)
+        takes[i].productNote = name == nil ? "Looking for the product…" : "Looking up \(name!)…"
+        let url = URL(fileURLWithPath: path)
+        let transcript = takes[i].captions ?? []
+        let domains = shopDomains
+        Task {
+            var found: (name: String, mentionAt: Double?)?
+            if let name {
+                found = (name, transcript.first?.start)
+            } else {
+                let text = await ProductFinder.screenText(in: url)
+                found = await ProductFinder.identify(transcript: transcript, screenText: text)
+            }
+            var info: ProductInfo?
+            var note: String?
+            if let found {
+                if var hit = await ProductFinder.lookUp(found.name, domains: domains) {
+                    hit.mentionAt = found.mentionAt
+                    info = hit
+                    note = hit.source.flatMap { URL(string: $0)?.host }.map { "Ingredients from \($0)" }
+                } else {
+                    info = ProductInfo(name: found.name, ingredients: "", source: nil, mentionAt: found.mentionAt)
+                    note = "Couldn't find ingredients for \(found.name) — add them by hand or search again"
+                }
+            } else {
+                note = "No product spotted"
+            }
+            let result = info
+            let message = note
+            await MainActor.run {
+                self.lookingUp.remove(id)
+                if let j = self.index(id) {
+                    self.takes[j].product = result
+                    self.takes[j].productNote = message
+                    self.persist()
+                }
+                self.sendWaitingRoughCut()
+            }
+        }
+    }
+
+    /// Look the product up again, optionally under a name she typed.
+    func lookUpAgain(_ take: ReceivedTake, name: String?) {
+        let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        findProduct(take.id, name: (trimmed?.isEmpty ?? true) ? take.product?.name : trimmed)
+    }
+
+    /// She edited the product name or ingredients by hand.
+    func setProduct(_ take: ReceivedTake, name: String, ingredients: String) {
+        guard let i = index(take.id) else { return }
+        let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if n.isEmpty && ingredients.isEmpty {
+            takes[i].product = nil
+            takes[i].productNote = nil
+        } else {
+            var product = takes[i].product ?? ProductInfo(name: n, ingredients: "", source: nil, mentionAt: nil)
+            product.name = n
+            product.ingredients = ingredients.trimmingCharacters(in: .whitespacesAndNewlines)
+            takes[i].product = product
+            takes[i].productNote = "Edited by hand"
+        }
+        persist()
+    }
+
+    // MARK: - Product photos
+
+    @Published private(set) var photoNote: String?
+
+    /// Photos dragged in. With a take they go on that take; otherwise each is matched to the
+    /// take whose product (or what she said) best fits the text on the photo and its name.
+    func addPhotos(_ urls: [URL], to take: ReceivedTake? = nil) {
+        let kinds: Set<String> = ["jpg", "jpeg", "png", "heic", "heif", "tif", "tiff", "webp"]
+        let images = urls.filter { kinds.contains($0.pathExtension.lowercased()) }
+        guard !images.isEmpty else { photoNote = "Drop photos (JPEG, PNG, HEIC…)"; return }
+        Task {
+            var placed: [String] = []
+            var unplaced: [String] = []
+            for url in images {
+                var target = take
+                if target == nil {
+                    let words = await Self.photoWords(url)
+                    target = await MainActor.run { self.bestTake(for: words) }
+                }
+                guard let chosen = target else { unplaced.append(url.lastPathComponent); continue }
+                let copied = await MainActor.run { self.copyPhoto(url, for: chosen) }
+                guard let copied else { unplaced.append(url.lastPathComponent); continue }
+                await MainActor.run {
+                    if let j = self.index(chosen.id) { self.takes[j].photoPath = copied.path }
+                    self.persist()
+                }
+                placed.append("\(url.lastPathComponent) → \(chosen.info.displayName)")
+            }
+            let placedList = placed
+            let unplacedList = unplaced
+            await MainActor.run {
+                var note = placedList.joined(separator: ", ")
+                if !unplacedList.isEmpty {
+                    note += (note.isEmpty ? "" : ". ") + "Couldn't tell which take for \(unplacedList.joined(separator: ", ")) — drop it on the take"
+                }
+                self.photoNote = note
+                if !placedList.isEmpty && self.fcpAutoTimeline { self.sendRoughCut() }
+            }
+        }
+    }
+
+    func removePhoto(_ take: ReceivedTake) {
+        guard let i = index(take.id) else { return }
+        takes[i].photoPath = nil
+        persist()
+    }
+
+    /// Words on the photo (label text) and in its file name.
+    private static func photoWords(_ url: URL) async -> Set<String> {
+        var text = url.deletingPathExtension().lastPathComponent
+            .replacingOccurrences(of: "[-_.]", with: " ", options: .regularExpression)
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        if let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+           let image = CGImageSourceCreateImageAtIndex(source, 0, nil) {
+            let request = VNRecognizeTextRequest()
+            request.recognitionLevel = .accurate
+            try? VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+            text += " " + (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+        }
+        return words(text)
+    }
+
+    private static func words(_ text: String) -> Set<String> {
+        Set(text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { $0.count >= 3 })
+    }
+
+    /// The take in this session whose product name (weighted) and transcript share the most
+    /// words with the photo; ties go to the latest take.
+    private func bestTake(for photo: Set<String>) -> ReceivedTake? {
+        var best: ReceivedTake?
+        var bestScore = 0
+        for take in takes where take.info.session == sessionName && take.saved {
+            let name = Self.words(take.product?.name ?? "")
+            let said = Self.words(take.transcript ?? "")
+            let score = name.intersection(photo).count * 3 + said.intersection(photo).count
+            guard score > 0 else { continue }
+            if score > bestScore || (score == bestScore && take.info.createdAt > (best?.info.createdAt ?? .distantPast)) {
+                best = take
+                bestScore = score
+            }
+        }
+        return best
+    }
+
+    /// Copies the photo into the session's Product Photos folder (so Final Cut can always reach it).
+    private func copyPhoto(_ url: URL, for take: ReceivedTake) -> URL? {
+        let folder = sessionDirectory(for: take.info.session).appendingPathComponent("Product Photos", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let name = "\(take.info.displayName) — \(url.deletingPathExtension().lastPathComponent)"
+        let destination = Self.uniqueURL(in: folder, name: name, ext: url.pathExtension.lowercased())
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        return (try? FileManager.default.copyItem(at: url, to: destination)) != nil ? destination : nil
+    }
+
+    func addDomain(_ raw: String) {
+        var domain = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        for prefix in ["https://", "http://", "www."] where domain.hasPrefix(prefix) { domain.removeFirst(prefix.count) }
+        if let slash = domain.firstIndex(of: "/") { domain = String(domain[..<slash]) }
+        guard domain.contains("."), !shopDomains.contains(domain) else { return }
+        shopDomains.append(domain)
+    }
+
+    func removeDomain(_ domain: String) {
+        shopDomains.removeAll { $0 == domain }
+    }
+
+    func moveDomain(from source: IndexSet, to destination: Int) {
+        shopDomains.move(fromOffsets: source, toOffset: destination)
     }
 
     private func sendTakeToFinalCut(_ id: UUID) {
@@ -172,17 +429,25 @@ final class ReceiverModel: ObservableObject {
     func sendRoughCut(session: String? = nil) {
         let session = session ?? sessionName
         guard fcpInstalled else { fcpStatus = "Final Cut Pro isn't installed on this Mac."; return }
-        let clips = roughCutClips(for: session)
-        guard !clips.isEmpty else { fcpStatus = "No kept takes in this session yet."; return }
+        let segments = roughCutSegments(for: session)
+        guard !segments.isEmpty else { fcpStatus = "No takes in this session yet."; return }
+        // Wait for captions still being made for these takes, so the rough cut arrives captioned.
+        let waiting = takes.filter { $0.info.session == session && isBusy($0.id) }
+        if !waiting.isEmpty {
+            roughCutWaiting = session
+            fcpStatus = "Captioning, then sending the rough cut…"
+            return
+        }
         let folder = sessionDirectory(for: session).appendingPathComponent(".finalcut", isDirectory: true)
         let formatter = DateFormatter()
         formatter.dateFormat = "HH.mm.ss"
         let name = "\(session) — Rough Cut \(formatter.string(from: Date()))"
         let library = fcpLibrary
         Task {
-            let ok = await FinalCut.send(event: session, clips: [], timeline: (name, clips), library: library, writeTo: folder)
+            let ok = await FinalCut.send(event: session, clips: [], timeline: (name, segments), library: library, writeTo: folder)
+            let count = segments.reduce(0) { $0 + $1.count }
             await MainActor.run {
-                self.fcpStatus = ok ? "Rough cut with \(clips.count) take\(clips.count == 1 ? "" : "s") sent to Final Cut" : "Couldn't send the rough cut to Final Cut"
+                self.fcpStatus = ok ? "Rough cut sent to Final Cut: \(segments.count) segment\(segments.count == 1 ? "" : "s"), \(count) take\(count == 1 ? "" : "s")" : "Couldn't send the rough cut to Final Cut"
             }
         }
     }
@@ -454,6 +719,7 @@ final class ReceiverModel: ObservableObject {
                 if !check.hasAudio { self.takes[j].problem = "No sound in this take — check the mic" }
                 self.persist()
                 self.sendTakeToFinalCut(id)
+                self.caption(id)
             }
         }
     }
