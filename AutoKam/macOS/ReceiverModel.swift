@@ -19,6 +19,8 @@ struct ReceivedTake: Identifiable, Codable, Hashable {
     var productNote: String? = nil
     /// A product photo she dropped in (copied into the session's Product Photos folder).
     var photoPath: String? = nil
+    /// Close-ups the phone took when she held something up (seconds into the take).
+    var shots: [ProductShot]? = nil
 
     var id: UUID { info.id }
     var transcript: String? { captions.map { $0.map(\.text).joined(separator: " ") } }
@@ -26,6 +28,29 @@ struct ReceivedTake: Identifiable, Codable, Hashable {
         guard info.totalBytes > 0 else { return 0 }
         return min(1, Double(have) / Double(info.totalBytes))
     }
+}
+
+struct ProductShot: Codable, Hashable {
+    var path: String
+    var at: Double
+}
+
+/// A session folder on this Mac, and how much of it Final Cut has its own copy of.
+struct ProjectSummary: Identifiable, Hashable {
+    var name: String
+    var folder: URL
+    var bytes: Int64
+    var takeCount: Int
+    /// Files AutoKam sent to Final Cut from this project.
+    var sentCount: Int
+    /// …of which the library holds its own copy.
+    var copiedCount: Int
+    /// Every take is in the library as its own copy, so this folder can go.
+    var safeToDelete: Bool
+    var isCurrent: Bool
+    var id: String { name }
+    /// Sent files Final Cut still uses from this folder (they'd go offline in Final Cut).
+    var linkedCount: Int { sentCount - copiedCount }
 }
 
 /// Listens for the iPhone, writes takes as they stream in, and files them:
@@ -45,8 +70,15 @@ final class ReceiverModel: ObservableObject {
     @Published var fcpImportTakes: Bool { didSet { UserDefaults.standard.set(fcpImportTakes, forKey: "fcpImportTakes") } }
     @Published var fcpAutoTimeline: Bool { didSet { UserDefaults.standard.set(fcpAutoTimeline, forKey: "fcpAutoTimeline") } }
     @Published private(set) var fcpLibrary: URL?
+    /// Final Cut copies each take into the library on import (so AutoKam's copy can be deleted).
+    @Published var fcpCopyMedia: Bool { didSet { UserDefaults.standard.set(fcpCopyMedia, forKey: "fcpCopyMedia") } }
+    @Published private(set) var projects: [ProjectSummary] = []
+    /// A project now fully in the Final Cut library — ask whether to delete AutoKam's copy.
+    @Published var offerDelete: ProjectSummary?
     @Published private(set) var fcpStatus: String?
     @Published var captionTakes: Bool { didSet { UserDefaults.standard.set(captionTakes, forKey: "captionTakes") } }
+    @Published var captionEngine: Transcriber.Engine { didSet { UserDefaults.standard.set(captionEngine.rawValue, forKey: "captionEngine") } }
+    @Published private(set) var captionStatus: String?
     private var captioning = Set<UUID>()
     private var lookingUp = Set<UUID>()
     @Published var lookUpProducts: Bool { didSet { UserDefaults.standard.set(lookUpProducts, forKey: "lookUpProducts") } }
@@ -82,8 +114,10 @@ final class ReceiverModel: ObservableObject {
     init() {
         let defaults = UserDefaults.standard
         fcpImportTakes = defaults.object(forKey: "fcpImportTakes") as? Bool ?? true
+        fcpCopyMedia = defaults.object(forKey: "fcpCopyMedia") as? Bool ?? true
         fcpAutoTimeline = defaults.object(forKey: "fcpAutoTimeline") as? Bool ?? true
         captionTakes = defaults.object(forKey: "captionTakes") as? Bool ?? true
+        captionEngine = Transcriber.Engine(rawValue: defaults.string(forKey: "captionEngine") ?? "") ?? .whisper
         lookUpProducts = defaults.object(forKey: "lookUpProducts") as? Bool ?? true
         shopDomains = defaults.stringArray(forKey: "shopDomains") ?? ProductFinder.defaultDomains
         if let bookmark = defaults.data(forKey: "fcpLibraryBookmark") {
@@ -143,6 +177,7 @@ final class ReceiverModel: ObservableObject {
         }
         fcpLibrary = url
         fcpStatus = "Takes will go into \(url.deletingPathExtension().lastPathComponent)."
+        flushImports() // anything that was waiting goes in now
     }
 
     func clearFinalCutLibrary() {
@@ -197,7 +232,10 @@ final class ReceiverModel: ObservableObject {
         captioning.insert(id)
         let url = URL(fileURLWithPath: path)
         Task {
-            let lines = await Transcriber.transcribe(url)
+            let engine = await MainActor.run { self.captionEngine }
+            let lines = await Transcriber.transcribe(url, engine: engine) { message in
+                Task { @MainActor in self.captionStatus = message }
+            }
             if let lines, !lines.isEmpty {
                 try? Transcriber.srt(lines).write(to: url.deletingPathExtension().appendingPathExtension("srt"),
                                                   atomically: true, encoding: .utf8)
@@ -242,27 +280,26 @@ final class ReceiverModel: ObservableObject {
         let url = URL(fileURLWithPath: path)
         let transcript = takes[i].captions ?? []
         let domains = shopDomains
+        let shots = (takes[i].shots ?? []).compactMap { ProductFinder.sighting(fromJPEG: URL(fileURLWithPath: $0.path), at: $0.at) }
         Task {
-            var found: (name: String, mentionAt: Double?)?
+            let keys = SearchKeys.load()
+            var found: ProductFinder.Identified?
             if let name {
-                found = (name, transcript.first?.start)
+                found = ProductFinder.Identified(name: name, at: transcript.first?.start ?? 0, pages: [])
             } else {
-                let text = await ProductFinder.screenText(in: url)
-                found = await ProductFinder.identify(transcript: transcript, screenText: text)
+                found = await ProductFinder.identify(transcript: transcript, sightings: shots, movie: url, keys: keys)
             }
             var info: ProductInfo?
             var note: String?
             if let found {
-                if var hit = await ProductFinder.lookUp(found.name, domains: domains) {
-                    hit.mentionAt = found.mentionAt
+                if var hit = await ProductFinder.lookUp(found.name, domains: domains, keys: keys, hintPages: found.pages) {
+                    hit.mentionAt = found.at
                     info = hit
                     note = hit.source.flatMap { URL(string: $0)?.host }.map { "Ingredients from \($0)" }
                 } else {
-                    info = ProductInfo(name: found.name, ingredients: "", source: nil, mentionAt: found.mentionAt)
-                    note = "Couldn't find ingredients for \(found.name) — add them by hand or search again"
+                    info = ProductInfo(name: found.name, ingredients: "", source: nil, mentionAt: found.at)
+                    note = "Ingredients not found — Edit to add them"
                 }
-            } else {
-                note = "No product spotted"
             }
             let result = info
             let message = note
@@ -413,15 +450,51 @@ final class ReceiverModel: ObservableObject {
         shopDomains.move(fromOffsets: source, toOffset: destination)
     }
 
+    /// Takes waiting to go to Final Cut, by session — sent together a moment after the last one
+    /// arrives (or once a library is chosen), so Final Cut gets one import instead of many.
+    private var pendingImports: [String: [UUID]] = [:]
+    private var importWork: DispatchWorkItem?
+    /// A rough cut waiting for a library to be chosen.
+    private var roughCutNeedsLibrary: String?
+
+    /// No Final Cut library chosen yet, so imports are on hold (Final Cut would ask every time).
+    var fcpNeedsLibrary: Bool { fcpInstalled && fcpLibrary == nil && (!pendingImports.isEmpty || roughCutNeedsLibrary != nil) }
+
     private func sendTakeToFinalCut(_ id: UUID) {
-        guard fcpInstalled, fcpImportTakes, let take = takes.first(where: { $0.id == id }),
-              let clip = finalCutClip(take, useGoodCopy: false) else { return }
-        let session = take.info.session
-        let folder = sessionDirectory(for: session).appendingPathComponent(".finalcut", isDirectory: true)
-        let library = fcpLibrary
-        Task {
-            let ok = await FinalCut.send(event: session, clips: [clip], timeline: nil, library: library, writeTo: folder)
-            await MainActor.run { self.fcpStatus = ok ? "\(take.info.displayName) sent to Final Cut" : "Couldn't send \(take.info.displayName) to Final Cut" }
+        guard fcpInstalled, fcpImportTakes, let take = takes.first(where: { $0.id == id }) else { return }
+        pendingImports[take.info.session, default: []].append(id)
+        guard fcpLibrary != nil else {
+            fcpStatus = "Choose your Final Cut library — \(pendingImports.values.reduce(0) { $0 + $1.count }) take(s) are waiting to import."
+            objectWillChange.send()
+            return
+        }
+        importWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.flushImports() }
+        importWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: work)
+    }
+
+    private func flushImports() {
+        guard let library = fcpLibrary else { return }
+        let batches = pendingImports
+        pendingImports = [:]
+        let copy = fcpCopyMedia
+        for (session, ids) in batches {
+            let clips = ids.compactMap { id in takes.first { $0.id == id }.flatMap { finalCutClip($0, useGoodCopy: false) } }
+            guard !clips.isEmpty else { continue }
+            let folder = sessionDirectory(for: session).appendingPathComponent(".finalcut", isDirectory: true)
+            Task {
+                let ok = await FinalCut.send(event: session, clips: clips, timeline: nil, library: library, writeTo: folder, copyMedia: copy)
+                await MainActor.run {
+                    if ok { self.watchForLibraryCopies(session) }
+                    self.fcpStatus = ok ? "\(clips.count) take\(clips.count == 1 ? "" : "s") imported into \(library.deletingPathExtension().lastPathComponent) → \(session)"
+                                        : "Couldn't send takes to Final Cut"
+                }
+            }
+        }
+        if let session = roughCutNeedsLibrary {
+            roughCutNeedsLibrary = nil
+            sendRoughCut(session: session)
         }
     }
 
@@ -438,15 +511,26 @@ final class ReceiverModel: ObservableObject {
             fcpStatus = "Captioning, then sending the rough cut…"
             return
         }
+        guard fcpLibrary != nil else {
+            roughCutNeedsLibrary = session
+            fcpStatus = "Choose your Final Cut library, then the rough cut goes straight in."
+            objectWillChange.send()
+            return
+        }
         let folder = sessionDirectory(for: session).appendingPathComponent(".finalcut", isDirectory: true)
         let formatter = DateFormatter()
         formatter.dateFormat = "HH.mm.ss"
         let name = "\(session) — Rough Cut \(formatter.string(from: Date()))"
         let library = fcpLibrary
+        let copy = fcpCopyMedia
         Task {
-            let ok = await FinalCut.send(event: session, clips: [], timeline: (name, segments), library: library, writeTo: folder)
+            let ok = await FinalCut.send(event: session, clips: [], timeline: (name, segments), library: library, writeTo: folder, copyMedia: copy)
             let count = segments.reduce(0) { $0 + $1.count }
             await MainActor.run {
+                if ok {
+                    self.roughCutSent.insert(session)
+                    self.watchForLibraryCopies(session)
+                }
                 self.fcpStatus = ok ? "Rough cut sent to Final Cut: \(segments.count) segment\(segments.count == 1 ? "" : "s"), \(count) take\(count == 1 ? "" : "s")" : "Couldn't send the rough cut to Final Cut"
             }
         }
@@ -467,7 +551,142 @@ final class ReceiverModel: ObservableObject {
     }
 
     func newSession() {
+        let previous = sessionName
         setSession(Self.newSessionName())
+        watchForLibraryCopies(previous)
+    }
+
+    // MARK: - Projects (session folders) and freeing space
+
+    private var roughCutSent = Set<String>()
+    private var watchingCopies = Set<String>()
+
+    /// Looks through the AutoKam folder: each session, its size, and what Final Cut has copied.
+    func refreshProjects() {
+        let root = rootURL
+        let library = fcpLibrary
+        let current = sessionName
+        let snapshot = takes
+        Task.detached(priority: .utility) {
+            let summaries = Self.summarize(root: root, library: library, current: current, takes: snapshot)
+            await MainActor.run { self.projects = summaries }
+        }
+    }
+
+    private static func summarize(root: URL, library: URL?, current: String, takes: [ReceivedTake],
+                                              only: String? = nil) -> [ProjectSummary] {
+        let fm = FileManager.default
+        let folders = ((try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey, .isPackageKey],
+                                                     options: [.skipsHiddenFiles])) ?? [])
+            .filter { url in
+                let v = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
+                return v?.isDirectory == true && v?.isPackage != true && url.pathExtension != "fcpbundle"
+            }
+            .filter { only == nil || $0.lastPathComponent == only }
+        return folders.map { folder in
+            let name = folder.lastPathComponent
+            let prefix = folder.standardizedFileURL.path + "/"
+            var bytes: Int64 = 0
+            if let walker = fm.enumerator(at: folder, includingPropertiesForKeys: [.totalFileAllocatedSizeKey, .isRegularFileKey]) {
+                for case let url as URL in walker {
+                    let v = try? url.resourceValues(forKeys: [.totalFileAllocatedSizeKey, .isRegularFileKey])
+                    if v?.isRegularFile == true { bytes += Int64(v?.totalFileAllocatedSize ?? 0) }
+                }
+            }
+            let sent = FinalCut.sentMedia(in: folder.appendingPathComponent(".finalcut", isDirectory: true))
+                .filter { $0.path.hasPrefix(prefix) && fm.fileExists(atPath: $0.path) }
+            let copied = library.map { FinalCut.copiesInLibrary(of: sent, library: $0) } ?? []
+            let sessionTakes = takes.filter { $0.info.session == name || $0.finalPath?.hasPrefix(prefix) == true }
+            let takeFiles = sessionTakes.compactMap { $0.finalPath }.map { URL(fileURLWithPath: $0).standardizedFileURL }
+                .filter { fm.fileExists(atPath: $0.path) }
+            let allSaved = sessionTakes.allSatisfy(\.saved)
+            let safe = allSaved && !takeFiles.isEmpty && takeFiles.allSatisfy(copied.contains) && sent.allSatisfy(copied.contains)
+            return ProjectSummary(name: name, folder: folder, bytes: bytes, takeCount: sessionTakes.count,
+                                  sentCount: sent.count, copiedCount: copied.count, safeToDelete: safe,
+                                  isCurrent: name == current)
+        }
+        .sorted { $0.name > $1.name }
+    }
+
+    /// After an import, Final Cut copies the files in the background. Check every so often, and
+    /// once the whole project is in the library offer to delete AutoKam's copy — when the shoot
+    /// is over (a rough cut was sent, or she moved on to a new session).
+    private func watchForLibraryCopies(_ session: String) {
+        guard fcpCopyMedia, fcpLibrary != nil, !watchingCopies.contains(session),
+              !(UserDefaults.standard.stringArray(forKey: "deleteOffered") ?? []).contains(session) else { return }
+        watchingCopies.insert(session)
+        Task { [weak self] in
+            for _ in 0..<120 {
+                try? await Task.sleep(nanoseconds: 15_000_000_000)
+                guard let self else { return }
+                let (root, library, current, snapshot, ended) = await MainActor.run {
+                    (self.rootURL, self.fcpLibrary, self.sessionName, self.takes,
+                     self.roughCutSent.contains(session) || self.sessionName != session)
+                }
+                guard let library else { break }
+                let busy = await MainActor.run { snapshot.contains { $0.info.session == session && self.isBusy($0.id) } }
+                guard ended, !busy else { continue }
+                guard let summary = Self.summarize(root: root, library: library, current: current, takes: snapshot,
+                                                   only: self.folderName(for: session)).first else { break }
+                if summary.safeToDelete {
+                    await MainActor.run {
+                        var offered = UserDefaults.standard.stringArray(forKey: "deleteOffered") ?? []
+                        offered.append(session)
+                        UserDefaults.standard.set(offered, forKey: "deleteOffered")
+                        if self.offerDelete == nil { self.offerDelete = summary }
+                    }
+                    break
+                }
+            }
+            await MainActor.run { self?.watchingCopies.remove(session) }
+        }
+    }
+
+    private func folderName(for session: String) -> String { sessionDirectory(for: session).lastPathComponent }
+
+    /// Deletes a project's folder in the AutoKam folder, for good. Never anything in a Final Cut
+    /// library: the folder must sit directly in the AutoKam folder and contain no library.
+    @discardableResult
+    func deleteProject(_ project: ProjectSummary) -> String? {
+        let fm = FileManager.default
+        let root = rootURL.standardizedFileURL.resolvingSymlinksInPath()
+        let folder = project.folder.standardizedFileURL.resolvingSymlinksInPath()
+        guard folder.deletingLastPathComponent().path == root.path, folder.path != root.path,
+              !folder.lastPathComponent.hasPrefix(".") else {
+            return "That folder isn't a project in the AutoKam folder, so it wasn't deleted."
+        }
+        if let library = fcpLibrary?.standardizedFileURL.resolvingSymlinksInPath(),
+           library.path.hasPrefix(folder.path + "/") || library.path == folder.path || folder.path.hasPrefix(library.path + "/") {
+            return "Your Final Cut library is inside this folder, so nothing was deleted."
+        }
+        if let walker = fm.enumerator(at: folder, includingPropertiesForKeys: nil) {
+            for case let url as URL in walker where url.pathExtension == "fcpbundle" {
+                return "This folder holds a Final Cut library (\(url.lastPathComponent)), so nothing was deleted."
+            }
+        }
+        let name = project.name
+        let inFolder = { (t: ReceivedTake) in
+            t.info.session == name || t.partialPath.hasPrefix(folder.path + "/") || t.finalPath?.hasPrefix(folder.path + "/") == true
+        }
+        if takes.contains(where: { inFolder($0) && !$0.saved }) {
+            return "A take in this project is still coming in from the phone. Try again when it's saved."
+        }
+        if takes.contains(where: { inFolder($0) && isBusy($0.id) }) {
+            return "Captions or a product lookup are still running for this project. Try again in a moment."
+        }
+        do {
+            try fm.removeItem(at: folder)
+        } catch {
+            return "Couldn't delete it: \(error.localizedDescription)"
+        }
+        for id in takes.filter(inFolder).map(\.id) { handles[id]?.closeFile(); handles[id] = nil }
+        takes.removeAll(where: inFolder)
+        pendingImports[name] = nil
+        if project.isCurrent || name == folderName(for: sessionName) { setSession(Self.newSessionName()) }
+        persist()
+        refreshProjects()
+        fcpStatus = "Deleted \(name) from this Mac (\(ByteCountFormatter.string(fromByteCount: project.bytes, countStyle: .file)) freed). Final Cut was not touched."
+        return nil
     }
 
     func chooseFolder() {
@@ -603,8 +822,28 @@ final class ReceiverModel: ObservableObject {
             phoneStatus = status
         case .preview:
             if let image = NSImage(data: payload) { preview = image }
+        case let .productShot(id, at):
+            saveShot(id, at: at, jpeg: payload)
         default:
             break
+        }
+    }
+
+    /// Close-ups that arrived before their take did.
+    private var waitingShots: [UUID: [ProductShot]] = [:]
+
+    private func saveShot(_ id: UUID, at: Double, jpeg: Data) {
+        let session = index(id).map { takes[$0].info.session } ?? sessionName
+        let folder = sessionDirectory(for: session).appendingPathComponent("Product Shots", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("\(id.uuidString.prefix(8)) \(String(format: "%05.1f", at))s.jpg")
+        guard (try? jpeg.write(to: file)) != nil else { return }
+        let shot = ProductShot(path: file.path, at: at)
+        if let i = index(id) {
+            takes[i].shots = (takes[i].shots ?? []) + [shot]
+            persist()
+        } else {
+            waitingShots[id, default: []].append(shot)
         }
     }
 
@@ -633,7 +872,9 @@ final class ReceiverModel: ObservableObject {
             try? FileManager.default.createDirectory(at: incomingDir, withIntermediateDirectories: true)
             let partial = incomingDir.appendingPathComponent(info.id.uuidString + ".mov")
             FileManager.default.createFile(atPath: partial.path, contents: nil)
-            takes.insert(ReceivedTake(info: info, partialPath: partial.path), at: 0)
+            var take = ReceivedTake(info: info, partialPath: partial.path)
+            take.shots = waitingShots.removeValue(forKey: info.id)
+            takes.insert(take, at: 0)
         }
         guard let i = index(incoming.id) else { return }
         if !FileManager.default.fileExists(atPath: takes[i].partialPath) {

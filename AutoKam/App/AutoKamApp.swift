@@ -27,6 +27,14 @@ struct AutoKamApp: App {
                 .frame(minWidth: 900, minHeight: 580)
         }
         .defaultSize(width: 1180, height: 720)
+        .commands {
+            CommandGroup(replacing: .help) { HelpMenuItem() }
+        }
+
+        Window("AutoKam Help", id: "help") {
+            HelpView()
+        }
+        .defaultSize(width: 860, height: 620)
     }
     #endif
 }

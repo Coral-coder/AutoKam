@@ -2,6 +2,7 @@
 import Foundation
 import AVFoundation
 import Vision
+import ImageIO
 #if canImport(FoundationModels)
 import FoundationModels
 #endif
@@ -19,61 +20,148 @@ struct ProductInfo: Codable, Hashable {
 /// Works out which product a take is about (label text on screen + what she says), then finds
 /// its ingredients on the shop sites in the list, falling back to Open Beauty Facts.
 enum ProductFinder {
-    static let defaultDomains = ["sephora.com", "ulta.com", "yesstyle.com"]
+    static let defaultDomains = ["sephora.com", "ulta.com", "yesstyle.com", "incidecoder.com", "skinsort.com"]
 
     // MARK: Which product
 
-    /// Reads the text on screen (product labels) from a few frames of the take.
-    static func screenText(in movie: URL) async -> [String] {
-        let asset = AVURLAsset(url: movie)
-        guard let duration = try? await asset.load(.duration), duration.seconds > 0 else { return [] }
-        let generator = AVAssetImageGenerator(asset: asset)
-        generator.appliesPreferredTrackTransform = true
-        generator.maximumSize = CGSize(width: 1920, height: 1920)
-        let count = min(8, max(2, Int(duration.seconds / 2)))
-        var counts: [String: Int] = [:]
-        for i in 0 ..< count {
-            let time = CMTime(seconds: duration.seconds * (Double(i) + 0.5) / Double(count), preferredTimescale: 600)
-            guard let image = try? await generator.image(at: time).image else { continue }
-            let request = VNRecognizeTextRequest()
-            request.recognitionLevel = .accurate
-            request.usesLanguageCorrection = false
-            try? VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
-            for observation in request.results ?? [] {
-                guard let candidate = observation.topCandidates(1).first, candidate.confidence > 0.4 else { continue }
-                let text = candidate.string.trimmingCharacters(in: .whitespacesAndNewlines)
-                if text.count >= 3 { counts[text, default: 0] += 1 }
-            }
-        }
-        // Text seen in several frames is the label, not something passing by.
-        return counts.sorted { $0.value == $1.value ? $0.key.count > $1.key.count : $0.value > $1.value }
-            .prefix(12).map(\.key)
+    /// A moment in the take where a product is presented, with a picture of it.
+    struct Sighting {
+        var at: Double          // seconds into the take
+        var image: CGImage
+        var jpeg: Data
     }
 
-    /// The product name to look up, and when she first mentions it.
-    static func identify(transcript: [Transcriber.Line], screenText: [String]) async -> (name: String, mentionAt: Double?)? {
-        let spoken = transcript.map(\.text).joined(separator: " ")
-        guard !spoken.isEmpty || !screenText.isEmpty else { return nil }
-        var name: String?
-        if let answer = await askModel("""
-            A skincare creator is filming a video. Text read from the product label on screen: \
-            \(screenText.joined(separator: " | ")). What she says: "\(spoken)". \
-            Which single product (brand and product name) is she talking about? Answer with only \
-            the brand and product name, or NONE if no product is mentioned.
-            """) {
-            let cleaned = answer.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\".")))
-            if !cleaned.isEmpty, cleaned.uppercased() != "NONE", cleaned.count < 120 { name = cleaned }
+    /// What was identified, and pages Google matched to the picture.
+    struct Identified {
+        var name: String
+        var at: Double
+        var pages: [URL]
+    }
+
+    /// Phrases she uses when she brings a product in.
+    static let introPhrases = [
+        "new product", "i've got this", "i got this", "got this from", "here's this", "here is this", "here's the",
+        "this is the", "check out", "check this", "i'm using", "i've been using", "i'm trying", "trying out",
+        "picked up", "this one is", "obsessed with", "loving this", "my new", "introducing", "today i have",
+        "i have this", "this little", "this product",
+    ]
+
+    /// When she introduces a product (from the transcript).
+    static func introMoments(_ transcript: [Transcriber.Line]) -> [Double] {
+        transcript.filter { line in
+            let text = line.text.lowercased()
+            return introPhrases.contains { text.contains($0) }
+        }.map(\.start)
+    }
+
+    /// A frame of the movie, as image + JPEG.
+    static func frame(of movie: URL, at seconds: Double) async -> Sighting? {
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: movie))
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 1920, height: 1920)
+        guard let image = try? await generator.image(at: CMTime(seconds: max(0, seconds), preferredTimescale: 600)).image,
+              let jpeg = jpegData(image) else { return nil }
+        return Sighting(at: seconds, image: image, jpeg: jpeg)
+    }
+
+    static func sighting(fromJPEG url: URL, at: Double) -> Sighting? {
+        guard let data = try? Data(contentsOf: url),
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+        return Sighting(at: at, image: image, jpeg: data)
+    }
+
+    private static func jpegData(_ image: CGImage) -> Data? {
+        let data = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
+        return CGImageDestinationFinalize(destination) ? data as Data : nil
+    }
+
+    /// Label text, biggest lettering first (brand and product names are the big print).
+    static func labelText(_ image: CGImage) -> [String] {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false
+        try? VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+        return (request.results ?? [])
+            .compactMap { obs -> (String, CGFloat)? in
+                guard let c = obs.topCandidates(1).first, c.confidence > 0.3 else { return nil }
+                let t = c.string.trimmingCharacters(in: .whitespacesAndNewlines)
+                return t.count >= 2 ? (t, obs.boundingBox.height) : nil
+            }
+            .sorted { $0.1 > $1.1 }
+            .prefix(10).map(\.0)
+    }
+
+    private static func words(_ text: String) -> Set<String> {
+        Set(text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { $0.count >= 3 })
+    }
+
+    /// Works out the product from the moments she presents one. With no such moment there is
+    /// no product (so nothing gets made up). The picture leads: Google's reverse image search
+    /// and the label text; what she said only helps choose, since speech recognition often
+    /// mishears brand names.
+    static func identify(transcript: [Transcriber.Line], sightings given: [Sighting], movie: URL,
+                         keys: SearchKeys) async -> Identified? {
+        var sightings = given
+        if sightings.isEmpty {
+            for moment in introMoments(transcript).prefix(2) {
+                if let s = await frame(of: movie, at: moment + 1.0) { sightings.append(s) }
+            }
         }
-        if name == nil {
-            // Without the on-device model: the two most-seen label lines.
-            let label = screenText.prefix(2).joined(separator: " ")
-            if label.count >= 4 { name = label }
+        guard !sightings.isEmpty else { return nil }
+
+        for sighting in sightings {
+            let label = labelText(sighting.image)
+            var google: GoogleVision.Result?
+            if let key = keys.google { google = await GoogleVision.analyze(jpeg: sighting.jpeg, key: key) }
+            var labelParts: [String] = label
+            if let text = google?.text { labelParts.append(text) }
+            let labelAll: String = labelParts.joined(separator: " ")
+            let guesses: String = google?.bestGuesses.joined(separator: " ") ?? ""
+            let titles: [String] = google?.pages.map { $0.title } ?? []
+            let evidence: Set<String> = words([labelAll, guesses, titles.joined(separator: " ")].joined(separator: " "))
+            let spoken = transcript.filter { $0.end >= sighting.at - 6 && $0.start <= sighting.at + 10 }
+                .map(\.text).joined(separator: " ")
+
+            var name: String?
+            let guessList: String = google.map { $0.bestGuesses.joined(separator: "; ") } ?? "none"
+            let pageList: String = titles.isEmpty ? "none" : titles.prefix(6).joined(separator: " | ")
+            let labelShort = String(labelAll.prefix(600))
+            let spokenShort = String(spoken.prefix(400))
+            if let answer = await askModel("""
+                A skincare creator is holding up a product on camera. Identify the exact product \
+                (brand and product name).
+                Text printed on the product: \(labelShort)
+                Google image search best guess: \(guessList)
+                Google pages with this image: \(pageList)
+                What she says (speech recognition, may misspell names): "\(spokenShort)"
+                Answer with only the brand and product name taken from the printed text or Google results, \
+                or NONE if it can't be identified.
+                """) {
+                let cleaned = answer.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\".*")))
+                // Only accept a name the picture backs up.
+                if !cleaned.isEmpty, cleaned.uppercased() != "NONE", cleaned.count < 120,
+                   !words(cleaned).intersection(evidence).isEmpty { name = cleaned }
+            }
+            if name == nil, let guess = google?.bestGuesses.first, guess.count >= 4 {
+                name = guess
+            }
+            if name == nil, let title = google?.pages.map(\.title).first(where: { !words($0).intersection(words(labelAll)).isEmpty }) {
+                name = title.components(separatedBy: CharacterSet(charactersIn: "|–—")).first?
+                    .trimmingCharacters(in: .whitespaces)
+            }
+            if name == nil, label.count >= 2 {
+                // Brand + product line: the two biggest pieces of print.
+                let candidate = label.prefix(2).joined(separator: " ")
+                if candidate.filter(\.isLetter).count >= 5 { name = candidate }
+            }
+            if let name, !name.isEmpty {
+                return Identified(name: name, at: sighting.at, pages: google?.pages.map(\.url) ?? [])
+            }
         }
-        guard let name else { return nil }
-        // When she first says a word from the product name.
-        let words = Set(name.lowercased().split(separator: " ").map(String.init).filter { $0.count >= 4 })
-        let mention = transcript.first { line in words.contains { line.text.lowercased().contains($0) } }?.start
-        return (name, mention)
+        return nil
     }
 
     /// Apple's on-device language model (macOS 26+), when it's available on this Mac.
@@ -90,42 +178,34 @@ enum ProductFinder {
 
     // MARK: Ingredients
 
-    /// Searches each shop domain for the product's page and reads its ingredient list; then
-    /// Open Beauty Facts. Returns nil if nothing was found.
-    static func lookUp(_ product: String, domains: [String]) async -> ProductInfo? {
+    /// Ingredient list for a product: shop pages Google matched to the picture, then a web
+    /// search on each listed site, then the open web, then Open Beauty Facts.
+    static func lookUp(_ product: String, domains: [String], keys: SearchKeys, hintPages: [URL] = []) async -> ProductInfo? {
+        func onList(_ url: URL) -> Bool {
+            guard let host = url.host else { return false }
+            return domains.contains { host == $0 || host.hasSuffix("." + $0) }
+        }
+        var tried = Set<URL>()
+        func tryPage(_ url: URL) async -> ProductInfo? {
+            guard tried.insert(url).inserted, let html = await fetch(url),
+                  let ingredients = extractIngredients(fromHTML: html) else { return nil }
+            return ProductInfo(name: product, ingredients: ingredients, source: url.absoluteString)
+        }
+        for page in hintPages.filter(onList).prefix(4) {
+            if let found = await tryPage(page) { return found }
+        }
         for domain in domains {
-            for page in await searchPages(for: product, on: domain).prefix(2) {
-                if let html = await fetch(page), let ingredients = extractIngredients(fromHTML: html) {
-                    return ProductInfo(name: product, ingredients: ingredients, source: page.absoluteString)
-                }
+            for page in await WebSearch.links("\(product) ingredients", site: domain, keys: keys).prefix(2) {
+                if let found = await tryPage(page) { return found }
             }
         }
-        if let found = await openBeautyFacts(product) { return found }
-        return nil
-    }
-
-    /// Product pages on `domain` for a search (via DuckDuckGo's HTML results).
-    private static func searchPages(for product: String, on domain: String) async -> [URL] {
-        var components = URLComponents(string: "https://html.duckduckgo.com/html/")!
-        components.queryItems = [URLQueryItem(name: "q", value: "site:\(domain) \(product) ingredients")]
-        guard let url = components.url, let html = await fetch(url) else { return [] }
-        var results: [URL] = []
-        // Result links are redirects carrying the real address in "uddg=".
-        let pattern = #"uddg=([^&"']+)"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
-        let range = NSRange(html.startIndex..., in: html)
-        for match in regex.matches(in: html, range: range) {
-            guard let r = Range(match.range(at: 1), in: html),
-                  let decoded = String(html[r]).removingPercentEncoding,
-                  let link = URL(string: decoded), let host = link.host,
-                  host == domain || host.hasSuffix("." + domain),
-                  !results.contains(link) else { continue }
-            results.append(link)
+        for page in await WebSearch.links("\"\(product)\" ingredients", site: nil, keys: keys).prefix(4) {
+            if let found = await tryPage(page) { return found }
         }
-        return results
+        return await openBeautyFacts(product)
     }
 
-    private static func fetch(_ url: URL) async -> String? {
+    static func fetch(_ url: URL) async -> String? {
         var request = URLRequest(url: url, timeoutInterval: 20)
         request.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 15_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
                          forHTTPHeaderField: "User-Agent")

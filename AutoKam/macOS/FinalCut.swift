@@ -88,7 +88,7 @@ enum FinalCut {
     /// oldest to latest. They're stacked over a placeholder as long as the longest take, latest
     /// on top and switched on, older ones underneath switched off.
     static func send(event: String, clips: [Clip], timeline: (name: String, segments: [[Clip]])?,
-                     library: URL?, writeTo folder: URL) async -> Bool {
+                     library: URL?, writeTo folder: URL, copyMedia: Bool = true) async -> Bool {
         guard let app = appURL else { return false }
         var all: [Clip] = clips
         for clip in (timeline?.segments ?? []).flatMap({ $0 }) where !all.contains(where: { $0.url == clip.url }) { all.append(clip) }
@@ -257,11 +257,17 @@ enum FinalCut {
             """
         }
         let eventXML = "<event name=\"\(xml(event))\">\n\(eventBody)\n</event>"
-        let body = library.map { "<library location=\"\(xml($0.absoluteString))\">\n\(eventXML)\n</library>" } ?? eventXML
+        // Final Cut matches the library by its exact URL, as a folder (ending in "/").
+        let body = library.map { lib -> String in
+            var location = URL(fileURLWithPath: lib.path, isDirectory: true).absoluteString
+            if !location.hasSuffix("/") { location += "/" }
+            return "<library location=\"\(xml(location))\">\n\(eventXML)\n</library>"
+        } ?? eventXML
         let document = """
         <?xml version="1.0" encoding="UTF-8"?>
         <!DOCTYPE fcpxml>
         <fcpxml version="1.10">
+            \(copyMedia ? "<import-options><option key=\"copy assets\" value=\"1\"/></import-options>" : "")
             <resources>
             \(resources.joined(separator: "\n"))
             </resources>
@@ -281,6 +287,52 @@ enum FinalCut {
                 continuation.resume(returning: error == nil)
             }
         }
+    }
+
+    /// Every media file AutoKam has sent to Final Cut from `folder` (read from the FCPXML it wrote).
+    static func sentMedia(in folder: URL) -> Set<URL> {
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        var media = Set<URL>()
+        for file in files where file.pathExtension == "fcpxml" {
+            guard let text = try? String(contentsOf: file, encoding: .utf8) else { continue }
+            for part in text.components(separatedBy: "src=\"").dropFirst() {
+                guard let end = part.firstIndex(of: "\"") else { continue }
+                let raw = String(part[..<end]).replacingOccurrences(of: "&amp;", with: "&")
+                    .replacingOccurrences(of: "&apos;", with: "'").replacingOccurrences(of: "&quot;", with: "\"")
+                if let url = URL(string: raw), url.isFileURL { media.insert(url.standardizedFileURL) }
+            }
+        }
+        return media
+    }
+
+    /// Which of `files` the library holds its own copy of (a real file of the same size in the
+    /// library's Original Media, not a link back to ours). Only reads the library — AutoKam never
+    /// changes or deletes anything inside a Final Cut library.
+    static func copiesInLibrary(of files: Set<URL>, library: URL) -> Set<URL> {
+        let scoped = library.startAccessingSecurityScopedResource()
+        defer { if scoped { library.stopAccessingSecurityScopedResource() } }
+        let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
+        var bySize: [Int: [String]] = [:]
+        if let walker = FileManager.default.enumerator(at: library, includingPropertiesForKeys: keys) {
+            for case let url as URL in walker {
+                let name = url.lastPathComponent
+                if name == "Render Files" || name == "Transcoded Media" || name == "Analysis Files" || name == "Shared Items" {
+                    walker.skipDescendants(); continue
+                }
+                guard url.path.contains("/Original Media/"),
+                      let values = try? url.resourceValues(forKeys: Set(keys)),
+                      values.isRegularFile == true, values.isSymbolicLink != true,
+                      let size = values.fileSize else { continue }
+                bySize[size, default: []].append(url.deletingPathExtension().lastPathComponent)
+            }
+        }
+        var copied = Set<URL>()
+        for file in files {
+            guard let size = (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size > 0 else { continue }
+            let stem = file.deletingPathExtension().lastPathComponent
+            if bySize[size]?.contains(where: { $0.hasPrefix(stem) }) == true { copied.insert(file) }
+        }
+        return copied
     }
 
     /// Wraps text to lines of about `width` characters, at most `maxLines` (ending with …).
