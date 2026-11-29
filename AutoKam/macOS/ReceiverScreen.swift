@@ -435,7 +435,7 @@ private struct FinalCutBox: View {
         } label: {
             Text("Final Cut Pro")
         }
-        .help("Each take is imported into an event named after the session (keyword per segment, kept takes marked Favorite). The rough cut is a project with the latest kept take of each segment, in order; Final Cut can't change an existing project from outside, so each rebuild is a new project version.")
+        .help("Each take is imported into an event named after the session (keyword per segment, kept takes marked Favorite). The rough cut has one block per segment, in order, with every take of that segment stacked in it — the latest on top and switched on, older ones switched off underneath (select one and press V to swap) — each carrying its own captions. Final Cut can't change an existing project from outside, so each rebuild is a new project version.")
     }
 }
 #endif

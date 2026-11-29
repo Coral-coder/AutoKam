@@ -145,21 +145,23 @@ final class ReceiverModel: ObservableObject {
                              segment: take.info.segment, good: take.info.good, captions: take.captions ?? [])
     }
 
-    /// The kept takes of a session, latest one per segment, in segment order.
-    private func roughCutClips(for session: String) -> [FinalCut.Clip] {
-        let kept = takes.filter { $0.info.session == session && $0.info.good && $0.saved && $0.finalPath != nil }
-        var bySegment: [Int: ReceivedTake] = [:]
-        var loose: [ReceivedTake] = []
-        for take in kept {
+    /// Every saved take of a session grouped by segment (segments in order, takes oldest to
+    /// latest). Kept takes use their trimmed copy.
+    private func roughCutSegments(for session: String) -> [[FinalCut.Clip]] {
+        let saved = takes.filter { $0.info.session == session && $0.saved && $0.finalPath != nil }
+            .sorted { $0.info.createdAt < $1.info.createdAt }
+        var bySegment: [Int: [ReceivedTake]] = [:]
+        var loose: [[ReceivedTake]] = []
+        for take in saved {
             if let segment = take.info.segment {
-                if let current = bySegment[segment], current.info.createdAt > take.info.createdAt { continue }
-                bySegment[segment] = take
+                bySegment[segment, default: []].append(take)
             } else {
-                loose.append(take)
+                loose.append([take])
             }
         }
-        let ordered = bySegment.keys.sorted().compactMap { bySegment[$0] } + loose.sorted { $0.info.createdAt < $1.info.createdAt }
-        return ordered.compactMap { finalCutClip($0, useGoodCopy: true) }
+        let groups = bySegment.keys.sorted().compactMap { bySegment[$0] } + loose
+        return groups.map { group in group.compactMap { finalCutClip($0, useGoodCopy: $0.info.good) } }
+            .filter { !$0.isEmpty }
     }
 
     /// Transcribes a take on this Mac, stores the caption lines and writes an .srt next to it.
@@ -187,7 +189,7 @@ final class ReceiverModel: ObservableObject {
                     self.persist()
                 }
                 if let session = self.roughCutWaiting,
-                   !self.takes.contains(where: { $0.info.session == session && $0.info.good && self.captioning.contains($0.id) }) {
+                   !self.takes.contains(where: { $0.info.session == session && self.captioning.contains($0.id) }) {
                     self.roughCutWaiting = nil
                     self.sendRoughCut(session: session)
                 }
@@ -211,10 +213,10 @@ final class ReceiverModel: ObservableObject {
     func sendRoughCut(session: String? = nil) {
         let session = session ?? sessionName
         guard fcpInstalled else { fcpStatus = "Final Cut Pro isn't installed on this Mac."; return }
-        let clips = roughCutClips(for: session)
-        guard !clips.isEmpty else { fcpStatus = "No kept takes in this session yet."; return }
+        let segments = roughCutSegments(for: session)
+        guard !segments.isEmpty else { fcpStatus = "No takes in this session yet."; return }
         // Wait for captions still being made for these takes, so the rough cut arrives captioned.
-        let waiting = takes.filter { $0.info.session == session && $0.info.good && captioning.contains($0.id) }
+        let waiting = takes.filter { $0.info.session == session && captioning.contains($0.id) }
         if !waiting.isEmpty {
             roughCutWaiting = session
             fcpStatus = "Captioning, then sending the rough cut…"
@@ -226,9 +228,10 @@ final class ReceiverModel: ObservableObject {
         let name = "\(session) — Rough Cut \(formatter.string(from: Date()))"
         let library = fcpLibrary
         Task {
-            let ok = await FinalCut.send(event: session, clips: [], timeline: (name, clips), library: library, writeTo: folder)
+            let ok = await FinalCut.send(event: session, clips: [], timeline: (name, segments), library: library, writeTo: folder)
+            let count = segments.reduce(0) { $0 + $1.count }
             await MainActor.run {
-                self.fcpStatus = ok ? "Rough cut with \(clips.count) take\(clips.count == 1 ? "" : "s") sent to Final Cut" : "Couldn't send the rough cut to Final Cut"
+                self.fcpStatus = ok ? "Rough cut sent to Final Cut: \(segments.count) segment\(segments.count == 1 ? "" : "s"), \(count) take\(count == 1 ? "" : "s")" : "Couldn't send the rough cut to Final Cut"
             }
         }
     }

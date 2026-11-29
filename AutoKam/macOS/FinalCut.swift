@@ -62,11 +62,14 @@ enum FinalCut {
     /// Imports clips into `event` and, if given, a project made of `timeline` (in order).
     /// Returns false if Final Cut isn't installed or nothing could be read.
     @discardableResult
-    static func send(event: String, clips: [Clip], timeline: (name: String, clips: [Clip])?,
+    /// `timeline.segments`: one entry per segment in order, each holding that segment's takes from
+    /// oldest to latest. They're stacked over a placeholder as long as the longest take, latest
+    /// on top and switched on, older ones underneath switched off.
+    static func send(event: String, clips: [Clip], timeline: (name: String, segments: [[Clip]])?,
                      library: URL?, writeTo folder: URL) async -> Bool {
         guard let app = appURL else { return false }
         var all: [Clip] = clips
-        for clip in timeline?.clips ?? [] where !all.contains(where: { $0.url == clip.url }) { all.append(clip) }
+        for clip in (timeline?.segments ?? []).flatMap({ $0 }) where !all.contains(where: { $0.url == clip.url }) { all.append(clip) }
         var media: [URL: Media] = [:]
         for clip in all { media[clip.url] = await inspect(clip.url) }
         let usable = all.filter { media[$0.url] != nil }
@@ -101,7 +104,7 @@ enum FinalCut {
             """)
         }
 
-        func assetClip(_ clip: Clip, offset: String? = nil, markers: Bool) -> String? {
+        func assetClip(_ clip: Clip, offset: String? = nil, lane: Int? = nil, enabled: Bool = true, markers: Bool) -> String? {
             guard let m = media[clip.url], let id = assetIDs[clip.url], let format = assetFormat[clip.url] else { return nil }
             let duration = "\(m.frames)/\(m.fps)s"
             var inner = ""
@@ -127,20 +130,35 @@ enum FinalCut {
                 }
             }
             let offsetAttr = offset.map { " offset=\"\($0)\"" } ?? ""
-            return "<asset-clip ref=\"\(id)\" name=\"\(xml(clip.name))\"\(offsetAttr) start=\"0s\" duration=\"\(duration)\" format=\"\(format)\" tcFormat=\"NDF\" audioRole=\"dialogue\">\(inner)</asset-clip>"
+            let laneAttr = lane.map { " lane=\"\($0)\"" } ?? ""
+            let enabledAttr = enabled ? "" : " enabled=\"0\""
+            return "<asset-clip ref=\"\(id)\"\(laneAttr) name=\"\(xml(clip.name))\"\(offsetAttr) start=\"0s\" duration=\"\(duration)\" format=\"\(format)\" tcFormat=\"NDF\" audioRole=\"dialogue\"\(enabledAttr)>\(inner)</asset-clip>"
         }
 
         var eventBody = clips.compactMap { assetClip($0, markers: true) }.joined(separator: "\n")
-        if let timeline, let first = timeline.clips.first(where: { media[$0.url] != nil }),
+        if let timeline, let first = timeline.segments.flatMap({ $0 }).first(where: { media[$0.url] != nil }),
            let format = assetFormat[first.url], let fps = media[first.url]?.fps {
-            // Lay the clips end to end on the primary storyline, in the sequence's timebase.
-            var position = 0 // in 1/(fps*1000)-ish units: use the sequence frame rate
+            // One placeholder per segment on the primary storyline, end to end, as long as the
+            // segment's longest take; the takes are connected above it.
+            var position = 0 // in sequence frames
             var spine: [String] = []
-            for clip in timeline.clips {
-                guard let m = media[clip.url] else { continue }
-                let seqFrames = Int((Double(m.frames) / Double(m.fps) * Double(fps)).rounded(.down))
-                if let item = assetClip(clip, offset: "\(position)/\(fps)s", markers: false) { spine.append(item) }
-                position += seqFrames
+            for (index, segment) in timeline.segments.enumerated() {
+                let takes = segment.filter { media[$0.url] != nil }
+                guard !takes.isEmpty else { continue }
+                let length = takes.map { m -> Int in
+                    let info = media[m.url]!
+                    return Int((Double(info.frames) / Double(info.fps) * Double(fps)).rounded(.down))
+                }.max() ?? 1
+                var stacked: [String] = []
+                for (i, clip) in takes.enumerated() {
+                    let latest = i == takes.count - 1
+                    if let item = assetClip(clip, offset: "0s", lane: i + 1, enabled: latest, markers: false) {
+                        stacked.append(item)
+                    }
+                }
+                let label = takes.last?.segment.map { String(format: "Seg %02d", $0) } ?? "Segment \(index + 1)"
+                spine.append("<gap name=\"\(xml(label))\" offset=\"\(position)/\(fps)s\" start=\"0s\" duration=\"\(max(length, 1))/\(fps)s\">\(stacked.joined())</gap>")
+                position += max(length, 1)
             }
             eventBody += """
 
