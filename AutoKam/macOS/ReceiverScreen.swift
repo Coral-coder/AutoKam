@@ -224,6 +224,7 @@ private struct PhonePane: View {
 
 private struct TakesPane: View {
     @ObservedObject var model: ReceiverModel
+    @State private var dropTargeted = false
     @State private var draftSession = ""
     @State private var showAll = false
 
@@ -279,7 +280,29 @@ private struct TakesPane: View {
                     TakeRow(model: model, take: take, showSession: showAll)
                 }
                 .listStyle(.inset(alternatesRowBackgrounds: true))
+                .dropDestination(for: URL.self) { urls, _ in
+                    model.addPhotos(urls)
+                    return true
+                } isTargeted: { dropTargeted = $0 }
+                .overlay {
+                    if dropTargeted {
+                        RoundedRectangle(cornerRadius: 10)
+                            .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 3, dash: [8, 6]))
+                            .overlay(Text("Drop product photos — they go to the matching take")
+                                .font(.headline).padding(8)
+                                .background(.regularMaterial, in: Capsule()))
+                            .allowsHitTesting(false)
+                    }
+                }
             }
+
+            HStack(spacing: 6) {
+                Image(systemName: "photo.on.rectangle")
+                Text(model.photoNote ?? "Drag product photos onto the list (or onto one take) to put them in the edit.")
+                    .lineLimit(2)
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
 
             let good = model.sessionTakes.filter { $0.info.good }.count
             Text("\(model.sessionTakes.count) takes in this session · \(good) kept")
@@ -302,6 +325,14 @@ private struct TakeRow: View {
         HStack(spacing: 12) {
             statusIcon
                 .frame(width: 22)
+            if let photo = take.photoPath, let image = NSImage(contentsOfFile: photo) {
+                Image(nsImage: image)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: 40, height: 40)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .help("Product photo — shown in the edit when the product comes up")
+            }
             VStack(alignment: .leading, spacing: 3) {
                 HStack {
                     Text(take.info.displayName).font(.headline)
@@ -365,10 +396,17 @@ private struct TakeRow: View {
         .sheet(isPresented: $editingProduct) {
             ProductEditor(model: model, take: take)
         }
+        .dropDestination(for: URL.self) { urls, _ in
+            model.addPhotos(urls, to: take)
+            return true
+        }
         .contextMenu {
             Button("Open") { model.open(take) }.disabled(take.finalPath == nil)
             Button("Show in Finder") { model.reveal(take) }
             Button("Product & Ingredients…") { editingProduct = true }
+            if take.photoPath != nil {
+                Button("Remove Product Photo") { model.removePhoto(take) }
+            }
             if let transcript = take.transcript, !transcript.isEmpty {
                 Button("Copy Transcript") {
                     NSPasteboard.general.clearContents()

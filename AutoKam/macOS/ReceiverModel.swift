@@ -3,6 +3,8 @@ import SwiftUI
 import AppKit
 import AVFoundation
 import Network
+import ImageIO
+import Vision
 
 struct ReceivedTake: Identifiable, Codable, Hashable {
     var info: TakeInfo
@@ -15,6 +17,8 @@ struct ReceivedTake: Identifiable, Codable, Hashable {
     var captions: [Transcriber.Line]? = nil
     var product: ProductInfo? = nil
     var productNote: String? = nil
+    /// A product photo she dropped in (copied into the session's Product Photos folder).
+    var photoPath: String? = nil
 
     var id: UUID { info.id }
     var transcript: String? { captions.map { $0.map(\.text).joined(separator: " ") } }
@@ -148,17 +152,23 @@ final class ReceiverModel: ObservableObject {
 
     private func finalCutClip(_ take: ReceivedTake, useGoodCopy: Bool) -> FinalCut.Clip? {
         guard let path = useGoodCopy ? (take.goodPath ?? take.finalPath) : take.finalPath else { return nil }
+        let z = take.info.zone ?? [0.55, 0, 0.45, 0.4]
+        let box = CGRect(x: z[0], y: z[1], width: z[2], height: z[3])
+        let mention = take.product?.mentionAt ?? 0
+        // The photo first (4 s from when she mentions the product), then the ingredients.
+        var photo: FinalCut.Photo?
+        if let photoPath = take.photoPath {
+            photo = FinalCut.Photo(url: URL(fileURLWithPath: photoPath), start: mention, duration: 4, box: box)
+        }
         var overlay: FinalCut.Overlay?
         if let product = take.product, !product.ingredients.isEmpty {
-            let z = take.info.zone ?? [0.55, 0, 0.45, 0.4]
             overlay = FinalCut.Overlay(title: product.name, text: product.ingredients,
-                                       start: product.mentionAt ?? 0, duration: 8,
-                                       box: CGRect(x: z[0], y: z[1], width: z[2], height: z[3]))
+                                       start: mention + (photo == nil ? 0 : 4), duration: 8, box: box)
         }
         return FinalCut.Clip(url: URL(fileURLWithPath: path), name: take.info.displayName,
                              uid: take.id.uuidString + (useGoodCopy && take.goodPath != nil ? "-good" : ""),
                              segment: take.info.segment, good: take.info.good, captions: take.captions ?? [],
-                             overlay: overlay)
+                             overlay: overlay, photo: photo)
     }
 
     /// Every saved take of a session grouped by segment (segments in order, takes oldest to
@@ -289,6 +299,102 @@ final class ReceiverModel: ObservableObject {
             takes[i].productNote = "Edited by hand"
         }
         persist()
+    }
+
+    // MARK: - Product photos
+
+    @Published private(set) var photoNote: String?
+
+    /// Photos dragged in. With a take they go on that take; otherwise each is matched to the
+    /// take whose product (or what she said) best fits the text on the photo and its name.
+    func addPhotos(_ urls: [URL], to take: ReceivedTake? = nil) {
+        let kinds: Set<String> = ["jpg", "jpeg", "png", "heic", "heif", "tif", "tiff", "webp"]
+        let images = urls.filter { kinds.contains($0.pathExtension.lowercased()) }
+        guard !images.isEmpty else { photoNote = "Drop photos (JPEG, PNG, HEIC…)"; return }
+        Task {
+            var placed: [String] = []
+            var unplaced: [String] = []
+            for url in images {
+                var target = take
+                if target == nil {
+                    let words = await Self.photoWords(url)
+                    target = await MainActor.run { self.bestTake(for: words) }
+                }
+                guard let chosen = target else { unplaced.append(url.lastPathComponent); continue }
+                let copied = await MainActor.run { self.copyPhoto(url, for: chosen) }
+                guard let copied else { unplaced.append(url.lastPathComponent); continue }
+                await MainActor.run {
+                    if let j = self.index(chosen.id) { self.takes[j].photoPath = copied.path }
+                    self.persist()
+                }
+                placed.append("\(url.lastPathComponent) → \(chosen.info.displayName)")
+            }
+            let placedList = placed
+            let unplacedList = unplaced
+            await MainActor.run {
+                var note = placedList.joined(separator: ", ")
+                if !unplacedList.isEmpty {
+                    note += (note.isEmpty ? "" : ". ") + "Couldn't tell which take for \(unplacedList.joined(separator: ", ")) — drop it on the take"
+                }
+                self.photoNote = note
+                if !placedList.isEmpty && self.fcpAutoTimeline { self.sendRoughCut() }
+            }
+        }
+    }
+
+    func removePhoto(_ take: ReceivedTake) {
+        guard let i = index(take.id) else { return }
+        takes[i].photoPath = nil
+        persist()
+    }
+
+    /// Words on the photo (label text) and in its file name.
+    private static func photoWords(_ url: URL) async -> Set<String> {
+        var text = url.deletingPathExtension().lastPathComponent
+            .replacingOccurrences(of: "[-_.]", with: " ", options: .regularExpression)
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        if let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+           let image = CGImageSourceCreateImageAtIndex(source, 0, nil) {
+            let request = VNRecognizeTextRequest()
+            request.recognitionLevel = .accurate
+            try? VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+            text += " " + (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+        }
+        return words(text)
+    }
+
+    private static func words(_ text: String) -> Set<String> {
+        Set(text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { $0.count >= 3 })
+    }
+
+    /// The take in this session whose product name (weighted) and transcript share the most
+    /// words with the photo; ties go to the latest take.
+    private func bestTake(for photo: Set<String>) -> ReceivedTake? {
+        var best: ReceivedTake?
+        var bestScore = 0
+        for take in takes where take.info.session == sessionName && take.saved {
+            let name = Self.words(take.product?.name ?? "")
+            let said = Self.words(take.transcript ?? "")
+            let score = name.intersection(photo).count * 3 + said.intersection(photo).count
+            guard score > 0 else { continue }
+            if score > bestScore || (score == bestScore && take.info.createdAt > (best?.info.createdAt ?? .distantPast)) {
+                best = take
+                bestScore = score
+            }
+        }
+        return best
+    }
+
+    /// Copies the photo into the session's Product Photos folder (so Final Cut can always reach it).
+    private func copyPhoto(_ url: URL, for take: ReceivedTake) -> URL? {
+        let folder = sessionDirectory(for: take.info.session).appendingPathComponent("Product Photos", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let name = "\(take.info.displayName) — \(url.deletingPathExtension().lastPathComponent)"
+        let destination = Self.uniqueURL(in: folder, name: name, ext: url.pathExtension.lowercased())
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        return (try? FileManager.default.copyItem(at: url, to: destination)) != nil ? destination : nil
     }
 
     func addDomain(_ raw: String) {

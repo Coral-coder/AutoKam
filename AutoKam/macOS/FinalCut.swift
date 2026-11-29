@@ -1,6 +1,7 @@
 #if os(macOS)
 import AppKit
 import AVFoundation
+import ImageIO
 
 /// Sends takes to Final Cut Pro as FCPXML, in the background: clips into an event (keyworded by
 /// segment, kept takes marked Favorite), and a rough-cut project of the kept takes in segment
@@ -22,6 +23,16 @@ enum FinalCut {
         var captions: [Transcriber.Line] = []
         /// A text card (e.g. ingredients) shown over the clip.
         var overlay: Overlay? = nil
+        /// A still (e.g. a product photo) shown over the clip.
+        var photo: Photo? = nil
+    }
+
+    struct Photo {
+        var url: URL
+        var start: Double     // seconds into the clip
+        var duration: Double
+        /// Where it goes in the picture (fitted inside): 0-1, origin top-left.
+        var box: CGRect
     }
 
     struct Overlay {
@@ -115,6 +126,24 @@ enum FinalCut {
             """)
         }
 
+        // Stills: one format and asset per photo.
+        var photoAssets: [URL: (id: String, width: Int, height: Int)] = [:]
+        for clip in (timeline?.segments ?? []).flatMap({ $0 }) {
+            guard let photo = clip.photo, photoAssets[photo.url] == nil,
+                  let source = CGImageSourceCreateWithURL(photo.url as CFURL, nil),
+                  let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                  var w = props[kCGImagePropertyPixelWidth] as? Int, var h = props[kCGImagePropertyPixelHeight] as? Int
+            else { continue }
+            if let orientation = props[kCGImagePropertyOrientation] as? Int, orientation >= 5 { swap(&w, &h) }
+            let formatID = newID()
+            resources.append("<format id=\"\(formatID)\" name=\"FFVideoFormatRateUndefined\" width=\"\(w)\" height=\"\(h)\" colorSpace=\"1-13-1\"/>")
+            let id = newID()
+            let name = xml(photo.url.deletingPathExtension().lastPathComponent)
+            let src = xml(photo.url.absoluteString)
+            resources.append("<asset id=\"\(id)\" name=\"\(name)\" uid=\"\(src)\" start=\"0s\" duration=\"0s\" hasVideo=\"1\" format=\"\(formatID)\" videoSources=\"1\"><media-rep kind=\"original-media\" src=\"\(src)\"/></asset>")
+            photoAssets[photo.url] = (id, w, h)
+        }
+
         // Basic Title, for overlays.
         let needsTitle = (timeline?.segments ?? []).flatMap { $0 }.contains { $0.overlay != nil }
         let titleEffect = needsTitle ? newID() : nil
@@ -165,6 +194,24 @@ enum FinalCut {
                         + "<text-style-def id=\"\(style)\"><text-style font=\"Helvetica Neue\" fontSize=\"\(fontSize)\" fontFace=\"Medium\" fontColor=\"1 1 1 1\" shadowColor=\"0 0 0 0.8\" shadowOffset=\"3 315\" alignment=\"left\"/></text-style-def>"
                         + "<adjust-transform position=\"\(String(format: "%.3f", x)) \(String(format: "%.3f", y))\"/>"
                         + "</title>"
+                }
+            }
+            if !markers, let photo = clip.photo, let still = photoAssets[photo.url] {
+                let s = Int((photo.start * Double(m.fps)).rounded(.down))
+                if s < m.frames {
+                    let e = min(m.frames, s + max(1, Int((photo.duration * Double(m.fps)).rounded())))
+                    // Final Cut fits a still to the frame; scale that down to fit the box.
+                    let frameW = Double(m.width), frameH = Double(m.height)
+                    let aspect = Double(still.width) / Double(max(still.height, 1))
+                    let fittedW = aspect > frameW / frameH ? frameW : frameH * aspect
+                    let fittedH = aspect > frameW / frameH ? frameW / aspect : frameH
+                    let scale = min(Double(photo.box.width) * frameW / fittedW, Double(photo.box.height) * frameH / fittedH)
+                    let x = (Double(photo.box.midX) - 0.5) * (frameW / frameH) * 100
+                    let y = (0.5 - Double(photo.box.midY)) * 100
+                    let name = xml(photo.url.deletingPathExtension().lastPathComponent)
+                    inner += "<video ref=\"\(still.id)\" lane=\"3\" offset=\"\(s)/\(m.fps)s\" name=\"\(name)\" start=\"0s\" duration=\"\(e - s)/\(m.fps)s\">"
+                        + "<adjust-transform position=\"\(String(format: "%.3f", x)) \(String(format: "%.3f", y))\" scale=\"\(String(format: "%.4f", scale)) \(String(format: "%.4f", scale))\"/>"
+                        + "</video>"
                 }
             }
             let offsetAttr = offset.map { " offset=\"\($0)\"" } ?? ""
