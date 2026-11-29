@@ -44,6 +44,14 @@ The phone pops up the gesture it recognised and what it did. Retakes and cuts al
 Change the folder or start a new session from the Mac window. Files are regular `.mov`
 (HEVC or H.264, no re‑encode on the Mac).
 
+## Final Cut Pro
+
+The Mac app imports each take into Final Cut Pro as it arrives (an event named after the
+session, keyword per segment, kept takes marked Favorite) and rebuilds a rough-cut project —
+the latest kept take of each segment, in order — whenever a take is kept. Pick the library in
+the Mac app. Final Cut can't edit an existing project from outside, so each rebuild arrives as
+a new project version.
+
 ## How it works
 
 - The Mac advertises itself over Bonjour (`_autokam._tcp`); the iPhone finds it on its own —
