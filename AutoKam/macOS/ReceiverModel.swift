@@ -19,6 +19,8 @@ struct ReceivedTake: Identifiable, Codable, Hashable {
     var productNote: String? = nil
     /// A product photo she dropped in (copied into the session's Product Photos folder).
     var photoPath: String? = nil
+    /// Close-ups the phone took when she held something up (seconds into the take).
+    var shots: [ProductShot]? = nil
 
     var id: UUID { info.id }
     var transcript: String? { captions.map { $0.map(\.text).joined(separator: " ") } }
@@ -26,6 +28,11 @@ struct ReceivedTake: Identifiable, Codable, Hashable {
         guard info.totalBytes > 0 else { return 0 }
         return min(1, Double(have) / Double(info.totalBytes))
     }
+}
+
+struct ProductShot: Codable, Hashable {
+    var path: String
+    var at: Double
 }
 
 /// Listens for the iPhone, writes takes as they stream in, and files them:
@@ -249,27 +256,26 @@ final class ReceiverModel: ObservableObject {
         let url = URL(fileURLWithPath: path)
         let transcript = takes[i].captions ?? []
         let domains = shopDomains
+        let shots = (takes[i].shots ?? []).compactMap { ProductFinder.sighting(fromJPEG: URL(fileURLWithPath: $0.path), at: $0.at) }
         Task {
-            var found: (name: String, mentionAt: Double?)?
+            let keys = SearchKeys.load()
+            var found: ProductFinder.Identified?
             if let name {
-                found = (name, transcript.first?.start)
+                found = ProductFinder.Identified(name: name, at: transcript.first?.start ?? 0, pages: [])
             } else {
-                let text = await ProductFinder.screenText(in: url)
-                found = await ProductFinder.identify(transcript: transcript, screenText: text)
+                found = await ProductFinder.identify(transcript: transcript, sightings: shots, movie: url, keys: keys)
             }
             var info: ProductInfo?
             var note: String?
             if let found {
-                if var hit = await ProductFinder.lookUp(found.name, domains: domains) {
-                    hit.mentionAt = found.mentionAt
+                if var hit = await ProductFinder.lookUp(found.name, domains: domains, keys: keys, hintPages: found.pages) {
+                    hit.mentionAt = found.at
                     info = hit
                     note = hit.source.flatMap { URL(string: $0)?.host }.map { "Ingredients from \($0)" }
                 } else {
-                    info = ProductInfo(name: found.name, ingredients: "", source: nil, mentionAt: found.mentionAt)
-                    note = "Couldn't find ingredients for \(found.name) — add them by hand or search again"
+                    info = ProductInfo(name: found.name, ingredients: "", source: nil, mentionAt: found.at)
+                    note = "Ingredients not found — Edit to add them"
                 }
-            } else {
-                note = "No product spotted"
             }
             let result = info
             let message = note
@@ -650,8 +656,28 @@ final class ReceiverModel: ObservableObject {
             phoneStatus = status
         case .preview:
             if let image = NSImage(data: payload) { preview = image }
+        case let .productShot(id, at):
+            saveShot(id, at: at, jpeg: payload)
         default:
             break
+        }
+    }
+
+    /// Close-ups that arrived before their take did.
+    private var waitingShots: [UUID: [ProductShot]] = [:]
+
+    private func saveShot(_ id: UUID, at: Double, jpeg: Data) {
+        let session = index(id).map { takes[$0].info.session } ?? sessionName
+        let folder = sessionDirectory(for: session).appendingPathComponent("Product Shots", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("\(id.uuidString.prefix(8)) \(String(format: "%05.1f", at))s.jpg")
+        guard (try? jpeg.write(to: file)) != nil else { return }
+        let shot = ProductShot(path: file.path, at: at)
+        if let i = index(id) {
+            takes[i].shots = (takes[i].shots ?? []) + [shot]
+            persist()
+        } else {
+            waitingShots[id, default: []].append(shot)
         }
     }
 
@@ -680,7 +706,9 @@ final class ReceiverModel: ObservableObject {
             try? FileManager.default.createDirectory(at: incomingDir, withIntermediateDirectories: true)
             let partial = incomingDir.appendingPathComponent(info.id.uuidString + ".mov")
             FileManager.default.createFile(atPath: partial.path, contents: nil)
-            takes.insert(ReceivedTake(info: info, partialPath: partial.path), at: 0)
+            var take = ReceivedTake(info: info, partialPath: partial.path)
+            take.shots = waitingShots.removeValue(forKey: info.id)
+            takes.insert(take, at: 0)
         }
         guard let i = index(incoming.id) else { return }
         if !FileManager.default.fileExists(atPath: takes[i].partialPath) {

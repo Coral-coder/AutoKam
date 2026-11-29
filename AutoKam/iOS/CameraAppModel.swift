@@ -424,6 +424,8 @@ final class CameraAppModel: ObservableObject {
     private var previewEnabled = true
     private var previewMirrored = false // the Mac view matches the recording: never mirrored
     // Read on the capture queue.
+    /// A close-up to grab on the next frame: where, for which take, how far into it.
+    private var pendingShot: (point: CGPoint, take: UUID, at: Double)?
     private var previewFPS = 15.0
     private var previewSize = 720.0
 
@@ -621,6 +623,11 @@ final class CameraAppModel: ObservableObject {
         guard manualFocusPoint == nil else { return } // a tapped focus point wins
         if let framePoint {
             let wasShowing = objectFocusPoint != nil
+            // She's just held something up while recording: grab a close-up of it for the Mac
+            // to identify (on the next frame).
+            if !wasShowing, phase == .recording, let take = currentTake, let start = recordingStart {
+                pendingShot = (framePoint, take.id, Date().timeIntervalSince(start))
+            }
             let devicePoint = camera.devicePoint(forFramePoint: framePoint)
             objectFocusPoint = devicePoint
             camera.focus(at: devicePoint)
@@ -1015,6 +1022,13 @@ final class CameraAppModel: ObservableObject {
     private func processFrame(_ sampleBuffer: CMSampleBuffer, orientation: CGImagePropertyOrientation) {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         gestures.process(pixelBuffer, orientation: orientation)
+        if let shot = pendingShot {
+            pendingShot = nil
+            let link = self.link
+            previewEncoder.encodeCloseUp(pixelBuffer, orientation: orientation, center: shot.point) { jpeg in
+                link.send(.productShot(id: shot.take, at: shot.at), payload: jpeg)
+            }
+        }
         if previewEnabled && link.hasReadyPeer {
             let link = self.link
             previewEncoder.encode(pixelBuffer, orientation: orientation, mirrored: previewMirrored,

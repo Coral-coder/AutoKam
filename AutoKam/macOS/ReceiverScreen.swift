@@ -537,11 +537,39 @@ private struct FinalCutBox: View {
 private struct IngredientsBox: View {
     @ObservedObject var model: ReceiverModel
     @State private var newDomain = ""
+    @State private var showKeys = false
+    @State private var googleKey = Keychain.get("google") ?? ""
+    @State private var googleCX = Keychain.get("googleCX") ?? ""
+    @State private var braveKey = Keychain.get("brave") ?? ""
 
     var body: some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 6) {
                 Toggle("Spot the product in each take and look up its ingredients", isOn: $model.lookUpProducts)
+                Text("Only when she presents one (\u{201C}new product…\u{201D}, \u{201C}I\u{2019}ve got this…\u{201D}, or holds it up to the phone). The picture is searched, not what she said.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                DisclosureGroup(isExpanded: $showKeys) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        SecureField("Google Cloud API key", text: $googleKey)
+                        TextField("Google search engine ID (cx)", text: $googleCX)
+                        SecureField("Brave Search API key (optional)", text: $braveKey)
+                        Text("In Google Cloud Console enable \u{201C}Cloud Vision API\u{201D} (Google image search of the close-up) and \u{201C}Custom Search API\u{201D}, then make an API key. Create the engine ID at programmablesearchengine.google.com with \u{201C}Search the entire web\u{201D} on. Close-ups are sent to Google. Without keys it uses the label text and DuckDuckGo.")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button("Save keys") {
+                            Keychain.set(googleKey.trimmingCharacters(in: .whitespaces), for: "google")
+                            Keychain.set(googleCX.trimmingCharacters(in: .whitespaces), for: "googleCX")
+                            Keychain.set(braveKey.trimmingCharacters(in: .whitespaces), for: "brave")
+                            showKeys = false
+                        }
+                    }
+                    .textFieldStyle(.roundedBorder)
+                } label: {
+                    Label(googleKey.isEmpty ? "Google image search: not set up" : "Google image search: on",
+                          systemImage: googleKey.isEmpty ? "key" : "checkmark.seal")
+                        .font(.caption)
+                }
                 Text("Searched in this order (then Open Beauty Facts):")
                     .font(.caption).foregroundStyle(.secondary)
                 ForEach(model.shopDomains, id: \.self) { domain in

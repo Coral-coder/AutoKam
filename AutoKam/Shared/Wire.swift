@@ -107,6 +107,9 @@ enum Message: Codable {
     case status(PhoneStatus)
     /// iPhone → Mac: a small JPEG of the camera view (payload).
     case preview
+    /// iPhone → Mac: a close-up (JPEG payload) of something she held up to the camera,
+    /// `at` seconds into the take.
+    case productShot(id: UUID, at: Double)
     case command(RemoteCommand)
 }
 
