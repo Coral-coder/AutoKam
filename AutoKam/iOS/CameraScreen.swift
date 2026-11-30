@@ -732,10 +732,15 @@ struct SettingsView: View {
         Section {
             SliderRow(title: "Brightness", value: st.exposureBias, range: -2 ... 1, step: 0.1, format: "%+.1f stops")
             Toggle("Protect bright highlights", isOn: st.protectHighlights)
+            Toggle("Turn brightness down when highlights blow out", isOn: st.autoHighlights)
+            if model.settings.autoHighlights, model.autoTrim < 0 {
+                LabeledContent("Turned down by itself", value: String(format: "%+.1f stops", model.autoTrim))
+            }
+            Toggle("White balance from the whitest thing in view", isOn: st.whiteFromWhitest)
         } header: {
             Text("Exposure")
         } footer: {
-            Text("If shiny skin or a product glows white, slide Brightness down a little (\u{2212}0.3 to \u{2212}0.7). Protect bright highlights uses the camera\u{2019}s extended range where it has one.")
+            Text("If shiny skin or a product glows white, slide Brightness down a little (\u{2212}0.3 to \u{2212}0.7). Protect bright highlights uses the camera\u{2019}s extended range where it has one. With the automatic options on, the app watches the picture once a second: it turns the brightness down when shiny spots go pure white, and sets the colour so the whitest thing in view is neutral. Both hold still during a take (brightness can only go down).")
         }
         Section("Video") {
             Picker("Shape", selection: $model.orientationMode) {

@@ -120,6 +120,10 @@ struct CaptureSettings: Codable, Equatable {
     var hdr = false
     var exposureBias = -0.3
     var protectHighlights = true
+    /// Set the white balance from the whitest thing in view.
+    var whiteFromWhitest = true
+    /// Turn the brightness down by itself when highlights blow out.
+    var autoHighlights = true
     var mirrorPreview = true
     // Focus
     var focusOnShownObjects = true
@@ -189,6 +193,8 @@ struct CaptureSettings: Codable, Equatable {
         hdr = v(.hdr, d.hdr)
         exposureBias = v(.exposureBias, d.exposureBias)
         protectHighlights = v(.protectHighlights, d.protectHighlights)
+        whiteFromWhitest = v(.whiteFromWhitest, d.whiteFromWhitest)
+        autoHighlights = v(.autoHighlights, d.autoHighlights)
         mirrorPreview = v(.mirrorPreview, d.mirrorPreview)
         focusOnShownObjects = v(.focusOnShownObjects, d.focusOnShownObjects)
         objectHoldSeconds = v(.objectHoldSeconds, d.objectHoldSeconds)
@@ -216,7 +222,7 @@ struct CaptureSettings: Codable, Equatable {
         case gesturesEnabled, gestureMode, disabledGestures, gestureMap, zoneX, zoneY, zoneW, zoneH, holdSeconds,
              jointConfidence, straightAngle, bentAngle, maxTilt, stillness, minFrames, cooldownSeconds,
              lockoutSeconds, gestureDebug, countdown, minCountIn, countInBeeps, confirmBeep, beepVolume,
-             trimGesture, trimOffset, deleteAfterTransfer, frontCamera, uhd, fps, quality, hevc, hdr, exposureBias, protectHighlights,
+             trimGesture, trimOffset, deleteAfterTransfer, frontCamera, uhd, fps, quality, hevc, hdr, exposureBias, protectHighlights, whiteFromWhitest, autoHighlights,
              mirrorPreview, focusOnShownObjects, objectHoldSeconds, objectReleaseSeconds, showFocusTarget,
              warnNoExternalMic, silenceThreshold, silenceSeconds, showLevel, warnSidewaysFace, showProductBox, showVUMeter, showGestureBar,
              showMicChip, showStorage, sendPreview, previewFPS, previewSize, gestureSpeed
@@ -1000,7 +1006,7 @@ final class CameraAppModel: ObservableObject {
     }
 
     private func configureCamera() {
-        camera.setExposure(bias: Float(settings.exposureBias), protectHighlights: settings.protectHighlights)
+        pushExposure()
         camera.configure(front: settings.frontCamera, uhd: settings.uhd, fps: settings.fps, hdr: settings.hdr) { [weak self] device, mode in
             guard let self else { return }
             self.cameraReady = true
@@ -1187,9 +1193,12 @@ final class CameraAppModel: ObservableObject {
         if old.mirrorPreview != settings.mirrorPreview || old.frontCamera != settings.frontCamera {
             applyPreviewAngle(rotationCoordinator?.videoRotationAngleForHorizonLevelPreview ?? 90)
         }
-        if old.exposureBias != settings.exposureBias || old.protectHighlights != settings.protectHighlights {
-            camera.setExposure(bias: Float(settings.exposureBias), protectHighlights: settings.protectHighlights)
+        if old.exposureBias != settings.exposureBias || old.protectHighlights != settings.protectHighlights
+            || old.autoHighlights != settings.autoHighlights {
+            if !settings.autoHighlights { autoTrim = 0 }
+            pushExposure()
         }
+        if old.whiteFromWhitest && !settings.whiteFromWhitest { camera.automaticWhiteBalance() }
         if cameraReady && (old.frontCamera != settings.frontCamera || old.uhd != settings.uhd || old.fps != settings.fps || old.hdr != settings.hdr) {
             configureCamera()
         }
@@ -1250,6 +1259,92 @@ final class CameraAppModel: ObservableObject {
 
     func openTestFlight() {
         UIApplication.shared.open(AppVersion.testFlightURL)
+    }
+
+    // MARK: White balance and blown-out highlights
+
+    /// How much the app has turned the brightness down by itself (stops, 0 or below).
+    @Published private(set) var autoTrim = 0.0
+    private let pictureQueue = DispatchQueue(label: "autokam.picture", qos: .utility)
+    private var lastPictureCheck = 0.0
+    private var pictureBusy = false
+
+    private func pushExposure() {
+        camera.setExposure(bias: Float(settings.exposureBias + autoTrim), protectHighlights: settings.protectHighlights)
+    }
+
+    /// Once a second, looks at a small copy of the picture for (a) how much of it is blown out
+    /// to white and (b) the colour of the whitest thing that isn't blown out.
+    private func checkPicture(_ pixelBuffer: CVPixelBuffer) {
+        let now = CACurrentMediaTime()
+        guard now - lastPictureCheck > 1, !pictureBusy else { return }
+        lastPictureCheck = now
+        pictureBusy = true
+        pictureQueue.async { [weak self] in
+            guard let self else { return }
+            let w = 160, h = 90
+            var pixels = [UInt8](repeating: 0, count: w * h * 4)
+            let image = CIImage(cvPixelBuffer: pixelBuffer)
+            let scaled = image.transformed(by: CGAffineTransform(scaleX: CGFloat(w) / max(image.extent.width, 1),
+                                                                 y: CGFloat(h) / max(image.extent.height, 1)))
+            self.visionContext.render(scaled, toBitmap: &pixels, rowBytes: w * 4, bounds: CGRect(x: 0, y: 0, width: w, height: h),
+                                      format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+            var histogram = [Int](repeating: 0, count: 256)
+            var blown = 0
+            let total = w * h
+            for i in 0 ..< total {
+                let r = Int(pixels[i * 4]), g = Int(pixels[i * 4 + 1]), b = Int(pixels[i * 4 + 2])
+                if max(r, g, b) >= 250 { blown += 1; continue }
+                histogram[(r * 54 + g * 183 + b * 19) >> 8] += 1
+            }
+            // The brightest 2% that still has colour information.
+            var cutoff = 255, counted = 0
+            let wanted = max(20, (total - blown) / 50)
+            while cutoff > 0, counted < wanted { counted += histogram[cutoff]; cutoff -= 1 }
+            var sumR = 0.0, sumG = 0.0, sumB = 0.0, used = 0
+            for i in 0 ..< total {
+                let r = Int(pixels[i * 4]), g = Int(pixels[i * 4 + 1]), b = Int(pixels[i * 4 + 2])
+                guard max(r, g, b) < 250, (r * 54 + g * 183 + b * 19) >> 8 > cutoff else { continue }
+                // Measured in linear light.
+                sumR += pow(Double(r) / 255, 2.2); sumG += pow(Double(g) / 255, 2.2); sumB += pow(Double(b) / 255, 2.2)
+                used += 1
+            }
+            let white: (r: Double, g: Double, b: Double)? = used >= 10 && cutoff >= 120
+                ? (sumR / Double(used), sumG / Double(used), sumB / Double(used)) : nil
+            let blownShare = Double(blown) / Double(total)
+            let brightest = cutoff
+            DispatchQueue.main.async {
+                self.pictureBusy = false
+                self.pictureChecked(blownShare: blownShare, brightest: brightest, white: white)
+            }
+        }
+    }
+
+    private func pictureChecked(blownShare: Double, brightest: Int, white: (r: Double, g: Double, b: Double)?) {
+        // Blown-out highlights: turn the brightness down a step at a time; bring it back (only
+        // between takes, so a take never brightens midway) once the highlights are well clear.
+        if settings.autoHighlights {
+            var trim = autoTrim
+            if blownShare > 0.01 {
+                trim -= 0.1
+            } else if blownShare < 0.002, brightest < 215, phase != .recording {
+                trim += 0.05
+            }
+            trim = min(0, max(-1.5, (trim * 100).rounded() / 100))
+            if trim != autoTrim {
+                autoTrim = trim
+                pushExposure()
+            }
+        }
+        // White balance: make the whitest thing neutral. Not during a take (colour shouldn't
+        // drift mid-take), and only if it's already close to white — a strongly coloured
+        // "whitest thing" isn't white.
+        guard settings.whiteFromWhitest, phase != .recording, let white, white.r > 0, white.g > 0, white.b > 0 else { return }
+        let red = white.g / white.r, blue = white.g / white.b
+        guard red > 0.7, red < 1.43, blue > 0.7, blue < 1.43 else { return }
+        guard abs(red - 1) > 0.02 || abs(blue - 1) > 0.02 else { return }
+        // Go half way each second, so it settles smoothly.
+        camera.adjustWhiteBalance(redScale: Float(red.squareRoot()), blueScale: Float(blue.squareRoot()))
     }
 
     // MARK: Frames for hand and face reading
@@ -1355,6 +1450,7 @@ final class CameraAppModel: ObservableObject {
             gestures.process(seeing, orientation: orientation)
             checkFace(seeing, orientation: orientation)
         }
+        checkPicture(pixelBuffer)
         if let shot = pendingShot {
             pendingShot = nil
             let link = self.link

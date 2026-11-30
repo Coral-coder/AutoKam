@@ -263,6 +263,34 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         device.unlockForConfiguration()
     }
 
+    /// Nudges the white balance by scaling red and blue against green, and holds it there;
+    /// nil hands white balance back to the camera.
+    func adjustWhiteBalance(redScale: Float, blueScale: Float) {
+        sessionQueue.async { [self] in
+            guard let device = videoInput?.device, device.isWhiteBalanceModeSupported(.locked),
+                  (try? device.lockForConfiguration()) != nil else { return }
+            let now = device.deviceWhiteBalanceGains
+            var red = now.redGain * redScale, green = now.greenGain, blue = now.blueGain * blueScale
+            // Gains can't go below 1: lift all three together, then keep within the camera's limit.
+            let lowest = min(red, green, blue)
+            if lowest > 0 { red /= lowest; green /= lowest; blue /= lowest }
+            let top = device.maxWhiteBalanceGain
+            let gains = AVCaptureDevice.WhiteBalanceGains(redGain: min(max(red, 1), top), greenGain: min(max(green, 1), top),
+                                                          blueGain: min(max(blue, 1), top))
+            device.setWhiteBalanceModeLocked(with: gains, completionHandler: nil)
+            device.unlockForConfiguration()
+        }
+    }
+
+    func automaticWhiteBalance() {
+        sessionQueue.async { [self] in
+            guard let device = videoInput?.device, device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance),
+                  (try? device.lockForConfiguration()) != nil else { return }
+            device.whiteBalanceMode = .continuousAutoWhiteBalance
+            device.unlockForConfiguration()
+        }
+    }
+
     /// Focus (and expose) on a point in device coordinates (0–1); nil goes back to automatic,
     /// which follows faces.
     func focus(at point: CGPoint?) {
