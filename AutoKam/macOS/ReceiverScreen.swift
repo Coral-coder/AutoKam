@@ -227,7 +227,7 @@ private struct PhonePane: View {
                     ForEach(HandGesture.allCases, id: \.self) { gesture in
                         HStack {
                             Text(gesture.emoji).frame(width: 26)
-                            Text(gesture.meaning)
+                            Text(model.phoneStatus?.gestureMeanings?[gesture.rawValue] ?? gesture.meaning)
                         }
                     }
                     Text("One hand inside the corner box on the phone screen, held for a moment. Every take lands in All Takes; kept takes (✊ and 👍) are also copied to Good Takes with the gesture trimmed off — import that folder into your editor.")
@@ -253,6 +253,12 @@ private struct PhonePane: View {
         if let mic = status.micName { parts.append("🎙 \(mic)") }
         if let battery = status.battery { parts.append("Battery \(Int(battery * 100))%") }
         if status.pendingUploads > 0 { parts.append("\(status.pendingUploads) waiting to send") }
+        if let free = status.freeBytes, let rate = status.bytesPerSecond, rate > 0 {
+            parts.append("iPhone \(StorageText.size(free)) free (\(StorageText.time(StorageText.secondsLeft(free: free, bytesPerSecond: rate))) of filming)")
+            if let mac = StorageText.freeBytes(at: model.rootURL) {
+                parts.append("This Mac \(StorageText.size(mac)) free (\(StorageText.time(StorageText.secondsLeft(free: mac, bytesPerSecond: rate, spare: 5_000_000_000))))")
+            }
+        }
         return parts.joined(separator: " · ")
     }
 
@@ -290,7 +296,7 @@ private struct PhonePane: View {
                    let at = status.lastGestureAt, Date().timeIntervalSince1970 - at < 1.6 {
                     VStack(spacing: 2) {
                         Text(gesture.emoji).font(.system(size: 64))
-                        Text(gesture.meaning).font(.headline).multilineTextAlignment(.center)
+                        Text(status.gestureMeanings?[gesture.rawValue] ?? gesture.meaning).font(.headline).multilineTextAlignment(.center)
                     }
                     .padding(14)
                     .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18))

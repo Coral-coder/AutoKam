@@ -53,13 +53,20 @@ enum FinalCut {
         var audioChannels: Int
         var audioRate: Int
         var hasAudio: Bool
+        /// Filmed in HDR (HLG).
+        var hdr = false
     }
 
     private static func inspect(_ url: URL) async -> Media? {
         let asset = AVURLAsset(url: url)
         guard let duration = try? await asset.load(.duration), duration.seconds.isFinite, duration.seconds > 0 else { return nil }
         var fps = 30, width = 1920, height = 1080
+        var hdr = false
         if let video = try? await asset.loadTracks(withMediaType: .video).first {
+            if let description = try? await video.load(.formatDescriptions).first,
+               let transfer = CMFormatDescriptionGetExtension(description, extensionKey: kCMFormatDescriptionExtension_TransferFunction) as? String {
+                hdr = transfer == (kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG as String)
+            }
             let rate = (try? await video.load(.nominalFrameRate)) ?? 30
             fps = rate > 45 ? 60 : rate > 27 ? 30 : max(Int(rate.rounded()), 24)
             if let size = try? await video.load(.naturalSize), let transform = try? await video.load(.preferredTransform) {
@@ -78,7 +85,7 @@ enum FinalCut {
         }
         let frames = max(1, Int((duration.seconds * Double(fps)).rounded(.down)))
         return Media(frames: frames, fps: fps, width: width, height: height,
-                     audioChannels: max(channels, 1), audioRate: sampleRate, hasAudio: hasAudio)
+                     audioChannels: max(channels, 1), audioRate: sampleRate, hasAudio: hasAudio, hdr: hdr)
     }
 
     /// Imports clips into `event` and, if given, a project made of `timeline` (in order).
@@ -106,14 +113,14 @@ enum FinalCut {
         func newID() -> String { defer { next += 1 }; return "r\(next)" }
         for clip in usable {
             let m = media[clip.url]!
-            let key = "\(m.width)x\(m.height)p\(m.fps)"
+            let key = "\(m.width)x\(m.height)p\(m.fps)\(m.hdr ? "hlg" : "")"
             let formatID: String
             if let existing = formats[key] {
                 formatID = existing
             } else {
                 formatID = newID()
                 formats[key] = formatID
-                resources.append("<format id=\"\(formatID)\" frameDuration=\"1/\(m.fps)s\" width=\"\(m.width)\" height=\"\(m.height)\" colorSpace=\"1-1-1 (Rec. 709)\"/>")
+                resources.append("<format id=\"\(formatID)\" frameDuration=\"1/\(m.fps)s\" width=\"\(m.width)\" height=\"\(m.height)\" colorSpace=\"\(m.hdr ? "9-18-9 (Rec. 2020 HLG)" : "1-1-1 (Rec. 709)")\"/>")
             }
             let id = newID()
             assetIDs[clip.url] = id
@@ -225,6 +232,13 @@ enum FinalCut {
            let format = assetFormat[first.url], let fps = media[first.url]?.fps {
             // One placeholder per segment on the primary storyline, end to end, as long as the
             // segment's longest take; the takes are connected above it.
+            // HDR takes keep their own colour; the project stays standard range, so Final Cut
+            // tone-maps them (switch the project to HDR in Final Cut to finish in HDR).
+            var sequenceFormat = format
+            if let m = media[first.url], m.hdr {
+                sequenceFormat = newID()
+                resources.append("<format id=\"\(sequenceFormat)\" frameDuration=\"1/\(m.fps)s\" width=\"\(m.width)\" height=\"\(m.height)\" colorSpace=\"1-1-1 (Rec. 709)\"/>")
+            }
             var position = 0 // in sequence frames
             var spine: [String] = []
             for (index, segment) in timeline.segments.enumerated() {
@@ -248,7 +262,7 @@ enum FinalCut {
             eventBody += """
 
             <project name="\(xml(timeline.name))">
-                <sequence format="\(format)" tcStart="0s" tcFormat="NDF" audioLayout="stereo" audioRate="48k">
+                <sequence format="\(sequenceFormat)" tcStart="0s" tcFormat="NDF" audioLayout="stereo" audioRate="48k">
                     <spine>
                     \(spine.joined(separator: "\n"))
                     </spine>

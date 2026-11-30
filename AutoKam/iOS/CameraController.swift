@@ -17,9 +17,11 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         var width: Int
         var height: Int
         var fps: Int
+        /// Recording 10-bit HDR (HLG).
+        var hdr = false
         var label: String {
             let name = width >= 3840 ? "4K" : height >= 1080 || width >= 1920 ? "1080p" : "\(min(width, height))p"
-            return "\(name) \(fps)"
+            return "\(name) \(fps)" + (hdr ? " HDR" : "")
         }
     }
 
@@ -72,7 +74,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
     private(set) var currentDevice: AVCaptureDevice?
 
-    func configure(front: Bool, uhd: Bool, fps: Int, completion: @escaping (AVCaptureDevice?, ActiveMode?) -> Void) {
+    func configure(front: Bool, uhd: Bool, fps: Int, hdr: Bool = false, completion: @escaping (AVCaptureDevice?, ActiveMode?) -> Void) {
         sessionQueue.async { [self] in
             session.beginConfiguration()
             if !configured {
@@ -80,6 +82,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 // Our own audio session so beeps come out of the speaker (not the earpiece),
                 // play with the ringer on silent, and don't interrupt recording.
                 session.automaticallyConfiguresApplicationAudioSession = false
+                // The app chooses the colour space itself (standard, or HLG for HDR).
+                session.automaticallyConfiguresCaptureDeviceForWideColor = false
                 let audio = AVAudioSession.sharedInstance()
                 try? audio.setCategory(.playAndRecord, mode: .videoRecording,
                                        options: [.defaultToSpeaker, .allowBluetoothA2DP])
@@ -127,7 +131,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
             var mode: ActiveMode?
             if let device = currentDevice {
-                mode = selectFormat(device, uhd: uhd, fps: fps)
+                if hdr { mode = selectFormat(device, uhd: uhd, fps: fps, hdr: true) }
+                if mode == nil { mode = selectFormat(device, uhd: uhd, fps: fps, hdr: false) }
             }
             if mode == nil {
                 session.sessionPreset = session.canSetSessionPreset(.hd1920x1080) ? .hd1920x1080 : .high
@@ -150,6 +155,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             if !session.isRunning { session.startRunning() }
             // Formats can reset the frame rate when the session commits; set it again.
             if let device = currentDevice, let mode { applyFrameRate(device, fps: mode.fps) }
+            if let device = currentDevice { applyExposure(device) }
             let active = currentDevice
             DispatchQueue.main.async { completion(active, mode) }
         }
@@ -157,11 +163,15 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
     /// Picks the camera format for 4K or 1080p at the wanted frame rate (falling back to the
     /// best the camera can do) and returns what it's running.
-    private func selectFormat(_ device: AVCaptureDevice, uhd: Bool, fps: Int) -> ActiveMode? {
+    private func selectFormat(_ device: AVCaptureDevice, uhd: Bool, fps: Int, hdr: Bool) -> ActiveMode? {
         func dims(_ f: AVCaptureDevice.Format) -> CMVideoDimensions { CMVideoFormatDescriptionGetDimensions(f.formatDescription) }
         func maxRate(_ f: AVCaptureDevice.Format) -> Double { f.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 0 }
         func usable(_ f: AVCaptureDevice.Format) -> Bool {
             let sub = CMFormatDescriptionGetMediaSubType(f.formatDescription)
+            if hdr {
+                // 10-bit, and able to record HLG.
+                return sub == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange && f.supportedColorSpaces.contains(.HLG_BT2020)
+            }
             return sub == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange || sub == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
         }
         func best(width: Int32) -> AVCaptureDevice.Format? {
@@ -174,6 +184,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                     var s = min(maxRate(f), Double(fps)) * 10
                     if CMFormatDescriptionGetMediaSubType(f.formatDescription) == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange { s += 2 }
                     if !f.isVideoBinned { s += 1 }
+                    if f.isVideoHDRSupported { s += 0.5 } // extended range for bright highlights
                     return s
                 }
                 return score(a) < score(b)
@@ -182,13 +193,19 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         guard let format = (uhd ? best(width: 3840) : nil) ?? best(width: 1920) else { return nil }
         guard (try? device.lockForConfiguration()) != nil else { return nil }
         device.activeFormat = format // also switches the session to input-priority
+        if hdr {
+            device.activeColorSpace = .HLG_BT2020
+        } else if format.supportedColorSpaces.contains(.sRGB) {
+            device.activeColorSpace = .sRGB
+        }
         device.unlockForConfiguration()
+        hdrActive = hdr
         let subtype = CMFormatDescriptionGetMediaSubType(format.formatDescription)
         videoOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: subtype]
         let rate = Int(min(maxRate(format), Double(fps)).rounded())
         applyFrameRate(device, fps: rate)
         let d = dims(format)
-        return ActiveMode(width: Int(d.width), height: Int(d.height), fps: rate)
+        return ActiveMode(width: Int(d.width), height: Int(d.height), fps: rate, hdr: hdr)
     }
 
     private func applyFrameRate(_ device: AVCaptureDevice, fps: Int) {
@@ -219,6 +236,60 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     }
 
     // MARK: - Focus
+
+    /// How much darker (−) or brighter (+) than the camera's own choice, in stops, and whether to
+    /// use the camera's extended range so bright, shiny highlights keep their detail.
+    private var exposureBias: Float = 0
+    private var protectHighlights = true
+    private var hdrActive = false
+
+    func setExposure(bias: Float, protectHighlights: Bool) {
+        sessionQueue.async { [self] in
+            exposureBias = bias
+            self.protectHighlights = protectHighlights
+            if let device = videoInput?.device { applyExposure(device) }
+        }
+    }
+
+    private func applyExposure(_ device: AVCaptureDevice) {
+        guard (try? device.lockForConfiguration()) != nil else { return }
+        let bias = min(max(exposureBias, device.minExposureTargetBias), device.maxExposureTargetBias)
+        device.setExposureTargetBias(bias, completionHandler: nil)
+        // HDR formats manage their own range.
+        if !hdrActive, device.activeFormat.isVideoHDRSupported {
+            device.automaticallyAdjustsVideoHDREnabled = false
+            device.isVideoHDREnabled = protectHighlights
+        }
+        device.unlockForConfiguration()
+    }
+
+    /// Nudges the white balance by scaling red and blue against green, and holds it there;
+    /// nil hands white balance back to the camera.
+    func adjustWhiteBalance(redScale: Float, blueScale: Float) {
+        sessionQueue.async { [self] in
+            guard let device = videoInput?.device, device.isWhiteBalanceModeSupported(.locked),
+                  (try? device.lockForConfiguration()) != nil else { return }
+            let now = device.deviceWhiteBalanceGains
+            var red = now.redGain * redScale, green = now.greenGain, blue = now.blueGain * blueScale
+            // Gains can't go below 1: lift all three together, then keep within the camera's limit.
+            let lowest = min(red, green, blue)
+            if lowest > 0 { red /= lowest; green /= lowest; blue /= lowest }
+            let top = device.maxWhiteBalanceGain
+            let gains = AVCaptureDevice.WhiteBalanceGains(redGain: min(max(red, 1), top), greenGain: min(max(green, 1), top),
+                                                          blueGain: min(max(blue, 1), top))
+            device.setWhiteBalanceModeLocked(with: gains, completionHandler: nil)
+            device.unlockForConfiguration()
+        }
+    }
+
+    func automaticWhiteBalance() {
+        sessionQueue.async { [self] in
+            guard let device = videoInput?.device, device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance),
+                  (try? device.lockForConfiguration()) != nil else { return }
+            device.whiteBalanceMode = .continuousAutoWhiteBalance
+            device.unlockForConfiguration()
+        }
+    }
 
     /// Focus (and expose) on a point in device coordinates (0–1); nil goes back to automatic,
     /// which follows faces.

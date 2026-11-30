@@ -69,6 +69,31 @@ struct CameraScreen: View {
                 .animation(.easeInOut(duration: 0.2), value: box)
             }
 
+            if let spot = model.whiteSpotOnScreen {
+                ZStack {
+                    Circle().stroke(Color.black.opacity(0.6), lineWidth: 4)
+                    Circle().stroke(model.whiteSpotProblem == nil ? Color.white : Color.orange, lineWidth: 2)
+                    Text("W").font(.system(size: 10, weight: .bold)).foregroundStyle(.white)
+                        .shadow(color: .black, radius: 1)
+                }
+                .frame(width: 26, height: 26)
+                .position(spot)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+            }
+            if model.pickingWhiteSpot {
+                VStack {
+                    Text("Tap something white or grey in the picture")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 14).padding(.vertical, 9)
+                        .background(Color.black.opacity(0.75), in: Capsule())
+                        .foregroundStyle(.white)
+                        .padding(.top, 70)
+                    Spacer()
+                }
+                .allowsHitTesting(false)
+            }
+
             if model.settings.showFocusTarget {
                 FocusReticle(focus: model.focus)
                     .ignoresSafeArea()
@@ -159,6 +184,15 @@ struct CameraScreen: View {
             }
             HStack(spacing: 6) {
                 if model.settings.showMicChip { MicChip(meter: model.meter) }
+                if model.settings.showStorage, let storage = model.storage {
+                    Label("\(StorageText.size(storage.freeBytes)) \u{00B7} \(StorageText.time(storage.secondsLeft))", systemImage: "internaldrive")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .lineLimit(1)
+                        .padding(.horizontal, 10).padding(.vertical, 5)
+                        .background(storage.secondsLeft < 180 ? Color.red.opacity(0.9)
+                                    : storage.secondsLeft < 600 ? Color.orange.opacity(0.9) : Color.black.opacity(0.5), in: Capsule())
+                        .foregroundStyle(.white)
+                }
                 if let mode = model.activeMode {
                     Text(mode.label)
                         .font(.caption.weight(.bold).monospacedDigit())
@@ -418,11 +452,11 @@ struct CameraScreen: View {
     }
 
     private func label(for gesture: HandGesture) -> String {
-        switch gesture {
-        case .openPalm: return model.isRecording ? "Retake" : "Start"
-        case .fist: return "Cut"
-        case .thumbsUp: return "Keep"
-        case .peace: return "Stop"
+        switch model.action(for: gesture) {
+        case .start: return model.isRecording ? "Retake" : "Start"
+        case .cut: return "Cut"
+        case .keep: return "Keep"
+        case .stop: return "Stop"
         }
     }
 
@@ -516,6 +550,53 @@ struct CameraScreen: View {
     }
 }
 
+/// Choose which hand shape does what, with what each one leads to in Final Cut.
+struct GestureGuide: View {
+    @ObservedObject var model: CameraAppModel
+
+    var body: some View {
+        Form {
+            Section {
+                Text("Give each action the hand shape that\u{2019}s easiest for you. Picking a shape that\u{2019}s already used swaps the two.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            ForEach(GestureAction.allCases) { action in
+                Section {
+                    Picker("Hand shape", selection: Binding(
+                        get: { model.gesture(for: action) },
+                        set: { model.assign($0, to: action) }
+                    )) {
+                        ForEach(HandGesture.allCases, id: \.self) { Text($0.emoji).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label("On the phone", systemImage: "iphone").font(.caption.weight(.semibold))
+                        Text(action.onPhone).font(.footnote)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label("In Final Cut", systemImage: "film.stack").font(.caption.weight(.semibold))
+                        Text(action.inFinalCut).font(.footnote)
+                    }
+                    if !model.isGestureOn(model.gesture(for: action)) {
+                        Label("This gesture is switched off in Settings", systemImage: "exclamationmark.triangle")
+                            .font(.caption).foregroundStyle(.orange)
+                    }
+                } header: {
+                    Text("\(model.gesture(for: action).emoji)  \(action.title)")
+                }
+            }
+            Section {
+                Button("Back to the standard gestures") { model.resetGestures() }
+                    .disabled(model.gesturesAreStandard)
+            } footer: {
+                Text("Standard: ✋ start / redo · ✊ cut · 👍 keep · ✌️ stop.")
+            }
+        }
+        .navigationTitle("Gestures")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
 struct SettingsView: View {
     @ObservedObject var model: CameraAppModel
     @ObservedObject var link: PhoneLink
@@ -600,8 +681,17 @@ struct SettingsView: View {
                 Button("Put the gesture box back in the top right") { model.settings.resetZone() }
             }
             SliderRow(title: "Hold for", value: st.holdSeconds, range: 0.2 ... 2.5, step: 0.05, format: "%.2f s")
+            NavigationLink {
+                GestureGuide(model: model)
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Change gestures")
+                    Text("Pick the hand shape for each action, and see what each does in Final Cut")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
             ForEach(HandGesture.allCases, id: \.self) { gesture in
-                Toggle("\(gesture.emoji)  \(gesture.meaning)", isOn: Binding(
+                Toggle("\(gesture.emoji)  \(model.action(for: gesture).meaning)", isOn: Binding(
                     get: { model.isGestureOn(gesture) },
                     set: { model.setGesture(gesture, on: $0) }
                 ))
@@ -630,7 +720,7 @@ struct SettingsView: View {
         } header: {
             Text("Gestures")
         } footer: {
-            Text("In the corner mode, drag the box on the camera screen to move it and its round handle to resize it. ✋ start / redo · ✊ cut · 👍 keep · ✌️ stop.")
+            Text("In the corner mode, drag the box on the camera screen to move it and its round handle to resize it. \(model.gesture(for: .start).emoji) start / redo · \(model.gesture(for: .cut).emoji) cut · \(model.gesture(for: .keep).emoji) keep · \(model.gesture(for: .stop).emoji) stop.")
         }
     }
 
@@ -663,7 +753,31 @@ struct SettingsView: View {
         }
     }
 
+    @ViewBuilder
     private var video: some View {
+        Section {
+            SliderRow(title: "Brightness", value: st.exposureBias, range: -2 ... 1, step: 0.1, format: "%+.1f stops")
+            Toggle("Protect bright highlights", isOn: st.protectHighlights)
+            Toggle("Turn brightness down when highlights blow out", isOn: st.autoHighlights)
+            if model.settings.autoHighlights, model.autoTrim < 0 {
+                LabeledContent("Turned down by itself", value: String(format: "%+.1f stops", model.autoTrim))
+            }
+            Toggle("White balance from the whitest thing in view", isOn: st.whiteFromWhitest)
+            Button(model.settings.whiteSpot.isEmpty ? "Pick a white spot (like the white stripe on a flag)" : "Pick a different white spot") {
+                model.pickingWhiteSpot = true
+                dismiss()
+            }
+            if !model.settings.whiteSpot.isEmpty {
+                Button("Clear the white spot", role: .destructive) { model.clearWhiteSpot() }
+                if let problem = model.whiteSpotProblem {
+                    Label(problem, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+                }
+            }
+        } header: {
+            Text("Exposure")
+        } footer: {
+            Text("If shiny skin or a product glows white, slide Brightness down a little (\u{2212}0.3 to \u{2212}0.7). Protect bright highlights uses the camera\u{2019}s extended range where it has one. With the automatic options on, the app watches the picture once a second: it turns the brightness down when shiny spots go pure white, and sets the colour so the whitest thing in view is neutral. Both hold still during a take (brightness can only go down).")
+        }
         Section("Video") {
             Picker("Shape", selection: $model.orientationMode) {
                 ForEach(OrientationMode.allCases) { Text($0.label).tag($0) }
@@ -688,6 +802,9 @@ struct SettingsView: View {
                 ForEach(VideoQuality.allCases) { Text($0.label).tag($0) }
             }
             Toggle("Smaller files (HEVC)", isOn: st.hevc)
+                .disabled(model.settings.hdr)
+            Toggle("HDR (10-bit HLG)", isOn: st.hdr)
+                .disabled(model.phase != .idle)
             Toggle("Mirror the front camera on this screen", isOn: st.mirrorPreview)
             if let mode = model.activeMode {
                 LabeledContent("Camera is running", value: mode.label)
@@ -725,6 +842,7 @@ struct SettingsView: View {
             Toggle("Box around products (experimental)", isOn: st.showProductBox)
             Toggle("Sound meter", isOn: st.showVUMeter)
             Toggle("Mic name", isOn: st.showMicChip)
+            Toggle("Free space and filming time left", isOn: st.showStorage)
             Toggle("Gesture bar", isOn: st.showGestureBar)
         }
     }

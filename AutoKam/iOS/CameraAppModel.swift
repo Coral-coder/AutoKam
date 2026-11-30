@@ -84,6 +84,8 @@ struct CaptureSettings: Codable, Equatable {
     var gesturesEnabled = true
     var gestureMode = GestureMode.corner
     var disabledGestures: [String] = []
+    /// Which hand shape does what (action → gesture); anything missing is standard.
+    var gestureMap: [String: String] = [:]
     /// The gesture box, as a share of the picture as it appears on screen (origin top-left).
     var zoneX = 0.55, zoneY = 0.0, zoneW = 0.45, zoneH = 0.4
     var holdSeconds = 1.0
@@ -112,6 +114,18 @@ struct CaptureSettings: Codable, Equatable {
     var fps = 60
     var quality = VideoQuality.high
     var hevc = true
+    /// Stops darker (−) or brighter (+) than the camera would choose. Slightly dark keeps shiny
+    /// skin from glowing white.
+    /// Record 10-bit HDR (HLG) where the camera can.
+    var hdr = false
+    var exposureBias = -0.3
+    var protectHighlights = true
+    /// Set the white balance from the whitest thing in view.
+    var whiteFromWhitest = true
+    /// A spot she marked as white or grey (camera coordinates, 0–1); empty = find the whitest.
+    var whiteSpot: [Double] = []
+    /// Turn the brightness down by itself when highlights blow out.
+    var autoHighlights = true
     var mirrorPreview = true
     // Focus
     var focusOnShownObjects = true
@@ -129,6 +143,7 @@ struct CaptureSettings: Codable, Equatable {
     var showVUMeter = true
     var showGestureBar = true
     var showMicChip = true
+    var showStorage = true
     // Live view on the Mac
     var sendPreview = true
     var previewFPS = 15.0
@@ -147,6 +162,7 @@ struct CaptureSettings: Codable, Equatable {
         gesturesEnabled = v(.gesturesEnabled, d.gesturesEnabled)
         gestureMode = v(.gestureMode, d.gestureMode)
         disabledGestures = v(.disabledGestures, d.disabledGestures)
+        gestureMap = v(.gestureMap, d.gestureMap)
         zoneX = v(.zoneX, d.zoneX); zoneY = v(.zoneY, d.zoneY); zoneW = v(.zoneW, d.zoneW); zoneH = v(.zoneH, d.zoneH)
         if c.contains(.zoneX) == false, let legacy = try? decoder.container(keyedBy: LegacyKeys.self),
            (try? legacy.decodeIfPresent(String.self, forKey: .cornerSide)) == "left" {
@@ -176,6 +192,12 @@ struct CaptureSettings: Codable, Equatable {
         if c.contains(.fps) == false { uhd = true } // older builds ran at 1080p 30; start at 4K 60
         quality = v(.quality, d.quality)
         hevc = v(.hevc, d.hevc)
+        hdr = v(.hdr, d.hdr)
+        exposureBias = v(.exposureBias, d.exposureBias)
+        protectHighlights = v(.protectHighlights, d.protectHighlights)
+        whiteFromWhitest = v(.whiteFromWhitest, d.whiteFromWhitest)
+        whiteSpot = v(.whiteSpot, d.whiteSpot)
+        autoHighlights = v(.autoHighlights, d.autoHighlights)
         mirrorPreview = v(.mirrorPreview, d.mirrorPreview)
         focusOnShownObjects = v(.focusOnShownObjects, d.focusOnShownObjects)
         objectHoldSeconds = v(.objectHoldSeconds, d.objectHoldSeconds)
@@ -190,6 +212,7 @@ struct CaptureSettings: Codable, Equatable {
         showVUMeter = v(.showVUMeter, d.showVUMeter)
         showGestureBar = v(.showGestureBar, d.showGestureBar)
         showMicChip = v(.showMicChip, d.showMicChip)
+        showStorage = v(.showStorage, d.showStorage)
         sendPreview = v(.sendPreview, d.sendPreview)
         previewFPS = v(.previewFPS, d.previewFPS)
         previewSize = v(.previewSize, d.previewSize)
@@ -199,13 +222,13 @@ struct CaptureSettings: Codable, Equatable {
     private enum LegacyKeys: String, CodingKey { case cornerSide }
 
     enum CodingKeys: String, CodingKey {
-        case gesturesEnabled, gestureMode, disabledGestures, zoneX, zoneY, zoneW, zoneH, holdSeconds,
+        case gesturesEnabled, gestureMode, disabledGestures, gestureMap, zoneX, zoneY, zoneW, zoneH, holdSeconds,
              jointConfidence, straightAngle, bentAngle, maxTilt, stillness, minFrames, cooldownSeconds,
              lockoutSeconds, gestureDebug, countdown, minCountIn, countInBeeps, confirmBeep, beepVolume,
-             trimGesture, trimOffset, deleteAfterTransfer, frontCamera, uhd, fps, quality, hevc,
+             trimGesture, trimOffset, deleteAfterTransfer, frontCamera, uhd, fps, quality, hevc, hdr, exposureBias, protectHighlights, whiteFromWhitest, whiteSpot, autoHighlights,
              mirrorPreview, focusOnShownObjects, objectHoldSeconds, objectReleaseSeconds, showFocusTarget,
              warnNoExternalMic, silenceThreshold, silenceSeconds, showLevel, warnSidewaysFace, showProductBox, showVUMeter, showGestureBar,
-             showMicChip, sendPreview, previewFPS, previewSize, gestureSpeed
+             showMicChip, showStorage, sendPreview, previewFPS, previewSize, gestureSpeed
     }
 
     /// The gesture reader's thresholds from these settings.
@@ -341,6 +364,12 @@ struct ProductBox: Equatable {
     var labelled: Bool { name != nil && confidence >= 0.9 }
 }
 
+struct PhoneStorage: Equatable {
+    var freeBytes: Int64
+    var bytesPerSecond: Double
+    var secondsLeft: Double
+}
+
 struct Toast: Equatable, Identifiable {
     let id = UUID()
     var text: String
@@ -398,6 +427,9 @@ final class CameraAppModel: ObservableObject {
     @Published private(set) var audioWarning: String?
     /// Shown when her face is on its side in the picture being recorded.
     @Published private(set) var sidewaysNotice: String?
+    /// Free space on the phone and how long it lasts at the current quality.
+    @Published private(set) var storage: PhoneStorage?
+    private var storageTick = 0
     /// The Mac runs a different AutoKam than this phone.
     @Published private(set) var versionNotice: String?
     /// A newer AutoKam is out.
@@ -582,7 +614,7 @@ final class CameraAppModel: ObservableObject {
     func retake() {
         guard phase == .recording else { return }
         stopTake(good: false, quiet: true)
-        showToast("✋ Retake — Seg \(String(format: "%02d", segment)), take \(segmentTake)", color: .orange)
+        showToast("\(gesture(for: .start).emoji) Retake — Seg \(String(format: "%02d", segment)), take \(segmentTake)", color: .orange)
         startTake(minimumCountIn: settings.minCountIn)
     }
 
@@ -592,12 +624,12 @@ final class CameraAppModel: ObservableObject {
         case .recording:
             stopTake(good: true, gestureAt: gestureAt, quiet: true)
             setSegment(segment + 1)
-            showToast("✊ Cut — Segment \(segment) next", color: .green)
+            showToast("\(gesture(for: .cut).emoji) Cut — Segment \(segment) next", color: .green)
             startTake(minimumCountIn: settings.minCountIn)
         case .idle:
             // Nothing recorded yet for this segment: just start it.
             if hasTakes(inSegment: segment) { setSegment(segment + 1) }
-            showToast("✊ Segment \(segment)", color: .green)
+            showToast("\(gesture(for: .cut).emoji) Segment \(segment)", color: .green)
             startTake(minimumCountIn: settings.minCountIn)
         case .countdown:
             break
@@ -635,6 +667,16 @@ final class CameraAppModel: ObservableObject {
     func focusTap(at point: CGPoint) {
         guard let layer = previewLayer else { return }
         let devicePoint = layer.captureDevicePointConverted(fromLayerPoint: point)
+        if pickingWhiteSpot {
+            // This tap marks the white reference instead of focusing.
+            pickingWhiteSpot = false
+            settings.whiteSpot = [Double(min(max(devicePoint.x, 0), 1)), Double(min(max(devicePoint.y, 0), 1))]
+            settings.whiteFromWhitest = true
+            lastPictureCheck = 0
+            refreshAutoFocusTarget()
+            showToast("White spot set", color: .white)
+            return
+        }
         manualFocusPoint = devicePoint
         objectFocusPoint = nil
         camera.focus(at: devicePoint)
@@ -791,6 +833,11 @@ final class CameraAppModel: ObservableObject {
     /// Without a face, autofocus works on the middle of the frame (or the tapped point).
     private func refreshAutoFocusTarget() {
         updateZoneOnScreen()
+        var spot: CGPoint?
+        if settings.whiteFromWhitest, settings.whiteSpot.count == 2, let layer = previewLayer {
+            spot = layer.layerPointConverted(fromCaptureDevicePoint: CGPoint(x: settings.whiteSpot[0], y: settings.whiteSpot[1]))
+        }
+        if spot != whiteSpotOnScreen { whiteSpotOnScreen = spot }
         guard let layer = previewLayer else { return }
         if let manual = manualFocusPoint {
             let p = layer.layerPointConverted(fromCaptureDevicePoint: manual)
@@ -856,7 +903,7 @@ final class CameraAppModel: ObservableObject {
         updateCaptureAngle(rawCaptureAngle)
         if good {
             flash(.green)
-            showToast("👍 \(take.displayName) kept", color: .green)
+            showToast("\(gesture(for: .keep).emoji) \(take.displayName) kept", color: .green)
         } else if !quiet {
             showToast("\(take.displayName) saved", color: .white)
         }
@@ -890,7 +937,7 @@ final class CameraAppModel: ObservableObject {
         guard let id = lastTakeID ?? store.lastTake?.id, let take = store.take(id) else { return }
         setGood(id, true)
         flash(.green)
-        showToast("👍 \(take.info.displayName) kept", color: .green)
+        showToast("\(gesture(for: .keep).emoji) \(take.info.displayName) kept", color: .green)
     }
 
     func setGood(_ id: UUID, _ good: Bool) {
@@ -977,10 +1024,14 @@ final class CameraAppModel: ObservableObject {
     }
 
     private func configureCamera() {
-        camera.configure(front: settings.frontCamera, uhd: settings.uhd, fps: settings.fps) { [weak self] device, mode in
+        pushExposure()
+        camera.configure(front: settings.frontCamera, uhd: settings.uhd, fps: settings.fps, hdr: settings.hdr) { [weak self] device, mode in
             guard let self else { return }
             self.cameraReady = true
             self.activeMode = mode
+            if self.settings.hdr, mode?.hdr != true {
+                self.showToast("This camera can\u{2019}t film HDR at this setting \u{2014} filming standard", color: .yellow)
+            }
             if let mode, mode.fps < self.settings.fps || (self.settings.uhd && mode.width < 3840) {
                 self.showToast("This camera can do \(mode.label) at most", color: .yellow)
             }
@@ -1160,7 +1211,13 @@ final class CameraAppModel: ObservableObject {
         if old.mirrorPreview != settings.mirrorPreview || old.frontCamera != settings.frontCamera {
             applyPreviewAngle(rotationCoordinator?.videoRotationAngleForHorizonLevelPreview ?? 90)
         }
-        if cameraReady && (old.frontCamera != settings.frontCamera || old.uhd != settings.uhd || old.fps != settings.fps) {
+        if old.exposureBias != settings.exposureBias || old.protectHighlights != settings.protectHighlights
+            || old.autoHighlights != settings.autoHighlights {
+            if !settings.autoHighlights { autoTrim = 0 }
+            pushExposure()
+        }
+        if old.whiteFromWhitest && !settings.whiteFromWhitest { camera.automaticWhiteBalance() }
+        if cameraReady && (old.frontCamera != settings.frontCamera || old.uhd != settings.uhd || old.fps != settings.fps || old.hdr != settings.hdr) {
             configureCamera()
         }
     }
@@ -1198,8 +1255,9 @@ final class CameraAppModel: ObservableObject {
         camera.setRotation(angle)
         let fps = activeMode?.fps ?? settings.fps
         let width = activeMode?.width ?? (settings.uhd ? 3840 : 1920)
-        let config = TakeWriter.Config(hevc: settings.hevc, rotation: angle, fps: fps,
-                                       bitrate: settings.quality.bitrate(width: width, fps: fps, hevc: settings.hevc))
+        let hdr = activeMode?.hdr ?? false
+        let config = TakeWriter.Config(hevc: settings.hevc || hdr, rotation: angle, fps: fps,
+                                       bitrate: videoBitrate(width: width, fps: fps), hdr: hdr)
         camera.startTake(fileURL: store.fileURL(for: info.id), config: config)
         recordingStart = Date()
         meter.resetSilenceTimer()
@@ -1219,6 +1277,171 @@ final class CameraAppModel: ObservableObject {
 
     func openTestFlight() {
         UIApplication.shared.open(AppVersion.testFlightURL)
+    }
+
+    // MARK: White balance and blown-out highlights
+
+    /// The next tap on the picture marks the white reference.
+    @Published var pickingWhiteSpot = false
+    /// Where the marked white spot is on screen.
+    @Published private(set) var whiteSpotOnScreen: CGPoint?
+    /// Why the marked spot isn't being used right now, if it isn't.
+    @Published private(set) var whiteSpotProblem: String?
+
+    func clearWhiteSpot() {
+        settings.whiteSpot = []
+        whiteSpotProblem = nil
+        refreshAutoFocusTarget()
+    }
+
+    /// How much the app has turned the brightness down by itself (stops, 0 or below).
+    @Published private(set) var autoTrim = 0.0
+    private let pictureQueue = DispatchQueue(label: "autokam.picture", qos: .utility)
+    private var lastPictureCheck = 0.0
+    private var pictureBusy = false
+
+    private func pushExposure() {
+        camera.setExposure(bias: Float(settings.exposureBias + autoTrim), protectHighlights: settings.protectHighlights)
+    }
+
+    /// Once a second, looks at a small copy of the picture for (a) how much of it is blown out
+    /// to white and (b) the colour of the whitest thing that isn't blown out.
+    private func checkPicture(_ pixelBuffer: CVPixelBuffer) {
+        let now = CACurrentMediaTime()
+        guard now - lastPictureCheck > 1, !pictureBusy else { return }
+        lastPictureCheck = now
+        pictureBusy = true
+        let marked = whiteSpotForCheck
+        pictureQueue.async { [weak self] in
+            guard let self else { return }
+            let w = 160, h = 90
+            var pixels = [UInt8](repeating: 0, count: w * h * 4)
+            let image = CIImage(cvPixelBuffer: pixelBuffer)
+            let scaled = image.transformed(by: CGAffineTransform(scaleX: CGFloat(w) / max(image.extent.width, 1),
+                                                                 y: CGFloat(h) / max(image.extent.height, 1)))
+            self.visionContext.render(scaled, toBitmap: &pixels, rowBytes: w * 4, bounds: CGRect(x: 0, y: 0, width: w, height: h),
+                                      format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+            var histogram = [Int](repeating: 0, count: 256)
+            var blown = 0
+            let total = w * h
+            for i in 0 ..< total {
+                let r = Int(pixels[i * 4]), g = Int(pixels[i * 4 + 1]), b = Int(pixels[i * 4 + 2])
+                if max(r, g, b) >= 250 { blown += 1; continue }
+                histogram[(r * 54 + g * 183 + b * 19) >> 8] += 1
+            }
+            // The brightest 2% that still has colour information.
+            var cutoff = 255, counted = 0
+            let wanted = max(20, (total - blown) / 50)
+            while cutoff > 0, counted < wanted { counted += histogram[cutoff]; cutoff -= 1 }
+            var sumR = 0.0, sumG = 0.0, sumB = 0.0, used = 0
+            for i in 0 ..< total {
+                let r = Int(pixels[i * 4]), g = Int(pixels[i * 4 + 1]), b = Int(pixels[i * 4 + 2])
+                guard max(r, g, b) < 250, (r * 54 + g * 183 + b * 19) >> 8 > cutoff else { continue }
+                // Measured in linear light.
+                sumR += pow(Double(r) / 255, 2.2); sumG += pow(Double(g) / 255, 2.2); sumB += pow(Double(b) / 255, 2.2)
+                used += 1
+            }
+            var white: (r: Double, g: Double, b: Double)? = used >= 10 && cutoff >= 120
+                ? (sumR / Double(used), sumG / Double(used), sumB / Double(used)) : nil
+            var spotProblem: String?
+            if let marked {
+                // Her marked spot (a white or grey thing, however dimly lit): average a small
+                // patch around it, leaving out anything blown out.
+                let cx = Int(marked.x * Double(w)), cy = Int(marked.y * Double(h))
+                var r = 0.0, g = 0.0, b = 0.0, n = 0, clipped = 0
+                for y in max(0, cy - 4) ... min(h - 1, cy + 4) {
+                    for x in max(0, cx - 4) ... min(w - 1, cx + 4) {
+                        let i = (y * w + x) * 4
+                        let pr = Int(pixels[i]), pg = Int(pixels[i + 1]), pb = Int(pixels[i + 2])
+                        if max(pr, pg, pb) >= 250 { clipped += 1; continue }
+                        r += pow(Double(pr) / 255, 2.2); g += pow(Double(pg) / 255, 2.2); b += pow(Double(pb) / 255, 2.2)
+                        n += 1
+                    }
+                }
+                if n < 20 {
+                    white = nil
+                    spotProblem = clipped > n ? "The white spot is blown out" : "Can\u{2019}t read the white spot"
+                } else if g / Double(n) < 0.005 {
+                    white = nil
+                    spotProblem = "The white spot is too dark to read"
+                } else {
+                    white = (r / Double(n), g / Double(n), b / Double(n))
+                }
+            }
+            let blownShare = Double(blown) / Double(total)
+            let brightest = cutoff
+            DispatchQueue.main.async {
+                self.pictureBusy = false
+                if marked != nil, let seen = white {
+                    let red = seen.g / max(seen.r, 0.0001), blue = seen.g / max(seen.b, 0.0001)
+                    if red < 0.6 || red > 1.67 || blue < 0.6 || blue > 1.67 { spotProblem = "The white spot looks coloured, not white" }
+                }
+                if spotProblem != self.whiteSpotProblem { self.whiteSpotProblem = spotProblem }
+                self.pictureChecked(blownShare: blownShare, brightest: brightest, white: white, marked: marked != nil)
+            }
+        }
+    }
+
+    /// The marked spot, readable from the camera queue.
+    private var whiteSpotForCheck: (x: Double, y: Double)?
+
+    private func pictureChecked(blownShare: Double, brightest: Int, white: (r: Double, g: Double, b: Double)?, marked: Bool = false) {
+        whiteSpotForCheck = settings.whiteFromWhitest && settings.whiteSpot.count == 2
+            ? (settings.whiteSpot[0], settings.whiteSpot[1]) : nil
+        // Blown-out highlights: turn the brightness down a step at a time; bring it back (only
+        // between takes, so a take never brightens midway) once the highlights are well clear.
+        if settings.autoHighlights {
+            var trim = autoTrim
+            if blownShare > 0.01 {
+                trim -= 0.1
+            } else if blownShare < 0.002, brightest < 215, phase != .recording {
+                trim += 0.05
+            }
+            trim = min(0, max(-1.5, (trim * 100).rounded() / 100))
+            if trim != autoTrim {
+                autoTrim = trim
+                pushExposure()
+            }
+        }
+        // White balance: make the whitest thing neutral. Not during a take (colour shouldn't
+        // drift mid-take), and only if it's already close to white — a strongly coloured
+        // "whitest thing" isn't white.
+        guard settings.whiteFromWhitest, phase != .recording, let white, white.r > 0, white.g > 0, white.b > 0 else { return }
+        let red = white.g / white.r, blue = white.g / white.b
+        // A spot she marked is trusted further than one the app found by itself.
+        let limit = marked ? 1.67 : 1.43
+        guard red > 1 / limit, red < limit, blue > 1 / limit, blue < limit else { return }
+        guard abs(red - 1) > 0.02 || abs(blue - 1) > 0.02 else { return }
+        // Go half way each second, so it settles smoothly.
+        camera.adjustWhiteBalance(redScale: Float(red.squareRoot()), blueScale: Float(blue.squareRoot()))
+    }
+
+    // MARK: Frames for hand and face reading
+
+    private let visionContext = CIContext(options: [.cacheIntermediates: false])
+    private var lastVisionFrame = 0.0
+
+    /// The frame itself when it's ordinary 8-bit video; for HDR, a smaller 8-bit copy, made at
+    /// most about 20 times a second (nil in between).
+    private func visionBuffer(_ pixelBuffer: CVPixelBuffer) -> CVPixelBuffer? {
+        let format = CVPixelBufferGetPixelFormatType(pixelBuffer)
+        if format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange || format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange {
+            return pixelBuffer
+        }
+        let now = CACurrentMediaTime()
+        guard now - lastVisionFrame >= 0.045 else { return nil }
+        lastVisionFrame = now
+        let width = CVPixelBufferGetWidth(pixelBuffer), height = CVPixelBufferGetHeight(pixelBuffer)
+        let scale = min(1, 1280 / CGFloat(max(width, 1)))
+        let outW = max(2, Int(CGFloat(width) * scale)), outH = max(2, Int(CGFloat(height) * scale))
+        var out: CVPixelBuffer?
+        let attributes = [kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any]()] as CFDictionary
+        guard CVPixelBufferCreate(nil, outW, outH, kCVPixelFormatType_32BGRA, attributes, &out) == kCVReturnSuccess,
+              let out else { return nil }
+        let image = CIImage(cvPixelBuffer: pixelBuffer).transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        visionContext.render(image, to: out, bounds: CGRect(x: 0, y: 0, width: outW, height: outH),
+                             colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+        return out
     }
 
     // MARK: Sideways face
@@ -1291,8 +1514,12 @@ final class CameraAppModel: ObservableObject {
 
     private func processFrame(_ sampleBuffer: CMSampleBuffer, orientation: CGImagePropertyOrientation) {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-        gestures.process(pixelBuffer, orientation: orientation)
-        checkFace(pixelBuffer, orientation: orientation)
+        // Hand and face reading get an ordinary 8-bit picture (HDR frames are 10-bit).
+        if let seeing = visionBuffer(pixelBuffer) {
+            gestures.process(seeing, orientation: orientation)
+            checkFace(seeing, orientation: orientation)
+        }
+        checkPicture(pixelBuffer)
         if let shot = pendingShot {
             pendingShot = nil
             let link = self.link
@@ -1309,19 +1536,44 @@ final class CameraAppModel: ObservableObject {
         }
     }
 
+    // MARK: Which hand shape does what
+
+    func gesture(for action: GestureAction) -> HandGesture {
+        settings.gestureMap[action.rawValue].flatMap(HandGesture.init(rawValue:)) ?? action.standardGesture
+    }
+
+    func action(for gesture: HandGesture) -> GestureAction {
+        GestureAction.allCases.first { self.gesture(for: $0) == gesture } ?? .stop
+    }
+
+    /// Gives `action` this hand shape; the action that had it takes the one this had.
+    func assign(_ gesture: HandGesture, to action: GestureAction) {
+        let previous = self.gesture(for: action)
+        guard previous != gesture else { return }
+        let other = self.action(for: gesture)
+        var map = Dictionary(uniqueKeysWithValues: GestureAction.allCases.map { ($0.rawValue, self.gesture(for: $0).rawValue) })
+        map[action.rawValue] = gesture.rawValue
+        map[other.rawValue] = previous.rawValue
+        settings.gestureMap = map
+    }
+
+    func resetGestures() { settings.gestureMap = [:] }
+
+    var gesturesAreStandard: Bool { GestureAction.allCases.allSatisfy { gesture(for: $0) == $0.standardGesture } }
+
     private func handleGesture(_ gesture: HandGesture, seenAt: Date) {
         // Right after a take starts her hand may still be coming down from the last gesture;
         // don't let that end the new take.
         if phase == .recording, let start = recordingStart, Date().timeIntervalSince(start) < settings.lockoutSeconds { return }
         let action: String
-        switch gesture {
-        case .openPalm:
+        switch self.action(for: gesture) {
+        case .start:
             switch phase {
             case .idle: action = "Start"; startTake()
             case .recording: action = "Retake"; retake()
             case .countdown: action = "Already counting in"
             }
-        case .fist:
+        case .cut:
             switch phase {
             case .countdown: action = "Already counting in"
             case .recording:
@@ -1331,13 +1583,13 @@ final class CameraAppModel: ObservableObject {
                 cut()
                 action = "Segment \(segment)"
             }
-        case .thumbsUp:
+        case .keep:
             switch phase {
             case .recording: action = "Kept"; stopTake(good: true, gestureAt: seenAt)
             case .idle: action = "Kept last take"; markLastGood()
             case .countdown: action = "Cancelled"; cancelCountdown()
             }
-        case .peace:
+        case .stop:
             switch phase {
             case .recording: action = "Stopped"; stopTake(good: false)
             case .countdown: action = "Cancelled"; cancelCountdown()
@@ -1463,7 +1715,33 @@ final class CameraAppModel: ObservableObject {
         }
     }
 
+    /// How fast filming fills the phone at the current resolution, frame rate and quality.
+    private var bytesPerSecond: Double {
+        let fps = activeMode?.fps ?? settings.fps
+        let width = activeMode?.width ?? (settings.uhd ? 3840 : 1920)
+        let video = videoBitrate(width: width, fps: fps)
+        return Double(video + 192_000) / 8
+    }
+
+    /// HDR is always HEVC, with a fifth more data for the extra range.
+    private func videoBitrate(width: Int, fps: Int) -> Int {
+        let hdr = activeMode?.hdr ?? false
+        let base = settings.quality.bitrate(width: width, fps: fps, hevc: settings.hevc || hdr)
+        return hdr ? base * 12 / 10 : base
+    }
+
+    private func refreshStorage() {
+        guard let free = StorageText.freeBytes(at: URL(fileURLWithPath: NSHomeDirectory())) else { return }
+        let rate = bytesPerSecond
+        let fresh = PhoneStorage(freeBytes: free, bytesPerSecond: rate,
+                                 secondsLeft: StorageText.secondsLeft(free: free, bytesPerSecond: rate))
+        if fresh != storage { storage = fresh }
+    }
+
     private func sendStatus() {
+        // Free space changes slowly: look every 5 seconds.
+        if storageTick % 10 == 0 { refreshStorage() }
+        storageTick += 1
         guard link.isConnected else { return }
         var countdown: Int?
         if case let .countdown(n) = phase { countdown = n }
@@ -1486,7 +1764,11 @@ final class CameraAppModel: ObservableObject {
             segment: segment,
             segmentTake: currentTake?.segmentTake ?? segmentTake,
             lastGesture: lastGestureForMac?.0.rawValue,
-            lastGestureAt: lastGestureForMac?.1.timeIntervalSince1970
+            lastGestureAt: lastGestureForMac?.1.timeIntervalSince1970,
+            freeBytes: storage?.freeBytes,
+            bytesPerSecond: storage?.bytesPerSecond,
+            gestureMeanings: gesturesAreStandard ? nil
+                : Dictionary(uniqueKeysWithValues: HandGesture.allCases.map { ($0.rawValue, action(for: $0).meaning) })
         )
         link.send(.status(status))
     }
