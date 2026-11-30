@@ -228,17 +228,16 @@ enum FinalCut {
         }
 
         var eventBody = clips.compactMap { assetClip($0, markers: true) }.joined(separator: "\n")
-        if let timeline, let first = timeline.segments.flatMap({ $0 }).first(where: { media[$0.url] != nil }),
+        // The project takes its size, frame rate and colour space from the takes themselves, so
+        // nothing has to be set by hand in Final Cut: an HDR take makes an HDR (Rec. 2020 HLG)
+        // project, standard takes a Rec. 709 one.
+        let timelineClips = timeline?.segments.flatMap { $0 }.filter { media[$0.url] != nil } ?? []
+        let projectLead = timelineClips.first { media[$0.url]?.hdr == true } ?? timelineClips.first
+        if let timeline, let first = projectLead,
            let format = assetFormat[first.url], let fps = media[first.url]?.fps {
             // One placeholder per segment on the primary storyline, end to end, as long as the
             // segment's longest take; the takes are connected above it.
-            // HDR takes keep their own colour; the project stays standard range, so Final Cut
-            // tone-maps them (switch the project to HDR in Final Cut to finish in HDR).
-            var sequenceFormat = format
-            if let m = media[first.url], m.hdr {
-                sequenceFormat = newID()
-                resources.append("<format id=\"\(sequenceFormat)\" frameDuration=\"1/\(m.fps)s\" width=\"\(m.width)\" height=\"\(m.height)\" colorSpace=\"1-1-1 (Rec. 709)\"/>")
-            }
+            let sequenceFormat = format
             var position = 0 // in sequence frames
             var spine: [String] = []
             for (index, segment) in timeline.segments.enumerated() {

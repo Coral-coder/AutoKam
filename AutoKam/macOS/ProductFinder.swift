@@ -15,6 +15,8 @@ struct ProductInfo: Codable, Hashable {
     var source: String?
     /// Seconds into the take where she mentions it.
     var mentionAt: Double?
+    /// The barcode number (UPC / EAN) it was identified by, if one was read or typed.
+    var upc: String? = nil
 }
 
 /// Works out which product a take is about (label text on screen + what she says), then finds
@@ -39,6 +41,7 @@ enum ProductFinder {
         /// Already found along with the name (from a product database).
         var ingredients: String? = nil
         var source: String? = nil
+        var upc: String? = nil
     }
 
     /// Phrases she uses when she brings a product in.
@@ -116,9 +119,13 @@ enum ProductFinder {
         guard !sightings.isEmpty else { return nil }
 
         // First, with no keys at all: a barcode, or the label matched against product databases.
+        var seenCode: String?
         for sighting in sightings {
-            if let code = barcode(in: sighting.image), let hit = await openBeautyFacts(barcode: code) {
-                return Identified(name: hit.name, at: sighting.at, pages: [], ingredients: hit.ingredients, source: hit.source)
+            guard let code = barcode(in: sighting.image) else { continue }
+            seenCode = code
+            if let hit = await lookUpBarcode(code) {
+                return Identified(name: hit.name, at: sighting.at, pages: hit.page.map { [$0] } ?? [],
+                                  ingredients: hit.ingredients, source: hit.page?.absoluteString, upc: code)
             }
         }
         for sighting in sightings {
@@ -127,7 +134,7 @@ enum ProductFinder {
                 .map(\.text).joined(separator: " ")
             if let hit = await matchInDatabases(label: label, spoken: spoken) {
                 return Identified(name: hit.name, at: sighting.at, pages: hit.page.map { [$0] } ?? [],
-                                  ingredients: hit.ingredients, source: hit.page?.absoluteString)
+                                  ingredients: hit.ingredients, source: hit.page?.absoluteString, upc: seenCode)
             }
         }
 
@@ -191,6 +198,65 @@ enum ProductFinder {
         var ingredients: String?
         /// 0–1: how sure the match is (how much of the name is printed on the pack).
         var confidence: Double = 0
+        var upc: String? = nil
+    }
+
+    /// The same barcode as stores write it: a 12-digit UPC is a 13-digit EAN with a 0 in front.
+    static func barcodeForms(_ code: String) -> [String] {
+        let digits = code.filter(\.isNumber)
+        var forms = [digits]
+        if digits.count == 13, digits.hasPrefix("0") { forms.append(String(digits.dropFirst())) }
+        if digits.count == 12 { forms.append("0" + digits) }
+        return forms
+    }
+
+    /// Looks a barcode number up: Open Beauty Facts (which has ingredients), then UPCitemdb and
+    /// Open Products Facts for the name, with the ingredients then found by that name.
+    static func lookUpBarcode(_ code: String) async -> Candidate? {
+        let forms = barcodeForms(code)
+        guard let digits = forms.first, digits.count >= 8 else { return nil }
+        for form in forms {
+            if let hit = await openBeautyFacts(barcode: form) {
+                return Candidate(name: hit.name, page: hit.source.flatMap { URL(string: $0) }, ingredients: hit.ingredients,
+                                 confidence: 0.99, upc: digits)
+            }
+        }
+        var name: String?
+        for form in forms where name == nil {
+            name = await upcItemName(form)
+        }
+        if name == nil, let url = URL(string: "https://world.openproductsfacts.org/api/v2/product/\(digits).json") {
+            name = await obfProducts(url).compactMap(obfCandidate).first?.name
+        }
+        guard let name, !name.isEmpty else { return nil }
+        // The name from a barcode database; ingredients from the ingredient database.
+        var result = Candidate(name: name, page: nil, ingredients: nil, confidence: 0.99, upc: digits)
+        let listed = await inciSearch(name)
+        let wanted = words(name)
+        var best: (candidate: Candidate, score: Double)?
+        for candidate in listed {
+            // Barcode titles carry sizes and extras, so judge by the database name's words.
+            guard let score = fit(candidate.name, label: wanted, spoken: []) else { continue }
+            if best == nil || score > best!.score { best = (candidate, score) }
+        }
+        if let page = best?.candidate.page, let html = await fetch(page), let ingredients = extractIngredients(fromHTML: html) {
+            result.page = page
+            result.ingredients = ingredients
+            if let cleaner = best?.candidate.name { result.name = cleaner }
+        }
+        return result
+    }
+
+    /// UPCitemdb's free lookup (no key; a limited number a day).
+    private static func upcItemName(_ code: String) async -> String? {
+        guard let url = URL(string: "https://api.upcitemdb.com/prod/trial/lookup?upc=\(code)"),
+              let body = await fetch(url), let data = body.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let items = json["items"] as? [[String: Any]], let item = items.first else { return nil }
+        let title = (item["title"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let brand = (item["brand"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { return nil }
+        return brand.isEmpty || title.lowercased().contains(brand.lowercased()) ? title : "\(brand) \(title)"
     }
 
     /// How sure a database name is, given the label: all of its words on the pack → 90%+.
@@ -215,10 +281,11 @@ enum ProductFinder {
 
     /// One close-up, straight away (for the box on the phone): barcode, then label vs databases.
     static func quickIdentify(_ sighting: Sighting) async -> Candidate? {
-        if let code = barcode(in: sighting.image), let hit = await openBeautyFacts(barcode: code) {
-            return Candidate(name: hit.name, page: hit.source.flatMap { URL(string: $0) }, ingredients: hit.ingredients, confidence: 0.99)
-        }
-        return await matchInDatabases(label: labelText(sighting.image), spoken: "")
+        let code = barcode(in: sighting.image)
+        if let code, let hit = await lookUpBarcode(code) { return hit }
+        var match = await matchInDatabases(label: labelText(sighting.image), spoken: "")
+        match?.upc = code
+        return match
     }
 
     /// A barcode on the pack, if one is in view.

@@ -277,11 +277,11 @@ final class ReceiverModel: ObservableObject {
     // MARK: - Products and ingredients
 
     /// Works out which product the take is about and looks up its ingredients.
-    private func findProduct(_ id: UUID, name: String? = nil) {
+    private func findProduct(_ id: UUID, name: String? = nil, upc: String? = nil) {
         guard let i = index(id), let path = takes[i].finalPath else { return }
-        guard name != nil || (lookUpProducts && takes[i].product == nil) else { return }
+        guard name != nil || upc != nil || (lookUpProducts && takes[i].product == nil) else { return }
         lookingUp.insert(id)
-        takes[i].productNote = name == nil ? "Looking for the product…" : "Looking up \(name!)…"
+        takes[i].productNote = upc != nil ? "Looking up UPC \(upc!)…" : name == nil ? "Looking for the product…" : "Looking up \(name!)…"
         let url = URL(fileURLWithPath: path)
         let transcript = takes[i].captions ?? []
         let domains = shopDomains
@@ -290,7 +290,15 @@ final class ReceiverModel: ObservableObject {
         Task {
             let keys = SearchKeys.load()
             var found: ProductFinder.Identified?
-            if let name {
+            var note: String?
+            if let upc {
+                if let hit = await ProductFinder.lookUpBarcode(upc) {
+                    found = ProductFinder.Identified(name: hit.name, at: transcript.first?.start ?? 0, pages: hit.page.map { [$0] } ?? [],
+                                                     ingredients: hit.ingredients, source: hit.page?.absoluteString, upc: hit.upc)
+                } else {
+                    note = "No product found for UPC \(upc)"
+                }
+            } else if let name {
                 found = ProductFinder.Identified(name: name, at: transcript.first?.start ?? 0, pages: [])
             } else if let live {
                 found = live // already identified while she was holding it up
@@ -298,7 +306,6 @@ final class ReceiverModel: ObservableObject {
                 found = await ProductFinder.identify(transcript: transcript, sightings: shots, movie: url, keys: keys)
             }
             var info: ProductInfo?
-            var note: String?
             if let found, let ingredients = found.ingredients, !ingredients.isEmpty {
                 info = ProductInfo(name: found.name, ingredients: ingredients, source: found.source, mentionAt: found.at)
                 note = found.source.flatMap { URL(string: $0)?.host }.map { "Ingredients from \($0)" }
@@ -312,12 +319,15 @@ final class ReceiverModel: ObservableObject {
                     note = "Ingredients not found — Edit to add them"
                 }
             }
+            info?.upc = found?.upc
+            if let code = found?.upc, let text = note { note = "UPC \(code) · \(text)" }
+            let keepOld = upc != nil && info == nil // a UPC that found nothing leaves the product as it was
             let result = info
             let message = note
             await MainActor.run {
                 self.lookingUp.remove(id)
                 if let j = self.index(id) {
-                    self.takes[j].product = result
+                    if !keepOld { self.takes[j].product = result }
                     self.takes[j].productNote = message
                     self.persist()
                 }
@@ -330,6 +340,13 @@ final class ReceiverModel: ObservableObject {
     func lookUpAgain(_ take: ReceivedTake, name: String?) {
         let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines)
         findProduct(take.id, name: (trimmed?.isEmpty ?? true) ? take.product?.name : trimmed)
+    }
+
+    /// Look a product up by the number under its barcode.
+    func lookUpUPC(_ take: ReceivedTake, code: String) {
+        let digits = code.filter(\.isNumber)
+        guard digits.count >= 8 else { return }
+        findProduct(take.id, upc: digits)
     }
 
     /// She edited the product name or ingredients by hand.
@@ -883,7 +900,7 @@ final class ReceiverModel: ObservableObject {
                 peer?.send(.productGuess(name: hit?.name, confidence: hit?.confidence ?? 0))
                 if let hit, hit.confidence >= 0.9, at >= 0, self.liveProducts[id] == nil {
                     self.liveProducts[id] = ProductFinder.Identified(name: hit.name, at: at, pages: hit.page.map { [$0] } ?? [],
-                                                                    ingredients: hit.ingredients, source: hit.page?.absoluteString)
+                                                                    ingredients: hit.ingredients, source: hit.page?.absoluteString, upc: hit.upc)
                 }
             }
         }
