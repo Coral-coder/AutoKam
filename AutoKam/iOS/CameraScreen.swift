@@ -753,6 +753,7 @@ struct SettingsView: View {
         }
     }
 
+    @ViewBuilder
     private var video: some View {
         Section {
             SliderRow(title: "Brightness", value: st.exposureBias, range: -2 ... 1, step: 0.1, format: "%+.1f stops")
