@@ -153,9 +153,19 @@ struct CameraScreen: View {
                 }
                 .transition(.opacity)
             }
+            if let notice = model.sidewaysNotice {
+                Label(notice, systemImage: "rectangle.portrait.rotate")
+                    .font(.footnote.weight(.semibold))
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .background(Color.orange.opacity(0.9), in: RoundedRectangle(cornerRadius: 14))
+                    .foregroundStyle(.white)
+                    .transition(.opacity)
+            }
             cameraNoticeView
         }
         .animation(.easeInOut(duration: 0.2), value: model.audioWarning)
+        .animation(.easeInOut(duration: 0.2), value: model.sidewaysNotice)
     }
 
     /// Countdown, the big "gesture recognised" pop-up, and the VU meter on the right.
@@ -659,6 +669,7 @@ struct SettingsView: View {
     private var screen: some View {
         Section("On screen") {
             Toggle("Level", isOn: st.showLevel)
+            Toggle("Warn when my face is sideways", isOn: st.warnSidewaysFace)
             Toggle("Sound meter", isOn: st.showVUMeter)
             Toggle("Mic name", isOn: st.showMicChip)
             Toggle("Gesture bar", isOn: st.showGestureBar)

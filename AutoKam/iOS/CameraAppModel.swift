@@ -1,6 +1,7 @@
 #if os(iOS)
 import SwiftUI
 import CoreMotion
+import Vision
 import AVFoundation
 import UIKit
 import ImageIO
@@ -123,6 +124,7 @@ struct CaptureSettings: Codable, Equatable {
     var silenceSeconds = 4.0
     // On screen
     var showLevel = true
+    var warnSidewaysFace = true
     var showVUMeter = true
     var showGestureBar = true
     var showMicChip = true
@@ -182,6 +184,7 @@ struct CaptureSettings: Codable, Equatable {
         silenceThreshold = v(.silenceThreshold, d.silenceThreshold)
         silenceSeconds = v(.silenceSeconds, d.silenceSeconds)
         showLevel = v(.showLevel, d.showLevel)
+        warnSidewaysFace = v(.warnSidewaysFace, d.warnSidewaysFace)
         showVUMeter = v(.showVUMeter, d.showVUMeter)
         showGestureBar = v(.showGestureBar, d.showGestureBar)
         showMicChip = v(.showMicChip, d.showMicChip)
@@ -199,7 +202,7 @@ struct CaptureSettings: Codable, Equatable {
              lockoutSeconds, gestureDebug, countdown, minCountIn, countInBeeps, confirmBeep, beepVolume,
              trimGesture, trimOffset, deleteAfterTransfer, frontCamera, uhd, fps, quality, hevc,
              mirrorPreview, focusOnShownObjects, objectHoldSeconds, objectReleaseSeconds, showFocusTarget,
-             warnNoExternalMic, silenceThreshold, silenceSeconds, showLevel, showVUMeter, showGestureBar,
+             warnNoExternalMic, silenceThreshold, silenceSeconds, showLevel, warnSidewaysFace, showVUMeter, showGestureBar,
              showMicChip, sendPreview, previewFPS, previewSize, gestureSpeed
     }
 
@@ -379,6 +382,8 @@ final class CameraAppModel: ObservableObject {
     @Published private(set) var recognized: RecognizedGesture?
     /// A small, non-blocking sound warning (no external mic, or no sound while recording).
     @Published private(set) var audioWarning: String?
+    /// Shown when her face is on its side in the picture being recorded.
+    @Published private(set) var sidewaysNotice: String?
     @Published var showWalkthrough = !UserDefaults.standard.bool(forKey: "walkthroughSeen")
 
     let meter = AudioMeter()
@@ -1066,9 +1071,68 @@ final class CameraAppModel: ObservableObject {
         flash(.red)
     }
 
+    // MARK: Sideways face
+
+    private let faceQueue = DispatchQueue(label: "autokam.face", qos: .utility)
+    private var lastFaceCheck = 0.0
+    private var faceBusy = false
+    private var sidewaysCount = 0
+    private var uprightCount = 0
+
+    /// A couple of times a second, looks at how her face sits in the picture as it's recorded.
+    /// On its side for about two seconds means the filming orientation is wrong for how she's
+    /// standing, so say so.
+    private func checkFace(_ pixelBuffer: CVPixelBuffer, orientation: CGImagePropertyOrientation) {
+        let now = CACurrentMediaTime()
+        guard now - lastFaceCheck > 0.5, !faceBusy else { return }
+        lastFaceCheck = now
+        faceBusy = true
+        faceQueue.async { [weak self] in
+            let request = VNDetectFaceRectanglesRequest()
+            try? VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: orientation, options: [:]).perform([request])
+            // The biggest face is hers.
+            let face = (request.results ?? []).max { $0.boundingBox.width < $1.boundingBox.width }
+            var sideways: Bool?
+            if let face, face.confidence > 0.5, let roll = face.roll?.doubleValue {
+                let degrees = abs(roll * 180 / .pi)
+                sideways = degrees > 55 && degrees < 125
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.faceBusy = false
+                self.faceChecked(sideways: sideways)
+            }
+        }
+    }
+
+    private func faceChecked(sideways: Bool?) {
+        guard settings.warnSidewaysFace else {
+            if sidewaysNotice != nil { sidewaysNotice = nil }
+            return
+        }
+        if sideways == true {
+            sidewaysCount += 1
+            uprightCount = 0
+        } else {
+            uprightCount += 1
+            if sideways == false { sidewaysCount = 0 }
+        }
+        if sidewaysCount >= 4 {
+            let shape = recordsLandscape ? "Landscape 16:9" : "Portrait 9:16"
+            let fix = phase == .recording ? "This take will be sideways."
+                : orientationMode == .auto ? "Turn the phone upright for you."
+                : "Turn the phone, or change the shape."
+            let text = "Your face is sideways \u{2014} filming \(shape). \(fix)"
+            if sidewaysNotice != text { sidewaysNotice = text }
+        } else if sidewaysNotice != nil, uprightCount >= 2, sideways == false || uprightCount >= 6 {
+            sidewaysNotice = nil
+        }
+    }
+
     private func processFrame(_ sampleBuffer: CMSampleBuffer, orientation: CGImagePropertyOrientation) {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         gestures.process(pixelBuffer, orientation: orientation)
+        checkFace(pixelBuffer, orientation: orientation)
         if let shot = pendingShot {
             pendingShot = nil
             let link = self.link
