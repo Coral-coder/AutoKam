@@ -253,6 +253,12 @@ private struct PhonePane: View {
         if let mic = status.micName { parts.append("🎙 \(mic)") }
         if let battery = status.battery { parts.append("Battery \(Int(battery * 100))%") }
         if status.pendingUploads > 0 { parts.append("\(status.pendingUploads) waiting to send") }
+        if let free = status.freeBytes, let rate = status.bytesPerSecond, rate > 0 {
+            parts.append("iPhone \(StorageText.size(free)) free (\(StorageText.time(StorageText.secondsLeft(free: free, bytesPerSecond: rate))) of filming)")
+            if let mac = StorageText.freeBytes(at: model.rootURL) {
+                parts.append("This Mac \(StorageText.size(mac)) free (\(StorageText.time(StorageText.secondsLeft(free: mac, bytesPerSecond: rate, spare: 5_000_000_000))))")
+            }
+        }
         return parts.joined(separator: " · ")
     }
 

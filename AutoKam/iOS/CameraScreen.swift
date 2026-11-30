@@ -159,6 +159,15 @@ struct CameraScreen: View {
             }
             HStack(spacing: 6) {
                 if model.settings.showMicChip { MicChip(meter: model.meter) }
+                if model.settings.showStorage, let storage = model.storage {
+                    Label("\(StorageText.size(storage.freeBytes)) \u{00B7} \(StorageText.time(storage.secondsLeft))", systemImage: "internaldrive")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .lineLimit(1)
+                        .padding(.horizontal, 10).padding(.vertical, 5)
+                        .background(storage.secondsLeft < 180 ? Color.red.opacity(0.9)
+                                    : storage.secondsLeft < 600 ? Color.orange.opacity(0.9) : Color.black.opacity(0.5), in: Capsule())
+                        .foregroundStyle(.white)
+                }
                 if let mode = model.activeMode {
                     Text(mode.label)
                         .font(.caption.weight(.bold).monospacedDigit())
@@ -725,6 +734,7 @@ struct SettingsView: View {
             Toggle("Box around products (experimental)", isOn: st.showProductBox)
             Toggle("Sound meter", isOn: st.showVUMeter)
             Toggle("Mic name", isOn: st.showMicChip)
+            Toggle("Free space and filming time left", isOn: st.showStorage)
             Toggle("Gesture bar", isOn: st.showGestureBar)
         }
     }

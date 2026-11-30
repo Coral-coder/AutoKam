@@ -129,6 +129,7 @@ struct CaptureSettings: Codable, Equatable {
     var showVUMeter = true
     var showGestureBar = true
     var showMicChip = true
+    var showStorage = true
     // Live view on the Mac
     var sendPreview = true
     var previewFPS = 15.0
@@ -190,6 +191,7 @@ struct CaptureSettings: Codable, Equatable {
         showVUMeter = v(.showVUMeter, d.showVUMeter)
         showGestureBar = v(.showGestureBar, d.showGestureBar)
         showMicChip = v(.showMicChip, d.showMicChip)
+        showStorage = v(.showStorage, d.showStorage)
         sendPreview = v(.sendPreview, d.sendPreview)
         previewFPS = v(.previewFPS, d.previewFPS)
         previewSize = v(.previewSize, d.previewSize)
@@ -205,7 +207,7 @@ struct CaptureSettings: Codable, Equatable {
              trimGesture, trimOffset, deleteAfterTransfer, frontCamera, uhd, fps, quality, hevc,
              mirrorPreview, focusOnShownObjects, objectHoldSeconds, objectReleaseSeconds, showFocusTarget,
              warnNoExternalMic, silenceThreshold, silenceSeconds, showLevel, warnSidewaysFace, showProductBox, showVUMeter, showGestureBar,
-             showMicChip, sendPreview, previewFPS, previewSize, gestureSpeed
+             showMicChip, showStorage, sendPreview, previewFPS, previewSize, gestureSpeed
     }
 
     /// The gesture reader's thresholds from these settings.
@@ -341,6 +343,12 @@ struct ProductBox: Equatable {
     var labelled: Bool { name != nil && confidence >= 0.9 }
 }
 
+struct PhoneStorage: Equatable {
+    var freeBytes: Int64
+    var bytesPerSecond: Double
+    var secondsLeft: Double
+}
+
 struct Toast: Equatable, Identifiable {
     let id = UUID()
     var text: String
@@ -398,6 +406,9 @@ final class CameraAppModel: ObservableObject {
     @Published private(set) var audioWarning: String?
     /// Shown when her face is on its side in the picture being recorded.
     @Published private(set) var sidewaysNotice: String?
+    /// Free space on the phone and how long it lasts at the current quality.
+    @Published private(set) var storage: PhoneStorage?
+    private var storageTick = 0
     /// The Mac runs a different AutoKam than this phone.
     @Published private(set) var versionNotice: String?
     /// A newer AutoKam is out.
@@ -1463,7 +1474,26 @@ final class CameraAppModel: ObservableObject {
         }
     }
 
+    /// How fast filming fills the phone at the current resolution, frame rate and quality.
+    private var bytesPerSecond: Double {
+        let fps = activeMode?.fps ?? settings.fps
+        let width = activeMode?.width ?? (settings.uhd ? 3840 : 1920)
+        let video = settings.quality.bitrate(width: width, fps: fps, hevc: settings.hevc)
+        return Double(video + 192_000) / 8
+    }
+
+    private func refreshStorage() {
+        guard let free = StorageText.freeBytes(at: URL(fileURLWithPath: NSHomeDirectory())) else { return }
+        let rate = bytesPerSecond
+        let fresh = PhoneStorage(freeBytes: free, bytesPerSecond: rate,
+                                 secondsLeft: StorageText.secondsLeft(free: free, bytesPerSecond: rate))
+        if fresh != storage { storage = fresh }
+    }
+
     private func sendStatus() {
+        // Free space changes slowly: look every 5 seconds.
+        if storageTick % 10 == 0 { refreshStorage() }
+        storageTick += 1
         guard link.isConnected else { return }
         var countdown: Int?
         if case let .countdown(n) = phase { countdown = n }
@@ -1486,7 +1516,9 @@ final class CameraAppModel: ObservableObject {
             segment: segment,
             segmentTake: currentTake?.segmentTake ?? segmentTake,
             lastGesture: lastGestureForMac?.0.rawValue,
-            lastGestureAt: lastGestureForMac?.1.timeIntervalSince1970
+            lastGestureAt: lastGestureForMac?.1.timeIntervalSince1970,
+            freeBytes: storage?.freeBytes,
+            bytesPerSecond: storage?.bytesPerSecond
         )
         link.send(.status(status))
     }

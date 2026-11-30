@@ -88,6 +88,9 @@ struct PhoneStatus: Codable, Hashable {
     /// The last gesture that fired, and when (seconds since 1970).
     var lastGesture: String? = nil
     var lastGestureAt: Double? = nil
+    /// Free space on the phone, and how fast filming uses it at the current quality.
+    var freeBytes: Int64? = nil
+    var bytesPerSecond: Double? = nil
 }
 
 enum RemoteCommand: String, Codable {
