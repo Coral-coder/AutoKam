@@ -189,6 +189,36 @@ enum ProductFinder {
         var name: String
         var page: URL?
         var ingredients: String?
+        /// 0–1: how sure the match is (how much of the name is printed on the pack).
+        var confidence: Double = 0
+    }
+
+    /// How sure a database name is, given the label: all of its words on the pack → 90%+.
+    static func confidence(_ name: String, label: Set<String>) -> Double {
+        let nameWords = words(name)
+        guard !nameWords.isEmpty else { return 0 }
+        var matched = 0
+        for word in nameWords {
+            var hit = label.contains(word)
+            if !hit, word.count >= 5 {
+                for printed in label where printed.count >= 5 {
+                    if printed.hasPrefix(word) || word.hasPrefix(printed) { hit = true; break }
+                }
+            }
+            if hit { matched += 1 }
+        }
+        let share = Double(matched) / Double(nameWords.count)
+        if share >= 0.999 { return matched >= 3 ? 0.97 : matched == 2 ? 0.9 : 0.6 }
+        if share >= 0.8, matched >= 4 { return 0.9 }
+        return min(0.85, 0.4 + 0.5 * share)
+    }
+
+    /// One close-up, straight away (for the box on the phone): barcode, then label vs databases.
+    static func quickIdentify(_ sighting: Sighting) async -> Candidate? {
+        if let code = barcode(in: sighting.image), let hit = await openBeautyFacts(barcode: code) {
+            return Candidate(name: hit.name, page: hit.source.flatMap { URL(string: $0) }, ingredients: hit.ingredients, confidence: 0.99)
+        }
+        return await matchInDatabases(label: labelText(sighting.image), spoken: "")
     }
 
     /// A barcode on the pack, if one is in view.
@@ -329,6 +359,7 @@ enum ProductFinder {
             if let found = best, found.score >= 5 { break }
         }
         guard var winner = best?.candidate else { return nil }
+        winner.confidence = confidence(winner.name, label: labelWords)
         if winner.ingredients == nil, let page = winner.page, let html = await fetch(page) {
             winner.ingredients = extractIngredients(fromHTML: html)
         }

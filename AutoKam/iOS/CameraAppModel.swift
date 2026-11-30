@@ -125,6 +125,7 @@ struct CaptureSettings: Codable, Equatable {
     // On screen
     var showLevel = true
     var warnSidewaysFace = true
+    var showProductBox = true
     var showVUMeter = true
     var showGestureBar = true
     var showMicChip = true
@@ -185,6 +186,7 @@ struct CaptureSettings: Codable, Equatable {
         silenceSeconds = v(.silenceSeconds, d.silenceSeconds)
         showLevel = v(.showLevel, d.showLevel)
         warnSidewaysFace = v(.warnSidewaysFace, d.warnSidewaysFace)
+        showProductBox = v(.showProductBox, d.showProductBox)
         showVUMeter = v(.showVUMeter, d.showVUMeter)
         showGestureBar = v(.showGestureBar, d.showGestureBar)
         showMicChip = v(.showMicChip, d.showMicChip)
@@ -202,7 +204,7 @@ struct CaptureSettings: Codable, Equatable {
              lockoutSeconds, gestureDebug, countdown, minCountIn, countInBeeps, confirmBeep, beepVolume,
              trimGesture, trimOffset, deleteAfterTransfer, frontCamera, uhd, fps, quality, hevc,
              mirrorPreview, focusOnShownObjects, objectHoldSeconds, objectReleaseSeconds, showFocusTarget,
-             warnNoExternalMic, silenceThreshold, silenceSeconds, showLevel, warnSidewaysFace, showVUMeter, showGestureBar,
+             warnNoExternalMic, silenceThreshold, silenceSeconds, showLevel, warnSidewaysFace, showProductBox, showVUMeter, showGestureBar,
              showMicChip, sendPreview, previewFPS, previewSize, gestureSpeed
     }
 
@@ -328,6 +330,17 @@ enum OrientationMode: String, CaseIterable, Identifiable {
     }
 }
 
+/// The box around a product she's holding up, in preview coordinates.
+struct ProductBox: Equatable {
+    var rect: CGRect
+    var name: String?
+    var confidence: Double
+    /// The Mac has matched it to a product.
+    var known: Bool { name != nil && confidence >= 0.7 }
+    /// Sure enough to show the name.
+    var labelled: Bool { name != nil && confidence >= 0.9 }
+}
+
 struct Toast: Equatable, Identifiable {
     let id = UUID()
     var text: String
@@ -385,6 +398,12 @@ final class CameraAppModel: ObservableObject {
     @Published private(set) var audioWarning: String?
     /// Shown when her face is on its side in the picture being recorded.
     @Published private(set) var sidewaysNotice: String?
+    /// The box around a product she's holding up (experimental).
+    @Published private(set) var productBox: ProductBox?
+    private var shownFramePoint: CGPoint?
+    private var shotTimer: Timer?
+    private var shotsSent = 0
+    private let idleShotID = UUID()
     @Published var showWalkthrough = !UserDefaults.standard.bool(forKey: "walkthroughSeen")
 
     let meter = AudioMeter()
@@ -633,20 +652,63 @@ final class CameraAppModel: ObservableObject {
             let wasShowing = objectFocusPoint != nil
             // She's just held something up while recording: grab a close-up of it for the Mac
             // to identify (on the next frame).
-            if !wasShowing, phase == .recording, let take = currentTake, let start = recordingStart {
-                pendingShot = (framePoint, take.id, Date().timeIntervalSince(start))
-            }
+            shownFramePoint = framePoint
+            if !wasShowing { startProductBox() }
             let devicePoint = camera.devicePoint(forFramePoint: framePoint)
             objectFocusPoint = devicePoint
             camera.focus(at: devicePoint)
             refreshAutoFocusTarget()
+            placeProductBox()
             if !wasShowing { gestureProgress = nil }
         } else if objectFocusPoint != nil {
             objectFocusPoint = nil
+            endProductBox()
             camera.focus(at: nil) // back to following her face
             lastFaceAt = .distantPast
             refreshAutoFocusTarget()
         }
+    }
+
+    // MARK: Product box (experimental)
+
+    /// She's just held something up: draw the box (pink) and send the Mac close-ups until it
+    /// knows what it is.
+    private func startProductBox() {
+        shotsSent = 0
+        productBox = ProductBox(rect: .zero, name: nil, confidence: 0)
+        requestShot()
+        shotTimer?.invalidate()
+        shotTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in self?.requestShot() }
+    }
+
+    /// A close-up of what she's holding goes to the Mac on the next frame.
+    private func requestShot() {
+        guard let point = shownFramePoint, link.hasReadyPeer else { return }
+        if (productBox?.confidence ?? 0) >= 0.9 || shotsSent >= 8 {
+            shotTimer?.invalidate()
+            shotTimer = nil
+            return
+        }
+        shotsSent += 1
+        if phase == .recording, let take = currentTake, let start = recordingStart {
+            pendingShot = (point, take.id, Date().timeIntervalSince(start))
+        } else {
+            pendingShot = (point, idleShotID, -1)
+        }
+    }
+
+    private func placeProductBox() {
+        guard productBox != nil, let object = objectFocusPoint, let layer = previewLayer else { return }
+        let p = layer.layerPointConverted(fromCaptureDevicePoint: object)
+        let side = min(layer.bounds.width, layer.bounds.height) * 0.42
+        productBox?.rect = CGRect(x: p.x - side / 2, y: p.y - side / 2, width: side, height: side)
+    }
+
+    private func endProductBox() {
+        shotTimer?.invalidate()
+        shotTimer = nil
+        shownFramePoint = nil
+        productBox = nil
     }
 
     private func updateFaces(_ objects: [AVMetadataObject]) {
@@ -1234,6 +1296,12 @@ final class CameraAppModel: ObservableObject {
                 }
             } else if nextTake > nextNumber && phase != .recording {
                 nextNumber = nextTake
+            }
+        case let .productGuess(name, confidence):
+            // Keep the best answer so far for what she's holding.
+            if productBox != nil, confidence >= (productBox?.confidence ?? 0) {
+                productBox?.name = name
+                productBox?.confidence = confidence
             }
         case let .takeStatus(id, have, saved):
             if saved {

@@ -45,6 +45,30 @@ struct CameraScreen: View {
                 model.resetFocus()
             }
 
+            if model.settings.showProductBox, let box = model.productBox, box.rect.width > 0 {
+                let color: Color = box.known ? Color(red: 0.25, green: 0.6, blue: 1.0) : Color(red: 1.0, green: 0.35, blue: 0.7)
+                ZStack(alignment: .topLeading) {
+                    RoundedRectangle(cornerRadius: 12)
+                        .stroke(color, lineWidth: 3)
+                        .frame(width: box.rect.width, height: box.rect.height)
+                        .position(x: box.rect.midX, y: box.rect.midY)
+                    if box.labelled, let name = box.name {
+                        Text(name)
+                            .font(.footnote.weight(.semibold))
+                            .lineLimit(2)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 10).padding(.vertical, 5)
+                            .background(color.opacity(0.9), in: Capsule())
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: max(box.rect.width * 1.6, 220))
+                            .position(x: box.rect.midX, y: box.rect.maxY + 24)
+                    }
+                }
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+                .animation(.easeInOut(duration: 0.2), value: box)
+            }
+
             if model.settings.showFocusTarget {
                 FocusReticle(focus: model.focus)
                     .ignoresSafeArea()
@@ -670,6 +694,7 @@ struct SettingsView: View {
         Section("On screen") {
             Toggle("Level", isOn: st.showLevel)
             Toggle("Warn when my face is sideways", isOn: st.warnSidewaysFace)
+            Toggle("Box around products (experimental)", isOn: st.showProductBox)
             Toggle("Sound meter", isOn: st.showVUMeter)
             Toggle("Mic name", isOn: st.showMicChip)
             Toggle("Gesture bar", isOn: st.showGestureBar)
