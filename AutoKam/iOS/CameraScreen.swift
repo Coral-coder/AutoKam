@@ -239,6 +239,14 @@ struct CameraScreen: View {
                         .foregroundStyle(.white)
                 }
             }
+            if let notice = model.colourNotice {
+                Label(notice, systemImage: "paintpalette.fill")
+                    .font(.footnote.weight(.semibold))
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .background(Color.purple.opacity(0.85), in: RoundedRectangle(cornerRadius: 14))
+                    .foregroundStyle(.white)
+            }
             if let notice = model.sidewaysNotice {
                 Label(notice, systemImage: "rectangle.portrait.rotate")
                     .font(.footnote.weight(.semibold))
@@ -767,6 +775,20 @@ struct SettingsView: View {
                 model.pickingWhiteSpot = true
                 dismiss()
             }
+            Toggle("Find my flags and use them", isOn: st.useFlags)
+            LabeledContent("White balance is using", value: model.whiteSource)
+            if model.settings.useFlags {
+                Button(model.settings.rainbowReference.isEmpty ? "Save this colour as my reference look" : "Save this colour as my new reference look") {
+                    model.saveColourReference()
+                }
+                .disabled(!model.rainbowInView)
+                if !model.rainbowInView {
+                    Text("The rainbow flag isn\u{2019}t in view").font(.caption).foregroundStyle(.secondary)
+                }
+                if !model.settings.rainbowReference.isEmpty {
+                    Button("Forget my reference look", role: .destructive) { model.settings.rainbowReference = [] }
+                }
+            }
             if !model.settings.whiteSpot.isEmpty {
                 Button("Clear the white spot", role: .destructive) { model.clearWhiteSpot() }
                 if let problem = model.whiteSpotProblem {
@@ -776,7 +798,7 @@ struct SettingsView: View {
         } header: {
             Text("Exposure")
         } footer: {
-            Text("If shiny skin or a product glows white, slide Brightness down a little (\u{2212}0.3 to \u{2212}0.7). Protect bright highlights uses the camera\u{2019}s extended range where it has one. With the automatic options on, the app watches the picture once a second: it turns the brightness down when shiny spots go pure white, and sets the colour so the whitest thing in view is neutral. Both hold still during a take (brightness can only go down).")
+            Text("If shiny skin or a product glows white, slide Brightness down a little (\u{2212}0.3 to \u{2212}0.7). Protect bright highlights uses the camera\u{2019}s extended range where it has one. With the automatic options on, the app watches the picture once a second: it turns the brightness down when shiny spots go pure white, and sets the colour so the whitest thing in view is neutral. Both hold still during a take (brightness can only go down). With Find my flags on, the ace flag\u{2019}s white and grey stripes set the white balance, and the rainbow flag is compared with the look you saved so you hear about it if the colour drifts.")
         }
         Section("Video") {
             Picker("Shape", selection: $model.orientationMode) {

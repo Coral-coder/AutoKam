@@ -124,6 +124,10 @@ struct CaptureSettings: Codable, Equatable {
     var whiteFromWhitest = true
     /// A spot she marked as white or grey (camera coordinates, 0–1); empty = find the whitest.
     var whiteSpot: [Double] = []
+    /// Find the ace flag (white balance) and the rainbow flag (colour check) by themselves.
+    var useFlags = true
+    /// The rainbow flag's colours on a day the picture looked right.
+    var rainbowReference: [Double] = []
     /// Turn the brightness down by itself when highlights blow out.
     var autoHighlights = true
     var mirrorPreview = true
@@ -197,6 +201,8 @@ struct CaptureSettings: Codable, Equatable {
         protectHighlights = v(.protectHighlights, d.protectHighlights)
         whiteFromWhitest = v(.whiteFromWhitest, d.whiteFromWhitest)
         whiteSpot = v(.whiteSpot, d.whiteSpot)
+        useFlags = v(.useFlags, d.useFlags)
+        rainbowReference = v(.rainbowReference, d.rainbowReference)
         autoHighlights = v(.autoHighlights, d.autoHighlights)
         mirrorPreview = v(.mirrorPreview, d.mirrorPreview)
         focusOnShownObjects = v(.focusOnShownObjects, d.focusOnShownObjects)
@@ -225,7 +231,7 @@ struct CaptureSettings: Codable, Equatable {
         case gesturesEnabled, gestureMode, disabledGestures, gestureMap, zoneX, zoneY, zoneW, zoneH, holdSeconds,
              jointConfidence, straightAngle, bentAngle, maxTilt, stillness, minFrames, cooldownSeconds,
              lockoutSeconds, gestureDebug, countdown, minCountIn, countInBeeps, confirmBeep, beepVolume,
-             trimGesture, trimOffset, deleteAfterTransfer, frontCamera, uhd, fps, quality, hevc, hdr, exposureBias, protectHighlights, whiteFromWhitest, whiteSpot, autoHighlights,
+             trimGesture, trimOffset, deleteAfterTransfer, frontCamera, uhd, fps, quality, hevc, hdr, exposureBias, protectHighlights, whiteFromWhitest, whiteSpot, useFlags, rainbowReference, autoHighlights,
              mirrorPreview, focusOnShownObjects, objectHoldSeconds, objectReleaseSeconds, showFocusTarget,
              warnNoExternalMic, silenceThreshold, silenceSeconds, showLevel, warnSidewaysFace, showProductBox, showVUMeter, showGestureBar,
              showMicChip, showStorage, sendPreview, previewFPS, previewSize, gestureSpeed
@@ -834,8 +840,12 @@ final class CameraAppModel: ObservableObject {
     private func refreshAutoFocusTarget() {
         updateZoneOnScreen()
         var spot: CGPoint?
-        if settings.whiteFromWhitest, settings.whiteSpot.count == 2, let layer = previewLayer {
-            spot = layer.layerPointConverted(fromCaptureDevicePoint: CGPoint(x: settings.whiteSpot[0], y: settings.whiteSpot[1]))
+        if settings.whiteFromWhitest, let layer = previewLayer {
+            if settings.whiteSpot.count == 2 {
+                spot = layer.layerPointConverted(fromCaptureDevicePoint: CGPoint(x: settings.whiteSpot[0], y: settings.whiteSpot[1]))
+            } else if let flagSpot {
+                spot = layer.layerPointConverted(fromCaptureDevicePoint: flagSpot)
+            }
         }
         if spot != whiteSpotOnScreen { whiteSpotOnScreen = spot }
         guard let layer = previewLayer else { return }
@@ -1304,23 +1314,61 @@ final class CameraAppModel: ObservableObject {
         camera.setExposure(bias: Float(settings.exposureBias + autoTrim), protectHighlights: settings.protectHighlights)
     }
 
-    /// Once a second, looks at a small copy of the picture for (a) how much of it is blown out
-    /// to white and (b) the colour of the whitest thing that isn't blown out.
+    /// What one look at the picture found.
+    private struct PictureReading {
+        var blownShare = 0.0
+        var brightest = 0
+        /// Colour (linear light) of the whitest unclipped thing, of her marked spot, and of the
+        /// ace flag's white and grey stripes.
+        var whitest: FlagFinder.RGB?
+        var spot: FlagFinder.RGB?
+        var spotProblem: String?
+        var flag: FlagFinder.RGB?
+        var flagAt: CGPoint?
+        /// The rainbow flag's five stripes after purple, each as shares of red, green, blue.
+        var rainbow: [Double]?
+    }
+
+    /// Once a second, looks at a small copy of the picture for: how much of it is blown out to
+    /// white; the colour of the whitest thing; her marked white spot; and the two flags.
     private func checkPicture(_ pixelBuffer: CVPixelBuffer) {
         let now = CACurrentMediaTime()
         guard now - lastPictureCheck > 1, !pictureBusy else { return }
         lastPictureCheck = now
         pictureBusy = true
         let marked = whiteSpotForCheck
+        let lookForFlags = flagsForCheck
         pictureQueue.async { [weak self] in
             guard let self else { return }
-            let w = 160, h = 90
-            var pixels = [UInt8](repeating: 0, count: w * h * 4)
+            let w = 240, h = 135
+            var reading = PictureReading()
+            // An ordinary 8-bit copy, row 0 at the top like the camera's own frames.
+            var small: CVPixelBuffer?
+            let attributes = [kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any]()] as CFDictionary
+            guard CVPixelBufferCreate(nil, w, h, kCVPixelFormatType_32BGRA, attributes, &small) == kCVReturnSuccess, let small else {
+                DispatchQueue.main.async { self.pictureBusy = false }
+                return
+            }
             let image = CIImage(cvPixelBuffer: pixelBuffer)
             let scaled = image.transformed(by: CGAffineTransform(scaleX: CGFloat(w) / max(image.extent.width, 1),
                                                                  y: CGFloat(h) / max(image.extent.height, 1)))
-            self.visionContext.render(scaled, toBitmap: &pixels, rowBytes: w * 4, bounds: CGRect(x: 0, y: 0, width: w, height: h),
-                                      format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+            self.visionContext.render(scaled, to: small, bounds: CGRect(x: 0, y: 0, width: w, height: h),
+                                      colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+            var pixels = [UInt8](repeating: 0, count: w * h * 4) // RGBA
+            CVPixelBufferLockBaseAddress(small, .readOnly)
+            if let base = CVPixelBufferGetBaseAddress(small) {
+                let rowBytes = CVPixelBufferGetBytesPerRow(small)
+                let source = base.assumingMemoryBound(to: UInt8.self)
+                for y in 0 ..< h {
+                    for x in 0 ..< w {
+                        let from = y * rowBytes + x * 4, to = (y * w + x) * 4
+                        pixels[to] = source[from + 2]; pixels[to + 1] = source[from + 1]; pixels[to + 2] = source[from]
+                    }
+                }
+            }
+            CVPixelBufferUnlockBaseAddress(small, .readOnly)
+
+            func linear(_ value: Double) -> Double { pow(value / 255, 2.2) }
             var histogram = [Int](repeating: 0, count: 256)
             var blown = 0
             let total = w * h
@@ -1337,64 +1385,114 @@ final class CameraAppModel: ObservableObject {
             for i in 0 ..< total {
                 let r = Int(pixels[i * 4]), g = Int(pixels[i * 4 + 1]), b = Int(pixels[i * 4 + 2])
                 guard max(r, g, b) < 250, (r * 54 + g * 183 + b * 19) >> 8 > cutoff else { continue }
-                // Measured in linear light.
-                sumR += pow(Double(r) / 255, 2.2); sumG += pow(Double(g) / 255, 2.2); sumB += pow(Double(b) / 255, 2.2)
+                sumR += linear(Double(r)); sumG += linear(Double(g)); sumB += linear(Double(b))
                 used += 1
             }
-            var white: (r: Double, g: Double, b: Double)? = used >= 10 && cutoff >= 120
-                ? (sumR / Double(used), sumG / Double(used), sumB / Double(used)) : nil
-            var spotProblem: String?
+            if used >= 10, cutoff >= 120 {
+                reading.whitest = FlagFinder.RGB(r: sumR / Double(used), g: sumG / Double(used), b: sumB / Double(used))
+            }
+            reading.blownShare = Double(blown) / Double(total)
+            reading.brightest = cutoff
+
             if let marked {
                 // Her marked spot (a white or grey thing, however dimly lit): average a small
                 // patch around it, leaving out anything blown out.
                 let cx = Int(marked.x * Double(w)), cy = Int(marked.y * Double(h))
                 var r = 0.0, g = 0.0, b = 0.0, n = 0, clipped = 0
-                for y in max(0, cy - 4) ... min(h - 1, cy + 4) {
-                    for x in max(0, cx - 4) ... min(w - 1, cx + 4) {
+                for y in max(0, cy - 5) ... max(0, min(h - 1, cy + 5)) {
+                    for x in max(0, cx - 5) ... max(0, min(w - 1, cx + 5)) {
                         let i = (y * w + x) * 4
                         let pr = Int(pixels[i]), pg = Int(pixels[i + 1]), pb = Int(pixels[i + 2])
                         if max(pr, pg, pb) >= 250 { clipped += 1; continue }
-                        r += pow(Double(pr) / 255, 2.2); g += pow(Double(pg) / 255, 2.2); b += pow(Double(pb) / 255, 2.2)
+                        r += linear(Double(pr)); g += linear(Double(pg)); b += linear(Double(pb))
                         n += 1
                     }
                 }
                 if n < 20 {
-                    white = nil
-                    spotProblem = clipped > n ? "The white spot is blown out" : "Can\u{2019}t read the white spot"
+                    reading.spotProblem = clipped > n ? "The white spot is blown out" : "Can\u{2019}t read the white spot"
                 } else if g / Double(n) < 0.005 {
-                    white = nil
-                    spotProblem = "The white spot is too dark to read"
+                    reading.spotProblem = "The white spot is too dark to read"
                 } else {
-                    white = (r / Double(n), g / Double(n), b / Double(n))
+                    let seen = FlagFinder.RGB(r: r / Double(n), g: g / Double(n), b: b / Double(n))
+                    let red = seen.g / max(seen.r, 0.0001), blue = seen.g / max(seen.b, 0.0001)
+                    if red < 0.6 || red > 1.67 || blue < 0.6 || blue > 1.67 {
+                        reading.spotProblem = "The white spot looks coloured, not white"
+                    } else {
+                        reading.spot = seen
+                    }
                 }
             }
-            let blownShare = Double(blown) / Double(total)
-            let brightest = cutoff
+
+            if lookForFlags {
+                let found = FlagFinder.find(pixels: pixels, width: w, height: h)
+                if let ace = found.ace {
+                    // The grey stripe always counts; the white one too unless it's blown out.
+                    var r = linear(ace.grey.r), g = linear(ace.grey.g), b = linear(ace.grey.b)
+                    if max(ace.white.r, ace.white.g, ace.white.b) < 245 {
+                        // Scale white to grey's brightness so each stripe has an equal say.
+                        let k = g / max(linear(ace.white.g), 0.0001)
+                        r = (r + linear(ace.white.r) * k) / 2; b = (b + linear(ace.white.b) * k) / 2
+                        g = (g + linear(ace.white.g) * k) / 2
+                    }
+                    reading.flag = FlagFinder.RGB(r: r, g: g, b: b)
+                    reading.flagAt = ace.greyAt
+                }
+                if let rainbow = found.rainbow {
+                    reading.rainbow = rainbow.stripes.flatMap { c -> [Double] in
+                        let sum = max(c.r + c.g + c.b, 1)
+                        return [c.r / sum, c.g / sum, c.b / sum]
+                    }
+                }
+            }
+            let result = reading
             DispatchQueue.main.async {
                 self.pictureBusy = false
-                if marked != nil, let seen = white {
-                    let red = seen.g / max(seen.r, 0.0001), blue = seen.g / max(seen.b, 0.0001)
-                    if red < 0.6 || red > 1.67 || blue < 0.6 || blue > 1.67 { spotProblem = "The white spot looks coloured, not white" }
-                }
-                if spotProblem != self.whiteSpotProblem { self.whiteSpotProblem = spotProblem }
-                self.pictureChecked(blownShare: blownShare, brightest: brightest, white: white, marked: marked != nil)
+                self.pictureChecked(result)
             }
         }
     }
 
-    /// The marked spot, readable from the camera queue.
+    /// Her marked spot and whether to look for the flags, readable from the camera queue.
     private var whiteSpotForCheck: (x: Double, y: Double)?
+    private var flagsForCheck = true
 
-    private func pictureChecked(blownShare: Double, brightest: Int, white: (r: Double, g: Double, b: Double)?, marked: Bool = false) {
+    /// Where the ace flag's grey stripe is (camera coordinates), once it's been seen twice in
+    /// the same place.
+    private var flagSpot: CGPoint?
+    private var lastFlagAt: CGPoint?
+    private var flagStreak = 0
+    private var flagMisses = 0
+    /// The rainbow flag is in view (so its colours can be saved or compared).
+    @Published private(set) var rainbowInView = false
+    private var rainbowNow: [Double]?
+    private var driftStreak = 0
+    /// The colour has drifted from the look she saved.
+    @Published private(set) var colourNotice: String?
+
+    /// What the white balance is working from right now.
+    @Published private(set) var whiteSource = "the camera"
+
+    func saveColourReference() {
+        guard let rainbowNow else { return }
+        settings.rainbowReference = rainbowNow
+        colourNotice = nil
+        driftStreak = 0
+        showToast("Saved this colour as your reference look", color: .white)
+    }
+
+    private func pictureChecked(_ reading: PictureReading) {
         whiteSpotForCheck = settings.whiteFromWhitest && settings.whiteSpot.count == 2
             ? (settings.whiteSpot[0], settings.whiteSpot[1]) : nil
+        flagsForCheck = settings.useFlags
+        if reading.spotProblem != whiteSpotProblem { whiteSpotProblem = reading.spotProblem }
+
         // Blown-out highlights: turn the brightness down a step at a time; bring it back (only
         // between takes, so a take never brightens midway) once the highlights are well clear.
         if settings.autoHighlights {
             var trim = autoTrim
-            if blownShare > 0.01 {
+            if reading.blownShare > 0.01 {
                 trim -= 0.1
-            } else if blownShare < 0.002, brightest < 215, phase != .recording {
+            } else if reading.blownShare < 0.002, reading.brightest < 215, phase != .recording {
                 trim += 0.05
             }
             trim = min(0, max(-1.5, (trim * 100).rounded() / 100))
@@ -1403,13 +1501,66 @@ final class CameraAppModel: ObservableObject {
                 pushExposure()
             }
         }
-        // White balance: make the whitest thing neutral. Not during a take (colour shouldn't
-        // drift mid-take), and only if it's already close to white — a strongly coloured
-        // "whitest thing" isn't white.
-        guard settings.whiteFromWhitest, phase != .recording, let white, white.r > 0, white.g > 0, white.b > 0 else { return }
+
+        // The ace flag counts once it's been found twice running in the same place, and is
+        // forgotten after a few seconds out of view.
+        if let at = reading.flagAt, settings.useFlags {
+            if let last = lastFlagAt, abs(last.x - at.x) < 0.06, abs(last.y - at.y) < 0.06 { flagStreak += 1 } else { flagStreak = 1 }
+            lastFlagAt = at
+            flagMisses = 0
+            if flagStreak >= 2 { flagSpot = at }
+        } else {
+            flagMisses += 1
+            flagStreak = 0
+            if flagMisses >= 5 || !settings.useFlags { flagSpot = nil; lastFlagAt = nil }
+        }
+
+        // The rainbow flag: compare its colours with the look she saved.
+        rainbowNow = settings.useFlags ? reading.rainbow : nil
+        if rainbowInView != (rainbowNow != nil) { rainbowInView = rainbowNow != nil }
+        var notice = colourNotice
+        if let now = rainbowNow, settings.rainbowReference.count == now.count, !now.isEmpty {
+            let reference = settings.rainbowReference
+            var difference = 0.0, warmer = 0.0
+            for i in stride(from: 0, to: now.count, by: 3) {
+                difference += abs(now[i] - reference[i]) + abs(now[i + 1] - reference[i + 1]) + abs(now[i + 2] - reference[i + 2])
+                warmer += (now[i] - reference[i]) - (now[i + 2] - reference[i + 2])
+            }
+            difference /= Double(now.count)
+            if difference > 0.03 { driftStreak += 1 } else { driftStreak = 0; notice = nil }
+            if driftStreak >= 5 {
+                notice = "Colour looks \(warmer > 0 ? "warmer" : "cooler") than your saved look \u{2014} check your lights"
+            }
+        } else if settings.rainbowReference.isEmpty {
+            notice = nil
+        }
+        if notice != colourNotice { colourNotice = notice }
+
+        // White balance, from the best reference there is: her marked spot, then the ace flag,
+        // then the whitest thing in view. Never during a take (colour shouldn't drift mid-take).
+        var reference: FlagFinder.RGB?
+        var trusted = true
+        var source = "the camera"
+        if settings.whiteFromWhitest {
+            if whiteSpotForCheck != nil {
+                reference = reading.spot
+                source = "your white spot"
+            } else if flagSpot != nil, flagStreak >= 2, let flag = reading.flag {
+                reference = flag
+                source = "the ace flag"
+            } else if flagSpot != nil {
+                source = "the ace flag" // seen a moment ago: hold, don't jump to something else
+            } else {
+                reference = reading.whitest
+                trusted = false
+                source = "the whitest thing in view"
+            }
+        }
+        if source != whiteSource { whiteSource = source }
+        guard phase != .recording, let white = reference, white.r > 0, white.g > 0, white.b > 0 else { return }
         let red = white.g / white.r, blue = white.g / white.b
-        // A spot she marked is trusted further than one the app found by itself.
-        let limit = marked ? 1.67 : 1.43
+        // A marked spot or the flag is trusted further than something the app picked itself.
+        let limit = trusted ? 1.67 : 1.43
         guard red > 1 / limit, red < limit, blue > 1 / limit, blue < limit else { return }
         guard abs(red - 1) > 0.02 || abs(blue - 1) > 0.02 else { return }
         // Go half way each second, so it settles smoothly.
