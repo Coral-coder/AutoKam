@@ -79,6 +79,7 @@ jobs:
             DEVELOPMENT_TEAM="$TEAM_ID" CODE_SIGN_STYLE=Automatic ENABLE_HARDENED_RUNTIME=YES \
             ENABLE_DEBUG_DYLIB=NO ENABLE_PREVIEWS=NO \
             MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD" \
+            AK_REVISION="$(git fetch -q --unshallow 2>/dev/null; git rev-list --count HEAD -- AutoKam Config)" \
             archive > build/archive.log 2>&1 || { grep -E 'error:' build/archive.log | sort -u | head -20; tail -40 build/archive.log; exit 1; }
           cat > build/ExportOptions.plist <<PLIST
           <?xml version="1.0" encoding="UTF-8"?>
@@ -119,6 +120,7 @@ jobs:
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             ENABLE_DEBUG_DYLIB=NO ENABLE_PREVIEWS=NO \
             MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD" \
+            AK_REVISION="$(git fetch -q --unshallow 2>/dev/null; git rev-list --count HEAD -- AutoKam Config)" \
             build > build/adhoc.log 2>&1 || { grep -E 'error:' build/adhoc.log | sort -u | head -20; tail -40 build/adhoc.log; exit 1; }
           cp -R build/dd/Build/Products/Release/AutoKam.app out/AutoKam.app
           codesign --force --deep --sign - --entitlements Config/AutoKam-macOS.entitlements out/AutoKam.app
@@ -141,7 +143,7 @@ jobs:
             open_note="This build isn't notarized, so the first time macOS will say it can't check it. Right-click AutoKam in Applications → **Open** → **Open** (or System Settings → Privacy & Security → **Open Anyway**). After that it opens normally."
           fi
           cat > out/notes.md <<NOTES
-          **AutoKam for Mac** — the receiver for the AutoKam iPhone camera. Version $VERSION, build $GITHUB_RUN_NUMBER ($(git rev-parse --short HEAD)).
+          **AutoKam for Mac** — the receiver for the AutoKam iPhone camera. Version $VERSION, build $GITHUB_RUN_NUMBER ($(git rev-parse --short HEAD)). Revision $(git fetch -q --unshallow 2>/dev/null; git rev-list --count HEAD -- AutoKam Config).
 
           1. Download **AutoKam.dmg**, open it, drag AutoKam to Applications.
           2. $open_note

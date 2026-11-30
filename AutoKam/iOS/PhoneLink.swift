@@ -165,7 +165,7 @@ final class PhoneLink: ObservableObject {
             self.connectingName = nil
             self.connectedName = mac.name
             self.setReady(newPeer)
-            newPeer.send(.hello(name: UIDevice.current.name, role: "camera", version: AutoKamService.protocolVersion))
+            newPeer.send(.hello(name: UIDevice.current.name, role: "camera", version: AppVersion.revision))
             self.openBulk(mac.endpoint)
             self.onConnected?()
         }

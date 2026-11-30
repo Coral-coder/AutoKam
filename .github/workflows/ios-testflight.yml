@@ -352,6 +352,7 @@ jobs:
               APP_BUNDLE_ID="$BUNDLE_ID" \
               ENABLE_DEBUG_DYLIB=NO ENABLE_PREVIEWS=NO \
               MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+              AK_REVISION="$(git fetch -q --unshallow 2>/dev/null; git rev-list --count HEAD -- AutoKam Config)" \
               archive > build/xcodebuild.log 2>&1
           }
           ok=false
@@ -527,6 +528,7 @@ jobs:
               DEVELOPMENT_TEAM="$TEAM_ID" CODE_SIGN_STYLE=Automatic \
               ENABLE_DEBUG_DYLIB=NO ENABLE_PREVIEWS=NO \
               MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+              AK_REVISION="$(git fetch -q --unshallow 2>/dev/null; git rev-list --count HEAD -- AutoKam Config)" \
               archive > build/xcodebuild-macos.log 2>&1; then
             grep -E ': error: ' build/xcodebuild-macos.log | sort -u | head -30 | while IFS= read -r line; do
               echo "::error::$(echo "$line" | sed -E "s#^$GITHUB_WORKSPACE/##")"

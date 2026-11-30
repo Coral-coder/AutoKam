@@ -398,6 +398,12 @@ final class CameraAppModel: ObservableObject {
     @Published private(set) var audioWarning: String?
     /// Shown when her face is on its side in the picture being recorded.
     @Published private(set) var sidewaysNotice: String?
+    /// The Mac runs a different AutoKam than this phone.
+    @Published private(set) var versionNotice: String?
+    /// A newer AutoKam is out.
+    @Published private(set) var updateAvailable = false
+    private var macRevision: Int?
+    private var updateTimer: Timer?
     /// The box around a product she's holding up (experimental).
     @Published private(set) var productBox: ProductBox?
     private var shownFramePoint: CGPoint?
@@ -951,7 +957,15 @@ final class CameraAppModel: ObservableObject {
         }
         link.onConnected = { [weak self] in
             self?.didConnect()
+            // A Mac that doesn't say which version it is within a few seconds is an old one.
+            self?.macRevision = nil
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
+                guard let self, self.macRevision == nil, self.link.hasReadyPeer else { return }
+                self.versionNotice = AppVersion.mismatch(other: 0, otherName: "The Mac", thisName: "this iPhone")
+            }
         }
+        checkForUpdate()
+        updateTimer = Timer.scheduledTimer(withTimeInterval: 4 * 3600, repeats: true) { [weak self] _ in self?.checkForUpdate() }
     }
 
     private func requestAccess(_ done: @escaping (Bool) -> Void) {
@@ -1141,6 +1155,20 @@ final class CameraAppModel: ObservableObject {
         flash(.red)
     }
 
+    // MARK: Updates
+
+    func checkForUpdate() {
+        guard AppVersion.revision > 0 else { return }
+        Task { [weak self] in
+            guard let latest = await AppVersion.latestRevision() else { return }
+            await MainActor.run { self?.updateAvailable = latest > AppVersion.revision }
+        }
+    }
+
+    func openTestFlight() {
+        UIApplication.shared.open(AppVersion.testFlightURL)
+    }
+
     // MARK: Sideways face
 
     private let faceQueue = DispatchQueue(label: "autokam.face", qos: .utility)
@@ -1297,6 +1325,9 @@ final class CameraAppModel: ObservableObject {
             } else if nextTake > nextNumber && phase != .recording {
                 nextNumber = nextTake
             }
+        case let .version(revision):
+            macRevision = revision
+            versionNotice = AppVersion.mismatch(other: revision, otherName: "The Mac", thisName: "this iPhone")
         case let .productGuess(name, confidence):
             // Keep the best answer so far for what she's holding.
             if productBox != nil, confidence >= (productBox?.confidence ?? 0) {
