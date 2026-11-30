@@ -43,6 +43,60 @@ enum HandGesture: String, Codable, CaseIterable {
     }
 }
 
+/// What a gesture does. Which hand shape does which is hers to choose (Settings → Gestures).
+enum GestureAction: String, Codable, CaseIterable, Identifiable {
+    case start, cut, keep, stop
+    var id: String { rawValue }
+
+    /// The hand shape that does this unless she changes it.
+    var standardGesture: HandGesture {
+        switch self {
+        case .start: return .openPalm
+        case .cut: return .fist
+        case .keep: return .thumbsUp
+        case .stop: return .peace
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .start: return "Start / redo"
+        case .cut: return "Cut to the next segment"
+        case .keep: return "Keep and stop"
+        case .stop: return "Stop (not kept)"
+        }
+    }
+
+    var meaning: String {
+        switch self {
+        case .start: return "Start / goofed \u{2014} redo this segment"
+        case .cut: return "Cut \u{2014} keep it and count in the next segment"
+        case .keep: return "Keep this take and stop"
+        case .stop: return "Stop (not kept)"
+        }
+    }
+
+    /// What happens on the phone.
+    var onPhone: String {
+        switch self {
+        case .start: return "Not filming: starts a take (after the count-in). While filming: scraps this try and starts the same segment again."
+        case .cut: return "Ends this segment as a keeper, then counts you in for the next segment. The gesture itself is trimmed off the end."
+        case .keep: return "Stops filming and marks the take as a keeper. When not filming, it marks the last take as a keeper."
+        case .stop: return "Stops filming without marking the take as a keeper. During a count-in, it cancels."
+        }
+    }
+
+    /// What she then sees in Final Cut.
+    var inFinalCut: String {
+        switch self {
+        case .start: return "Every try lands in the session\u{2019}s event, tagged with its segment (\u{201C}Seg 02\u{201D}). In the rough cut, a redo is stacked on top of the earlier tries of that segment: the newest is on top and switched on, the older ones sit underneath switched off, so you can swap one back in."
+        case .cut: return "The clip is marked Favorite (green line) and tagged with its segment. The rough cut gets the next segment placed right after it on the timeline, so segments run in order: Seg 01, Seg 02, Seg 03\u{2026}"
+        case .keep: return "The clip is marked Favorite, so filtering the event to Favorites shows only your keepers. A trimmed copy also goes in the Good Takes folder, and the rough cut is rebuilt with it."
+        case .stop: return "The clip still arrives in the event, but with no Favorite mark. It stays in its segment\u{2019}s stack in the rough cut; a later try covers it."
+        }
+    }
+}
+
 /// Everything both sides know about one take. The iPhone is the source of truth.
 struct TakeInfo: Codable, Identifiable, Hashable {
     var id: UUID
@@ -91,6 +145,8 @@ struct PhoneStatus: Codable, Hashable {
     /// Free space on the phone, and how fast filming uses it at the current quality.
     var freeBytes: Int64? = nil
     var bytesPerSecond: Double? = nil
+    /// What each hand shape does right now (gesture → meaning), when she has changed them.
+    var gestureMeanings: [String: String]? = nil
 }
 
 enum RemoteCommand: String, Codable {

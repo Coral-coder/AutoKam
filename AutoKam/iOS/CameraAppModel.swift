@@ -84,6 +84,8 @@ struct CaptureSettings: Codable, Equatable {
     var gesturesEnabled = true
     var gestureMode = GestureMode.corner
     var disabledGestures: [String] = []
+    /// Which hand shape does what (action → gesture); anything missing is standard.
+    var gestureMap: [String: String] = [:]
     /// The gesture box, as a share of the picture as it appears on screen (origin top-left).
     var zoneX = 0.55, zoneY = 0.0, zoneW = 0.45, zoneH = 0.4
     var holdSeconds = 1.0
@@ -148,6 +150,7 @@ struct CaptureSettings: Codable, Equatable {
         gesturesEnabled = v(.gesturesEnabled, d.gesturesEnabled)
         gestureMode = v(.gestureMode, d.gestureMode)
         disabledGestures = v(.disabledGestures, d.disabledGestures)
+        gestureMap = v(.gestureMap, d.gestureMap)
         zoneX = v(.zoneX, d.zoneX); zoneY = v(.zoneY, d.zoneY); zoneW = v(.zoneW, d.zoneW); zoneH = v(.zoneH, d.zoneH)
         if c.contains(.zoneX) == false, let legacy = try? decoder.container(keyedBy: LegacyKeys.self),
            (try? legacy.decodeIfPresent(String.self, forKey: .cornerSide)) == "left" {
@@ -201,7 +204,7 @@ struct CaptureSettings: Codable, Equatable {
     private enum LegacyKeys: String, CodingKey { case cornerSide }
 
     enum CodingKeys: String, CodingKey {
-        case gesturesEnabled, gestureMode, disabledGestures, zoneX, zoneY, zoneW, zoneH, holdSeconds,
+        case gesturesEnabled, gestureMode, disabledGestures, gestureMap, zoneX, zoneY, zoneW, zoneH, holdSeconds,
              jointConfidence, straightAngle, bentAngle, maxTilt, stillness, minFrames, cooldownSeconds,
              lockoutSeconds, gestureDebug, countdown, minCountIn, countInBeeps, confirmBeep, beepVolume,
              trimGesture, trimOffset, deleteAfterTransfer, frontCamera, uhd, fps, quality, hevc,
@@ -593,7 +596,7 @@ final class CameraAppModel: ObservableObject {
     func retake() {
         guard phase == .recording else { return }
         stopTake(good: false, quiet: true)
-        showToast("✋ Retake — Seg \(String(format: "%02d", segment)), take \(segmentTake)", color: .orange)
+        showToast("\(gesture(for: .start).emoji) Retake — Seg \(String(format: "%02d", segment)), take \(segmentTake)", color: .orange)
         startTake(minimumCountIn: settings.minCountIn)
     }
 
@@ -603,12 +606,12 @@ final class CameraAppModel: ObservableObject {
         case .recording:
             stopTake(good: true, gestureAt: gestureAt, quiet: true)
             setSegment(segment + 1)
-            showToast("✊ Cut — Segment \(segment) next", color: .green)
+            showToast("\(gesture(for: .cut).emoji) Cut — Segment \(segment) next", color: .green)
             startTake(minimumCountIn: settings.minCountIn)
         case .idle:
             // Nothing recorded yet for this segment: just start it.
             if hasTakes(inSegment: segment) { setSegment(segment + 1) }
-            showToast("✊ Segment \(segment)", color: .green)
+            showToast("\(gesture(for: .cut).emoji) Segment \(segment)", color: .green)
             startTake(minimumCountIn: settings.minCountIn)
         case .countdown:
             break
@@ -867,7 +870,7 @@ final class CameraAppModel: ObservableObject {
         updateCaptureAngle(rawCaptureAngle)
         if good {
             flash(.green)
-            showToast("👍 \(take.displayName) kept", color: .green)
+            showToast("\(gesture(for: .keep).emoji) \(take.displayName) kept", color: .green)
         } else if !quiet {
             showToast("\(take.displayName) saved", color: .white)
         }
@@ -901,7 +904,7 @@ final class CameraAppModel: ObservableObject {
         guard let id = lastTakeID ?? store.lastTake?.id, let take = store.take(id) else { return }
         setGood(id, true)
         flash(.green)
-        showToast("👍 \(take.info.displayName) kept", color: .green)
+        showToast("\(gesture(for: .keep).emoji) \(take.info.displayName) kept", color: .green)
     }
 
     func setGood(_ id: UUID, _ good: Bool) {
@@ -1320,19 +1323,44 @@ final class CameraAppModel: ObservableObject {
         }
     }
 
+    // MARK: Which hand shape does what
+
+    func gesture(for action: GestureAction) -> HandGesture {
+        settings.gestureMap[action.rawValue].flatMap(HandGesture.init(rawValue:)) ?? action.standardGesture
+    }
+
+    func action(for gesture: HandGesture) -> GestureAction {
+        GestureAction.allCases.first { self.gesture(for: $0) == gesture } ?? .stop
+    }
+
+    /// Gives `action` this hand shape; the action that had it takes the one this had.
+    func assign(_ gesture: HandGesture, to action: GestureAction) {
+        let previous = self.gesture(for: action)
+        guard previous != gesture else { return }
+        let other = self.action(for: gesture)
+        var map = Dictionary(uniqueKeysWithValues: GestureAction.allCases.map { ($0.rawValue, self.gesture(for: $0).rawValue) })
+        map[action.rawValue] = gesture.rawValue
+        map[other.rawValue] = previous.rawValue
+        settings.gestureMap = map
+    }
+
+    func resetGestures() { settings.gestureMap = [:] }
+
+    var gesturesAreStandard: Bool { GestureAction.allCases.allSatisfy { gesture(for: $0) == $0.standardGesture } }
+
     private func handleGesture(_ gesture: HandGesture, seenAt: Date) {
         // Right after a take starts her hand may still be coming down from the last gesture;
         // don't let that end the new take.
         if phase == .recording, let start = recordingStart, Date().timeIntervalSince(start) < settings.lockoutSeconds { return }
         let action: String
-        switch gesture {
-        case .openPalm:
+        switch self.action(for: gesture) {
+        case .start:
             switch phase {
             case .idle: action = "Start"; startTake()
             case .recording: action = "Retake"; retake()
             case .countdown: action = "Already counting in"
             }
-        case .fist:
+        case .cut:
             switch phase {
             case .countdown: action = "Already counting in"
             case .recording:
@@ -1342,13 +1370,13 @@ final class CameraAppModel: ObservableObject {
                 cut()
                 action = "Segment \(segment)"
             }
-        case .thumbsUp:
+        case .keep:
             switch phase {
             case .recording: action = "Kept"; stopTake(good: true, gestureAt: seenAt)
             case .idle: action = "Kept last take"; markLastGood()
             case .countdown: action = "Cancelled"; cancelCountdown()
             }
-        case .peace:
+        case .stop:
             switch phase {
             case .recording: action = "Stopped"; stopTake(good: false)
             case .countdown: action = "Cancelled"; cancelCountdown()
@@ -1518,7 +1546,9 @@ final class CameraAppModel: ObservableObject {
             lastGesture: lastGestureForMac?.0.rawValue,
             lastGestureAt: lastGestureForMac?.1.timeIntervalSince1970,
             freeBytes: storage?.freeBytes,
-            bytesPerSecond: storage?.bytesPerSecond
+            bytesPerSecond: storage?.bytesPerSecond,
+            gestureMeanings: gesturesAreStandard ? nil
+                : Dictionary(uniqueKeysWithValues: HandGesture.allCases.map { ($0.rawValue, action(for: $0).meaning) })
         )
         link.send(.status(status))
     }

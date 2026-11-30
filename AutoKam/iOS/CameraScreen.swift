@@ -427,11 +427,11 @@ struct CameraScreen: View {
     }
 
     private func label(for gesture: HandGesture) -> String {
-        switch gesture {
-        case .openPalm: return model.isRecording ? "Retake" : "Start"
-        case .fist: return "Cut"
-        case .thumbsUp: return "Keep"
-        case .peace: return "Stop"
+        switch model.action(for: gesture) {
+        case .start: return model.isRecording ? "Retake" : "Start"
+        case .cut: return "Cut"
+        case .keep: return "Keep"
+        case .stop: return "Stop"
         }
     }
 
@@ -525,6 +525,53 @@ struct CameraScreen: View {
     }
 }
 
+/// Choose which hand shape does what, with what each one leads to in Final Cut.
+struct GestureGuide: View {
+    @ObservedObject var model: CameraAppModel
+
+    var body: some View {
+        Form {
+            Section {
+                Text("Give each action the hand shape that\u{2019}s easiest for you. Picking a shape that\u{2019}s already used swaps the two.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            ForEach(GestureAction.allCases) { action in
+                Section {
+                    Picker("Hand shape", selection: Binding(
+                        get: { model.gesture(for: action) },
+                        set: { model.assign($0, to: action) }
+                    )) {
+                        ForEach(HandGesture.allCases, id: \.self) { Text($0.emoji).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label("On the phone", systemImage: "iphone").font(.caption.weight(.semibold))
+                        Text(action.onPhone).font(.footnote)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label("In Final Cut", systemImage: "film.stack").font(.caption.weight(.semibold))
+                        Text(action.inFinalCut).font(.footnote)
+                    }
+                    if !model.isGestureOn(model.gesture(for: action)) {
+                        Label("This gesture is switched off in Settings", systemImage: "exclamationmark.triangle")
+                            .font(.caption).foregroundStyle(.orange)
+                    }
+                } header: {
+                    Text("\(model.gesture(for: action).emoji)  \(action.title)")
+                }
+            }
+            Section {
+                Button("Back to the standard gestures") { model.resetGestures() }
+                    .disabled(model.gesturesAreStandard)
+            } footer: {
+                Text("Standard: ✋ start / redo · ✊ cut · 👍 keep · ✌️ stop.")
+            }
+        }
+        .navigationTitle("Gestures")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
 struct SettingsView: View {
     @ObservedObject var model: CameraAppModel
     @ObservedObject var link: PhoneLink
@@ -609,8 +656,17 @@ struct SettingsView: View {
                 Button("Put the gesture box back in the top right") { model.settings.resetZone() }
             }
             SliderRow(title: "Hold for", value: st.holdSeconds, range: 0.2 ... 2.5, step: 0.05, format: "%.2f s")
+            NavigationLink {
+                GestureGuide(model: model)
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Change gestures")
+                    Text("Pick the hand shape for each action, and see what each does in Final Cut")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
             ForEach(HandGesture.allCases, id: \.self) { gesture in
-                Toggle("\(gesture.emoji)  \(gesture.meaning)", isOn: Binding(
+                Toggle("\(gesture.emoji)  \(model.action(for: gesture).meaning)", isOn: Binding(
                     get: { model.isGestureOn(gesture) },
                     set: { model.setGesture(gesture, on: $0) }
                 ))
@@ -639,7 +695,7 @@ struct SettingsView: View {
         } header: {
             Text("Gestures")
         } footer: {
-            Text("In the corner mode, drag the box on the camera screen to move it and its round handle to resize it. ✋ start / redo · ✊ cut · 👍 keep · ✌️ stop.")
+            Text("In the corner mode, drag the box on the camera screen to move it and its round handle to resize it. \(model.gesture(for: .start).emoji) start / redo · \(model.gesture(for: .cut).emoji) cut · \(model.gesture(for: .keep).emoji) keep · \(model.gesture(for: .stop).emoji) stop.")
         }
     }
 
