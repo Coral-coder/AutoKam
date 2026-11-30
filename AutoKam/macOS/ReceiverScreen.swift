@@ -155,6 +155,26 @@ private struct PhonePane: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
+            if let warning = model.versionWarning {
+                HStack {
+                    Label(warning, systemImage: "exclamationmark.triangle.fill")
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button("Update this Mac") { model.openUpdate() }
+                }
+                .font(.callout)
+                .padding(10)
+                .background(Color.red.opacity(0.18), in: RoundedRectangle(cornerRadius: 8))
+            } else if model.updateAvailable {
+                HStack {
+                    Label("A newer AutoKam is available.", systemImage: "arrow.down.circle.fill")
+                    Spacer()
+                    Button("Get the update") { model.openUpdate() }
+                }
+                .font(.callout)
+                .padding(10)
+                .background(Color.blue.opacity(0.15), in: RoundedRectangle(cornerRadius: 8))
+            }
             HStack(spacing: 8) {
                 Image(systemName: "iphone")
                     .font(.title2)

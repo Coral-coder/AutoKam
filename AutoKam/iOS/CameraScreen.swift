@@ -177,6 +177,24 @@ struct CameraScreen: View {
                 }
                 .transition(.opacity)
             }
+            if let notice = model.versionNotice {
+                Button { model.openTestFlight() } label: {
+                    Label(notice, systemImage: "exclamationmark.arrow.triangle.2.circlepath")
+                        .font(.footnote.weight(.semibold))
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 12).padding(.vertical, 8)
+                        .background(Color.red.opacity(0.85), in: RoundedRectangle(cornerRadius: 14))
+                        .foregroundStyle(.white)
+                }
+            } else if model.updateAvailable, model.phase != .recording {
+                Button { model.openTestFlight() } label: {
+                    Label("A newer AutoKam is ready \u{2014} tap to update in TestFlight", systemImage: "arrow.down.circle.fill")
+                        .font(.footnote.weight(.semibold))
+                        .padding(.horizontal, 12).padding(.vertical, 7)
+                        .background(Color.blue.opacity(0.85), in: Capsule())
+                        .foregroundStyle(.white)
+                }
+            }
             if let notice = model.sidewaysNotice {
                 Label(notice, systemImage: "rectangle.portrait.rotate")
                     .font(.footnote.weight(.semibold))

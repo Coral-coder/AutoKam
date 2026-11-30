@@ -14,6 +14,7 @@
 	<key>LSApplicationCategoryType</key><string>public.app-category.video</string>
 	<key>LSRequiresIPhoneOS</key><true/>
 	<key>ITSAppUsesNonExemptEncryption</key><false/>
+	<key>AKRevision</key><string>$(AK_REVISION)</string>
 	<key>NSCameraUsageDescription</key><string>AutoKam records your takes with the camera.</string>
 	<key>NSMicrophoneUsageDescription</key><string>AutoKam records sound with your takes.</string>
 	<key>NSLocalNetworkUsageDescription</key><string>AutoKam sends your takes straight to the AutoKam app on your Mac.</string>

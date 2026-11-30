@@ -59,6 +59,11 @@ struct ProjectSummary: Identifiable, Hashable {
 final class ReceiverModel: ObservableObject {
     @Published private(set) var takes: [ReceivedTake] = []
     @Published private(set) var phoneName: String?
+    /// The iPhone runs a different AutoKam than this Mac.
+    @Published private(set) var versionWarning: String?
+    /// A newer AutoKam is out.
+    @Published private(set) var updateAvailable = false
+    private var updateTimer: Timer?
     @Published private(set) var phoneStatus: PhoneStatus?
     @Published private(set) var preview: NSImage?
     @Published private(set) var listening = false
@@ -756,7 +761,26 @@ final class ReceiverModel: ObservableObject {
 
     // MARK: - Listening
 
+    // MARK: - Updates
+
+    func checkForUpdate() {
+        guard AppVersion.revision > 0 else { return }
+        Task { [weak self] in
+            guard let latest = await AppVersion.latestRevision() else { return }
+            await MainActor.run { self?.updateAvailable = latest > AppVersion.revision }
+        }
+    }
+
+    /// TestFlight if that's where this copy came from, otherwise the download page.
+    func openUpdate() {
+        NSWorkspace.shared.open(AppVersion.fromTestFlight ? AppVersion.testFlightURL : AppVersion.downloadURL)
+    }
+
     private func startListening() {
+        if updateTimer == nil {
+            checkForUpdate()
+            updateTimer = Timer.scheduledTimer(withTimeInterval: 4 * 3600, repeats: true) { [weak self] _ in self?.checkForUpdate() }
+        }
         do {
             let listener = try NWListener(using: AutoKamService.tcpParameters())
             listener.service = NWListener.Service(type: AutoKamService.type)
@@ -815,10 +839,13 @@ final class ReceiverModel: ObservableObject {
 
     private func handle(_ message: Message, _ payload: Data, from peer: PeerConnection) {
         switch message {
-        case let .hello(name, role, _):
+        case let .hello(name, role, version):
             // The phone opens a second connection just for take files.
             guard role != "files" else { return }
             phoneName = name
+            // Phones from before versions were compared say 1 here.
+            versionWarning = AppVersion.mismatch(other: version <= 1 ? 0 : version, otherName: "Your iPhone", thisName: "this Mac")
+            peer.send(.version(revision: AppVersion.revision))
             peer.send(.session(name: sessionName, nextTake: nextTakeNumber(for: sessionName)))
         case let .takeInfo(info):
             receive(info, from: peer)

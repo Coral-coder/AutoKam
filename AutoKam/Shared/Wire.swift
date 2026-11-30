@@ -113,6 +113,8 @@ enum Message: Codable {
     /// Mac → iPhone: what the Mac makes of the last close-up. `name` nil = can't tell yet.
     case productGuess(name: String?, confidence: Double)
     case command(RemoteCommand)
+    /// Mac → iPhone: which AutoKam the Mac runs (see AppVersion.revision).
+    case version(revision: Int)
 }
 
 extension Data {
