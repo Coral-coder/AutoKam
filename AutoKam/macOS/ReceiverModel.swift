@@ -291,7 +291,10 @@ final class ReceiverModel: ObservableObject {
             }
             var info: ProductInfo?
             var note: String?
-            if let found {
+            if let found, let ingredients = found.ingredients, !ingredients.isEmpty {
+                info = ProductInfo(name: found.name, ingredients: ingredients, source: found.source, mentionAt: found.at)
+                note = found.source.flatMap { URL(string: $0)?.host }.map { "Ingredients from \($0)" }
+            } else if let found {
                 if var hit = await ProductFinder.lookUp(found.name, domains: domains, keys: keys, hintPages: found.pages) {
                     hit.mentionAt = found.at
                     info = hit
