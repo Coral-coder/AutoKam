@@ -55,7 +55,12 @@ final class OrientationLock: NSObject, UIApplicationDelegate {
         self.mask = mask
         for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
             for window in scene.windows {
-                window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+                // Every screen on show, including sheets such as Settings.
+                var controller = window.rootViewController
+                while let current = controller {
+                    current.setNeedsUpdateOfSupportedInterfaceOrientations()
+                    controller = current.presentedViewController
+                }
             }
             scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in }
         }

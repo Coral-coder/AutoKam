@@ -36,6 +36,9 @@ enum ProductFinder {
         var name: String
         var at: Double
         var pages: [URL]
+        /// Already found along with the name (from a product database).
+        var ingredients: String? = nil
+        var source: String? = nil
     }
 
     /// Phrases she uses when she brings a product in.
@@ -112,6 +115,22 @@ enum ProductFinder {
         }
         guard !sightings.isEmpty else { return nil }
 
+        // First, with no keys at all: a barcode, or the label matched against product databases.
+        for sighting in sightings {
+            if let code = barcode(in: sighting.image), let hit = await openBeautyFacts(barcode: code) {
+                return Identified(name: hit.name, at: sighting.at, pages: [], ingredients: hit.ingredients, source: hit.source)
+            }
+        }
+        for sighting in sightings {
+            let label = labelText(sighting.image)
+            let spoken = transcript.filter { $0.end >= sighting.at - 6 && $0.start <= sighting.at + 10 }
+                .map(\.text).joined(separator: " ")
+            if let hit = await matchInDatabases(label: label, spoken: spoken) {
+                return Identified(name: hit.name, at: sighting.at, pages: hit.page.map { [$0] } ?? [],
+                                  ingredients: hit.ingredients, source: hit.page?.absoluteString)
+            }
+        }
+
         for sighting in sightings {
             let label = labelText(sighting.image)
             var google: GoogleVision.Result?
@@ -164,6 +183,189 @@ enum ProductFinder {
         return nil
     }
 
+    // MARK: Finding it without keys
+
+    struct Candidate {
+        var name: String
+        var page: URL?
+        var ingredients: String?
+        /// 0–1: how sure the match is (how much of the name is printed on the pack).
+        var confidence: Double = 0
+    }
+
+    /// How sure a database name is, given the label: all of its words on the pack → 90%+.
+    static func confidence(_ name: String, label: Set<String>) -> Double {
+        let nameWords = words(name)
+        guard !nameWords.isEmpty else { return 0 }
+        var matched = 0
+        for word in nameWords {
+            var hit = label.contains(word)
+            if !hit, word.count >= 5 {
+                for printed in label where printed.count >= 5 {
+                    if printed.hasPrefix(word) || word.hasPrefix(printed) { hit = true; break }
+                }
+            }
+            if hit { matched += 1 }
+        }
+        let share = Double(matched) / Double(nameWords.count)
+        if share >= 0.999 { return matched >= 3 ? 0.97 : matched == 2 ? 0.9 : 0.6 }
+        if share >= 0.8, matched >= 4 { return 0.9 }
+        return min(0.85, 0.4 + 0.5 * share)
+    }
+
+    /// One close-up, straight away (for the box on the phone): barcode, then label vs databases.
+    static func quickIdentify(_ sighting: Sighting) async -> Candidate? {
+        if let code = barcode(in: sighting.image), let hit = await openBeautyFacts(barcode: code) {
+            return Candidate(name: hit.name, page: hit.source.flatMap { URL(string: $0) }, ingredients: hit.ingredients, confidence: 0.99)
+        }
+        return await matchInDatabases(label: labelText(sighting.image), spoken: "")
+    }
+
+    /// A barcode on the pack, if one is in view.
+    static func barcode(in image: CGImage) -> String? {
+        let request = VNDetectBarcodesRequest()
+        request.symbologies = [.ean13, .ean8, .upce]
+        try? VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+        return (request.results ?? []).compactMap(\.payloadStringValue).first { $0.count >= 8 && $0.allSatisfy(\.isNumber) }
+    }
+
+    /// Searches to try, from the biggest print on the label (brand and product line) down.
+    static func searchQueries(label: [String]) -> [String] {
+        let lines: [[String]] = label.prefix(4).map { line in
+            line.split { !$0.isLetter && !$0.isNumber && $0 != "%" }.map(String.init)
+                .filter { $0.count >= 2 && $0.contains(where: \.isLetter) }
+        }.filter { !$0.isEmpty }
+        func query(_ picks: [Int]) -> String? {
+            let wordsPicked = picks.filter { $0 < lines.count }.flatMap { lines[$0] }
+            guard picks.allSatisfy({ $0 < lines.count }), wordsPicked.count >= 2 else { return nil }
+            return wordsPicked.prefix(6).joined(separator: " ")
+        }
+        var queries: [String] = []
+        for picks in [[0, 1, 2], [0, 1], [0, 2], [1, 2], [0], [1]] {
+            if let q = query(picks), !queries.contains(where: { $0.caseInsensitiveCompare(q) == .orderedSame }) { queries.append(q) }
+        }
+        return Array(queries.prefix(5))
+    }
+
+    /// INCIDecoder's product search (a free ingredient database; no key).
+    static func inciSearch(_ query: String) async -> [Candidate] {
+        var components = URLComponents(string: "https://incidecoder.com/search")!
+        components.queryItems = [URLQueryItem(name: "query", value: query)]
+        guard let url = components.url, let html = await fetch(url) else { return [] }
+        var found: [Candidate] = []
+        for part in html.components(separatedBy: "<a href=\"/products/").dropFirst().prefix(12) {
+            guard let quote = part.firstIndex(of: "\""), let open = part.firstIndex(of: ">"),
+                  let close = part[open...].firstIndex(of: "<") else { continue }
+            let slug = String(part[..<quote])
+            let title = plainText(String(part[part.index(after: open)..<close])).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !title.isEmpty, slug.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" }),
+                  !found.contains(where: { $0.name == title }) else { continue }
+            found.append(Candidate(name: title, page: URL(string: "https://incidecoder.com/products/\(slug)"), ingredients: nil))
+        }
+        return found
+    }
+
+    /// The ingredient list on an INCIDecoder product page.
+    static func inciIngredients(fromHTML html: String) -> String? {
+        guard let start = html.range(of: "id=\"showmore-section-ingredlist-short\"") else { return nil }
+        var section = html[start.upperBound...]
+        if let next = section.range(of: "id=\"showmore-section") { section = section[..<next.lowerBound] }
+        var names: [String] = []
+        for part in section.components(separatedBy: "class=\"ingred-link").dropFirst() {
+            guard let open = part.firstIndex(of: ">"), let close = part[open...].firstIndex(of: "<") else { continue }
+            let name = plainText(String(part[part.index(after: open)..<close]))
+                .replacingOccurrences(of: "\u{200B}", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !name.isEmpty, !names.contains(name) { names.append(name) }
+        }
+        return names.count >= 3 ? names.joined(separator: ", ") : nil
+    }
+
+    private static func obfProducts(_ url: URL) async -> [[String: Any]] {
+        guard let body = await fetch(url), let data = body.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
+        if let products = json["products"] as? [[String: Any]] { return products }
+        if let product = json["product"] as? [String: Any] { return [product] }
+        return []
+    }
+
+    private static func obfCandidate(_ item: [String: Any]) -> Candidate? {
+        let brand = ((item["brands"] as? String) ?? "").components(separatedBy: ",").first?.trimmingCharacters(in: .whitespaces) ?? ""
+        let product = ((item["product_name_en"] as? String) ?? (item["product_name"] as? String) ?? "").trimmingCharacters(in: .whitespaces)
+        guard !product.isEmpty else { return nil }
+        let name = product.lowercased().hasPrefix(brand.lowercased()) || brand.isEmpty ? product : "\(brand) \(product)"
+        let ingredients = ((item["ingredients_text_en"] as? String) ?? (item["ingredients_text"] as? String)).flatMap { $0.count > 20 ? $0 : nil }
+        let code = item["code"] as? String
+        return Candidate(name: name, page: code.flatMap { URL(string: "https://world.openbeautyfacts.org/product/\($0)") },
+                         ingredients: ingredients)
+    }
+
+    /// Open Beauty Facts search (free, open database; no key).
+    static func obfSearch(_ query: String) async -> [Candidate] {
+        var components = URLComponents(string: "https://world.openbeautyfacts.org/cgi/search.pl")!
+        components.queryItems = [
+            URLQueryItem(name: "search_terms", value: query), URLQueryItem(name: "search_simple", value: "1"),
+            URLQueryItem(name: "action", value: "process"), URLQueryItem(name: "json", value: "1"),
+            URLQueryItem(name: "page_size", value: "8"),
+            URLQueryItem(name: "fields", value: "product_name,product_name_en,brands,ingredients_text,ingredients_text_en,code"),
+        ]
+        guard let url = components.url else { return [] }
+        return await obfProducts(url).compactMap(obfCandidate)
+    }
+
+    static func openBeautyFacts(barcode: String) async -> (name: String, ingredients: String?, source: String?)? {
+        guard let url = URL(string: "https://world.openbeautyfacts.org/api/v2/product/\(barcode).json"),
+              let hit = await obfProducts(url).compactMap(obfCandidate).first else { return nil }
+        return (hit.name, hit.ingredients, hit.page?.absoluteString)
+    }
+
+    /// How well a database product name fits the label: every word of the name should be
+    /// printed on the pack. Nil when it doesn't fit well enough to trust.
+    static func fit(_ name: String, label: Set<String>, spoken: Set<String>) -> Double? {
+        let nameWords = words(name)
+        guard nameWords.count >= 2 else { return nil }
+        var matched: [String] = []
+        for word in nameWords {
+            var hit = label.contains(word)
+            if !hit, word.count >= 5 {
+                // Allow for the label reader clipping a word.
+                for printed in label where printed.count >= 5 {
+                    if printed.hasPrefix(word) || word.hasPrefix(printed) { hit = true; break }
+                }
+            }
+            if hit { matched.append(word) }
+        }
+        let share = Double(matched.count) / Double(nameWords.count)
+        guard matched.count >= 2, share >= 0.6 else { return nil }
+        return Double(matched.count) * 2 + share + 0.25 * Double(nameWords.intersection(spoken).count)
+    }
+
+    /// Reads the label, searches the product databases with it, and keeps the product whose
+    /// name is actually printed on the pack. Ingredients come along when the database has them.
+    static func matchInDatabases(label: [String], spoken: String) async -> Candidate? {
+        let labelWords = words(label.joined(separator: " "))
+        guard labelWords.count >= 2 else { return nil }
+        let spokenWords = words(spoken)
+        var best: (candidate: Candidate, score: Double)?
+        for query in searchQueries(label: label) {
+            async let inci = inciSearch(query)
+            async let obf = obfSearch(query)
+            let candidates: [Candidate] = await inci + obf
+            for candidate in candidates {
+                guard var score = fit(candidate.name, label: labelWords, spoken: spokenWords) else { continue }
+                if candidate.ingredients != nil { score += 0.1 }
+                if best == nil || score > best!.score { best = (candidate, score) }
+            }
+            // A name fully on the label from the most specific search is good enough.
+            if let found = best, found.score >= 5 { break }
+        }
+        guard var winner = best?.candidate else { return nil }
+        winner.confidence = confidence(winner.name, label: labelWords)
+        if winner.ingredients == nil, let page = winner.page, let html = await fetch(page) {
+            winner.ingredients = extractIngredients(fromHTML: html)
+        }
+        return winner
+    }
+
     /// Apple's on-device language model (macOS 26+), when it's available on this Mac.
     static func askModel(_ prompt: String) async -> String? {
         #if canImport(FoundationModels)
@@ -190,6 +392,22 @@ enum ProductFinder {
             guard tried.insert(url).inserted, let html = await fetch(url),
                   let ingredients = extractIngredients(fromHTML: html) else { return nil }
             return ProductInfo(name: product, ingredients: ingredients, source: url.absoluteString)
+        }
+        // The free product databases first (no keys): the product whose name matches.
+        let wanted = words(product)
+        async let inci = inciSearch(product)
+        async let obf = obfSearch(product)
+        let listed: [Candidate] = await inci + obf
+        var ranked: [(candidate: Candidate, score: Double)] = []
+        for candidate in listed {
+            if let score = fit(candidate.name, label: wanted, spoken: []) { ranked.append((candidate, score)) }
+        }
+        ranked.sort { $0.score > $1.score }
+        for (candidate, _) in ranked.prefix(3) {
+            if let ingredients = candidate.ingredients {
+                return ProductInfo(name: product, ingredients: ingredients, source: candidate.page?.absoluteString)
+            }
+            if let page = candidate.page, let found = await tryPage(page) { return found }
         }
         for page in hintPages.filter(onList).prefix(4) {
             if let found = await tryPage(page) { return found }
@@ -218,6 +436,7 @@ enum ProductFinder {
     /// Finds an INCI-style ingredient list in a product page: first in embedded JSON, then
     /// in the text after an "Ingredients" heading.
     static func extractIngredients(fromHTML html: String) -> String? {
+        if let list = inciIngredients(fromHTML: html) { return list }
         let jsonPattern = #""(?:ingredients?|ingredientDesc|ingredientList|ingredients_text)"\s*:\s*"((?:[^"\\]|\\.){40,4000})""#
         if let regex = try? NSRegularExpression(pattern: jsonPattern, options: [.caseInsensitive]),
            let match = regex.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),

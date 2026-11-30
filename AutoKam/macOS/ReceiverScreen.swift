@@ -661,7 +661,7 @@ private struct IngredientsBox: View {
         GroupBox {
             VStack(alignment: .leading, spacing: 6) {
                 Toggle("Spot the product in each take and look up its ingredients", isOn: $model.lookUpProducts)
-                Text("Only when she presents one (\u{201C}new product…\u{201D}, \u{201C}I\u{2019}ve got this…\u{201D}, or holds it up to the phone). The picture is searched, not what she said.")
+                Text("Only when she presents one (\u{201C}new product…\u{201D}, \u{201C}I\u{2019}ve got this…\u{201D}, or holds it up to the phone). It reads the label and finds the product in INCIDecoder and Open Beauty Facts on its own \u{2014} no keys or accounts needed.")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 DisclosureGroup(isExpanded: $showKeys) {
@@ -669,7 +669,7 @@ private struct IngredientsBox: View {
                         SecureField("Google Cloud API key", text: $googleKey)
                         TextField("Google search engine ID (cx)", text: $googleCX)
                         SecureField("Brave Search API key (optional)", text: $braveKey)
-                        Text("In Google Cloud Console enable \u{201C}Cloud Vision API\u{201D} (Google image search of the close-up) and \u{201C}Custom Search API\u{201D}, then make an API key. Create the engine ID at programmablesearchengine.google.com with \u{201C}Search the entire web\u{201D} on. Close-ups are sent to Google. Without keys it uses the label text and DuckDuckGo.")
+                        Text("In Google Cloud Console enable \u{201C}Cloud Vision API\u{201D} (Google image search of the close-up) and \u{201C}Custom Search API\u{201D}, then make an API key. Create the engine ID at programmablesearchengine.google.com with \u{201C}Search the entire web\u{201D} on. Close-ups are sent to Google. Not needed: without keys it reads the label and searches the free product databases.")
                             .font(.caption).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                         Button("Save keys") {
@@ -681,7 +681,7 @@ private struct IngredientsBox: View {
                     }
                     .textFieldStyle(.roundedBorder)
                 } label: {
-                    Label(googleKey.isEmpty ? "Google image search: not set up" : "Google image search: on",
+                    Label(googleKey.isEmpty ? "Optional: add Google image search" : "Google image search: on",
                           systemImage: googleKey.isEmpty ? "key" : "checkmark.seal")
                         .font(.caption)
                 }

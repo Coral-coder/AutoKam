@@ -1,5 +1,7 @@
 #if os(iOS)
 import SwiftUI
+import CoreMotion
+import Vision
 import AVFoundation
 import UIKit
 import ImageIO
@@ -122,6 +124,8 @@ struct CaptureSettings: Codable, Equatable {
     var silenceSeconds = 4.0
     // On screen
     var showLevel = true
+    var warnSidewaysFace = true
+    var showProductBox = true
     var showVUMeter = true
     var showGestureBar = true
     var showMicChip = true
@@ -181,6 +185,8 @@ struct CaptureSettings: Codable, Equatable {
         silenceThreshold = v(.silenceThreshold, d.silenceThreshold)
         silenceSeconds = v(.silenceSeconds, d.silenceSeconds)
         showLevel = v(.showLevel, d.showLevel)
+        warnSidewaysFace = v(.warnSidewaysFace, d.warnSidewaysFace)
+        showProductBox = v(.showProductBox, d.showProductBox)
         showVUMeter = v(.showVUMeter, d.showVUMeter)
         showGestureBar = v(.showGestureBar, d.showGestureBar)
         showMicChip = v(.showMicChip, d.showMicChip)
@@ -198,7 +204,7 @@ struct CaptureSettings: Codable, Equatable {
              lockoutSeconds, gestureDebug, countdown, minCountIn, countInBeeps, confirmBeep, beepVolume,
              trimGesture, trimOffset, deleteAfterTransfer, frontCamera, uhd, fps, quality, hevc,
              mirrorPreview, focusOnShownObjects, objectHoldSeconds, objectReleaseSeconds, showFocusTarget,
-             warnNoExternalMic, silenceThreshold, silenceSeconds, showLevel, showVUMeter, showGestureBar,
+             warnNoExternalMic, silenceThreshold, silenceSeconds, showLevel, warnSidewaysFace, showProductBox, showVUMeter, showGestureBar,
              showMicChip, sendPreview, previewFPS, previewSize, gestureSpeed
     }
 
@@ -324,6 +330,17 @@ enum OrientationMode: String, CaseIterable, Identifiable {
     }
 }
 
+/// The box around a product she's holding up, in preview coordinates.
+struct ProductBox: Equatable {
+    var rect: CGRect
+    var name: String?
+    var confidence: Double
+    /// The Mac has matched it to a product.
+    var known: Bool { name != nil && confidence >= 0.7 }
+    /// Sure enough to show the name.
+    var labelled: Bool { name != nil && confidence >= 0.9 }
+}
+
 struct Toast: Equatable, Identifiable {
     let id = UUID()
     var text: String
@@ -365,8 +382,9 @@ final class CameraAppModel: ObservableObject {
     @Published var orientationMode: OrientationMode {
         didSet {
             UserDefaults.standard.set(orientationMode.rawValue, forKey: "orientationMode")
-            OrientationLock.apply(orientationMode.mask)
+            applyScreenOrientation()
             updateCaptureAngle(rawCaptureAngle)
+            lookAtFaceNow()
         }
     }
     /// Whether the next (or current) take is landscape.
@@ -378,6 +396,14 @@ final class CameraAppModel: ObservableObject {
     @Published private(set) var recognized: RecognizedGesture?
     /// A small, non-blocking sound warning (no external mic, or no sound while recording).
     @Published private(set) var audioWarning: String?
+    /// Shown when her face is on its side in the picture being recorded.
+    @Published private(set) var sidewaysNotice: String?
+    /// The box around a product she's holding up (experimental).
+    @Published private(set) var productBox: ProductBox?
+    private var shownFramePoint: CGPoint?
+    private var shotTimer: Timer?
+    private var shotsSent = 0
+    private let idleShotID = UUID()
     @Published var showWalkthrough = !UserDefaults.standard.bool(forKey: "walkthroughSeen")
 
     let meter = AudioMeter()
@@ -454,7 +480,8 @@ final class CameraAppModel: ObservableObject {
         started = true
         UIApplication.shared.isIdleTimerDisabled = true
         UIDevice.current.isBatteryMonitoringEnabled = true
-        OrientationLock.apply(orientationMode.mask)
+        applyScreenOrientation()
+        startFollowingPhoneTurns()
         requestAccess { [weak self] granted in
             guard let self else { return }
             if granted {
@@ -625,20 +652,63 @@ final class CameraAppModel: ObservableObject {
             let wasShowing = objectFocusPoint != nil
             // She's just held something up while recording: grab a close-up of it for the Mac
             // to identify (on the next frame).
-            if !wasShowing, phase == .recording, let take = currentTake, let start = recordingStart {
-                pendingShot = (framePoint, take.id, Date().timeIntervalSince(start))
-            }
+            shownFramePoint = framePoint
+            if !wasShowing { startProductBox() }
             let devicePoint = camera.devicePoint(forFramePoint: framePoint)
             objectFocusPoint = devicePoint
             camera.focus(at: devicePoint)
             refreshAutoFocusTarget()
+            placeProductBox()
             if !wasShowing { gestureProgress = nil }
         } else if objectFocusPoint != nil {
             objectFocusPoint = nil
+            endProductBox()
             camera.focus(at: nil) // back to following her face
             lastFaceAt = .distantPast
             refreshAutoFocusTarget()
         }
+    }
+
+    // MARK: Product box (experimental)
+
+    /// She's just held something up: draw the box (pink) and send the Mac close-ups until it
+    /// knows what it is.
+    private func startProductBox() {
+        shotsSent = 0
+        productBox = ProductBox(rect: .zero, name: nil, confidence: 0)
+        requestShot()
+        shotTimer?.invalidate()
+        shotTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in self?.requestShot() }
+    }
+
+    /// A close-up of what she's holding goes to the Mac on the next frame.
+    private func requestShot() {
+        guard let point = shownFramePoint, link.hasReadyPeer else { return }
+        if (productBox?.confidence ?? 0) >= 0.9 || shotsSent >= 8 {
+            shotTimer?.invalidate()
+            shotTimer = nil
+            return
+        }
+        shotsSent += 1
+        if phase == .recording, let take = currentTake, let start = recordingStart {
+            pendingShot = (point, take.id, Date().timeIntervalSince(start))
+        } else {
+            pendingShot = (point, idleShotID, -1)
+        }
+    }
+
+    private func placeProductBox() {
+        guard productBox != nil, let object = objectFocusPoint, let layer = previewLayer else { return }
+        let p = layer.layerPointConverted(fromCaptureDevicePoint: object)
+        let side = min(layer.bounds.width, layer.bounds.height) * 0.42
+        productBox?.rect = CGRect(x: p.x - side / 2, y: p.y - side / 2, width: side, height: side)
+    }
+
+    private func endProductBox() {
+        shotTimer?.invalidate()
+        shotTimer = nil
+        shownFramePoint = nil
+        productBox = nil
     }
 
     private func updateFaces(_ objects: [AVMetadataObject]) {
@@ -766,6 +836,9 @@ final class CameraAppModel: ObservableObject {
         guard phase == .recording, let take = currentTake else { return }
         let started = recordingStart
         phase = .idle
+        // Catch up if the phone was turned during the take.
+        applyScreenOrientation()
+        updateCaptureAngle(rawCaptureAngle)
         currentTake = nil
         recordingStart = nil
         lastTakeID = take.id
@@ -930,6 +1003,55 @@ final class CameraAppModel: ObservableObject {
         if connection.isVideoRotationAngleSupported(angle) { connection.videoRotationAngle = angle }
     }
 
+    // MARK: Screen orientation
+
+    /// Which way up the phone is being held, from its motion sensor. iOS's own rotation is
+    /// skipped when the phone leans forward or back (as it does on a tripod), so the app turns
+    /// the screen itself.
+    private let turnSensor = CMMotionManager()
+    private var heldAs: UIInterfaceOrientationMask?
+    private var lastPull: (x: Double, y: Double, z: Double) = (0, 0, 0)
+
+    private func startFollowingPhoneTurns() {
+        guard turnSensor.isAccelerometerAvailable, !turnSensor.isAccelerometerActive else { return }
+        turnSensor.accelerometerUpdateInterval = 0.2
+        turnSensor.startAccelerometerUpdates(to: .main) { [weak self] data, _ in
+            guard let self, let a = data?.acceleration else { return }
+            // The phone was moved or tilted: check her face again.
+            let moved = abs(a.x - self.lastPull.x) + abs(a.y - self.lastPull.y) + abs(a.z - self.lastPull.z)
+            if moved > 0.35 {
+                self.lastPull = (a.x, a.y, a.z)
+                self.lookAtFaceNow()
+            }
+            // Lying nearly flat: keep whatever it was.
+            guard abs(a.z) < 0.92 else { return }
+            let x = abs(a.x), y = abs(a.y)
+            var held: UIInterfaceOrientationMask?
+            // Clearly one way or the other (in between, keep the last one so it doesn't flicker).
+            if y > x * 1.7, a.y < 0 { held = .portrait }
+            else if x > y * 1.7 { held = a.x < 0 ? .landscapeRight : .landscapeLeft }
+            guard let held, held != self.heldAs else { return }
+            self.heldAs = held
+            self.applyScreenOrientation()
+        }
+    }
+
+    /// Turns the screen to match the phone (Follow phone), or to the locked shape.
+    private func applyScreenOrientation() {
+        // Never turn the screen in the middle of a take.
+        guard phase != .recording else { return }
+        let mask: UIInterfaceOrientationMask
+        switch orientationMode {
+        case .auto:
+            mask = heldAs ?? .allButUpsideDown
+        case .portrait:
+            mask = .portrait
+        case .landscape:
+            mask = (heldAs == .landscapeLeft || heldAs == .landscapeRight) ? heldAs! : .landscape
+        }
+        OrientationLock.apply(mask)
+    }
+
     func cycleOrientation() {
         guard phase == .idle else { return }
         let all = OrientationMode.allCases
@@ -1019,9 +1141,78 @@ final class CameraAppModel: ObservableObject {
         flash(.red)
     }
 
+    // MARK: Sideways face
+
+    private let faceQueue = DispatchQueue(label: "autokam.face", qos: .utility)
+    private var lastFaceCheck = 0.0
+    private var faceBusy = false
+    private var sidewaysCount = 0
+    private var uprightCount = 0
+
+    /// Until this time, look every half second (to confirm or clear quickly).
+    private var faceLookCloselyUntil = 0.0
+
+    /// The phone moved or the shape changed: look at her face again now.
+    private func lookAtFaceNow() {
+        faceLookCloselyUntil = CACurrentMediaTime() + 3
+    }
+
+    /// Every 10 seconds, looks at how her face sits in the picture as it's recorded. When the
+    /// phone is turned or moved, the shape changes, or a look finds her face on its side, it
+    /// looks a few more times straight away to confirm, then says so.
+    private func checkFace(_ pixelBuffer: CVPixelBuffer, orientation: CGImagePropertyOrientation) {
+        let now = CACurrentMediaTime()
+        guard now - lastFaceCheck > (now < faceLookCloselyUntil ? 0.5 : 10), !faceBusy else { return }
+        lastFaceCheck = now
+        faceBusy = true
+        faceQueue.async { [weak self] in
+            let request = VNDetectFaceRectanglesRequest()
+            try? VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: orientation, options: [:]).perform([request])
+            // The biggest face is hers.
+            let face = (request.results ?? []).max { $0.boundingBox.width < $1.boundingBox.width }
+            var sideways: Bool?
+            if let face, face.confidence > 0.5, let roll = face.roll?.doubleValue {
+                let degrees = abs(roll * 180 / .pi)
+                sideways = degrees > 55 && degrees < 125
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.faceBusy = false
+                self.faceChecked(sideways: sideways)
+            }
+        }
+    }
+
+    private func faceChecked(sideways: Bool?) {
+        guard settings.warnSidewaysFace else {
+            if sidewaysNotice != nil { sidewaysNotice = nil }
+            return
+        }
+        if sideways == true {
+            // Confirm with a few quick looks before saying anything.
+            if sidewaysCount == 0 { lookAtFaceNow() }
+            sidewaysCount += 1
+            uprightCount = 0
+        } else {
+            uprightCount += 1
+            if sideways == false { sidewaysCount = 0 }
+        }
+        if sidewaysCount >= 3 {
+            let shape = recordsLandscape ? "Landscape 16:9" : "Portrait 9:16"
+            let fix = phase == .recording ? "This take will be sideways."
+                : orientationMode == .auto ? "Turn the phone upright for you."
+                : "Turn the phone, or change the shape."
+            let text = "Your face is sideways \u{2014} filming \(shape). \(fix)"
+            if sidewaysNotice != text { sidewaysNotice = text }
+        } else if sidewaysNotice != nil, uprightCount >= 2, sideways == false || uprightCount >= 6 {
+            sidewaysNotice = nil
+        }
+    }
+
     private func processFrame(_ sampleBuffer: CMSampleBuffer, orientation: CGImagePropertyOrientation) {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         gestures.process(pixelBuffer, orientation: orientation)
+        checkFace(pixelBuffer, orientation: orientation)
         if let shot = pendingShot {
             pendingShot = nil
             let link = self.link
@@ -1105,6 +1296,12 @@ final class CameraAppModel: ObservableObject {
                 }
             } else if nextTake > nextNumber && phase != .recording {
                 nextNumber = nextTake
+            }
+        case let .productGuess(name, confidence):
+            // Keep the best answer so far for what she's holding.
+            if productBox != nil, confidence >= (productBox?.confidence ?? 0) {
+                productBox?.name = name
+                productBox?.confidence = confidence
             }
         case let .takeStatus(id, have, saved):
             if saved {

@@ -110,6 +110,8 @@ enum Message: Codable {
     /// iPhone → Mac: a close-up (JPEG payload) of something she held up to the camera,
     /// `at` seconds into the take.
     case productShot(id: UUID, at: Double)
+    /// Mac → iPhone: what the Mac makes of the last close-up. `name` nil = can't tell yet.
+    case productGuess(name: String?, confidence: Double)
     case command(RemoteCommand)
 }
 

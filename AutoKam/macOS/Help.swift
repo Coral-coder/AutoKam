@@ -143,9 +143,9 @@ enum Help {
         ]),
         HelpTopic(id: "products", title: "Products, ingredients & photos", symbol: "drop.fill", sections: [
             ("When it looks", "Only when she presents a product: saying something like \"new product…\", \"I've got this…\", \"check this out\", \"I've been using…\", or holding it up so the phone focuses on it. The phone then sends a sharp close-up to the Mac. Takes without a product stay blank — nothing is made up."),
-            ("How it identifies it", "The picture leads. With a Google key it runs the close-up through Google image search (Cloud Vision web detection) and reads the label; without one it reads the label on the Mac. What she says only helps choose, because speech recognition often mishears brand names. Hold the label toward the camera for a second or two."),
-            ("Setting up Google", "In the Ingredients box open **Google image search**. In Google Cloud Console enable **Cloud Vision API** and **Custom Search API** and create an API key; at programmablesearchengine.google.com create a search engine with **Search the entire web** on and copy its ID (cx). Keys are kept in the Mac's Keychain. A Brave Search key works too. Close-ups are sent to Google."),
-            ("Ingredients", "It tries shop pages Google matched to the picture, then searches each site in the **Ingredients** list in order (Sephora, Ulta, YesStyle, INCIDecoder, Skinsort to start — add any supplier), then the whole web, then Open Beauty Facts. The ingredients appear as a title in the rough cut where the gesture box is, when the product comes in."),
+            ("How it identifies it", "On its own, with no keys or accounts. It reads the label in the close-up (and a barcode if one shows), searches the free product databases INCIDecoder and Open Beauty Facts with the biggest print on the pack, and keeps the product whose name is actually printed on the label. What she says only breaks ties, because speech recognition often mishears brand names. Hold the label toward the camera for a second or two."),
+            ("Optional: Google image search", "Not needed. For packs with little readable text you can add a Google Cloud key in the Ingredients box (enable **Cloud Vision API** and **Custom Search API**; search engine ID from programmablesearchengine.google.com). Close-ups are then sent to Google."),
+            ("Ingredients", "They usually come straight from the database that identified the product. Otherwise it searches each site in the **Ingredients** list in order (Sephora, Ulta, YesStyle, INCIDecoder, Skinsort to start — add any supplier), then the whole web, then Open Beauty Facts. The ingredients appear as a title in the rough cut where the gesture box is, when the product comes in."),
             ("Fixing a take", "Each take shows the product it found. **Edit…** to correct the name or ingredients, or search again under a name you type."),
             ("Product photos", "Drag photos onto the take list — each goes to the take whose product matches the text on the photo or its file name (or drop it on a specific take). In the rough cut the photo pops up in the gesture-box spot when the product is mentioned, then the ingredients."),
         ]),
@@ -161,7 +161,7 @@ enum Help {
             ("No captions", "Allow AutoKam in **System Settings → Privacy & Security → Speech Recognition**. The first Whisper download needs internet."),
             ("A take has no sound", "The take shows \"No sound in this take\". Check the mic on the phone — the mic chip and meter on the phone screen show what it hears."),
             ("Transfers are slow", "Put the phone and Mac on the same Wi‑Fi (5 GHz / Wi‑Fi 6). 4K 60 at High makes big files; Quality → Standard on the phone makes them about a third smaller."),
-            ("Ingredients not found", "Some shop sites block automated visits. Set up Google image search, add other supplier domains to the list, or use **Edit…** to type the product name and search again."),
+            ("Ingredients not found", "Some shop sites block automated visits. Add other supplier domains to the list, or use **Edit…** to type the product name and search again."),
         ]),
     ]
 }

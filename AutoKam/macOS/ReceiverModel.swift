@@ -280,18 +280,24 @@ final class ReceiverModel: ObservableObject {
         let url = URL(fileURLWithPath: path)
         let transcript = takes[i].captions ?? []
         let domains = shopDomains
+        let live = liveProducts[id]
         let shots = (takes[i].shots ?? []).compactMap { ProductFinder.sighting(fromJPEG: URL(fileURLWithPath: $0.path), at: $0.at) }
         Task {
             let keys = SearchKeys.load()
             var found: ProductFinder.Identified?
             if let name {
                 found = ProductFinder.Identified(name: name, at: transcript.first?.start ?? 0, pages: [])
+            } else if let live {
+                found = live // already identified while she was holding it up
             } else {
                 found = await ProductFinder.identify(transcript: transcript, sightings: shots, movie: url, keys: keys)
             }
             var info: ProductInfo?
             var note: String?
-            if let found {
+            if let found, let ingredients = found.ingredients, !ingredients.isEmpty {
+                info = ProductInfo(name: found.name, ingredients: ingredients, source: found.source, mentionAt: found.at)
+                note = found.source.flatMap { URL(string: $0)?.host }.map { "Ingredients from \($0)" }
+            } else if let found {
                 if var hit = await ProductFinder.lookUp(found.name, domains: domains, keys: keys, hintPages: found.pages) {
                     hit.mentionAt = found.at
                     info = hit
@@ -823,9 +829,36 @@ final class ReceiverModel: ObservableObject {
         case .preview:
             if let image = NSImage(data: payload) { preview = image }
         case let .productShot(id, at):
-            saveShot(id, at: at, jpeg: payload)
+            // `at` below zero: she's holding something up while not recording (nothing to keep).
+            if at >= 0 { saveShot(id, at: at, jpeg: payload) }
+            identifyLive(id, at: at, jpeg: payload, for: peer)
         default:
             break
+        }
+    }
+
+    /// Products identified live from a close-up, by take (reused when the take is filed).
+    private var liveProducts: [UUID: ProductFinder.Identified] = [:]
+    private var identifyingLive = false
+
+    /// Tells the phone what the close-up shows, for the box it draws around the product.
+    private func identifyLive(_ id: UUID, at: Double, jpeg: Data, for peer: PeerConnection) {
+        guard lookUpProducts, !identifyingLive else { return }
+        guard let source = CGImageSourceCreateWithData(jpeg as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return }
+        identifyingLive = true
+        let sighting = ProductFinder.Sighting(at: max(0, at), image: image, jpeg: jpeg)
+        Task { [weak self, weak peer] in
+            let hit = await ProductFinder.quickIdentify(sighting)
+            await MainActor.run {
+                guard let self else { return }
+                self.identifyingLive = false
+                peer?.send(.productGuess(name: hit?.name, confidence: hit?.confidence ?? 0))
+                if let hit, hit.confidence >= 0.9, at >= 0, self.liveProducts[id] == nil {
+                    self.liveProducts[id] = ProductFinder.Identified(name: hit.name, at: at, pages: hit.page.map { [$0] } ?? [],
+                                                                    ingredients: hit.ingredients, source: hit.page?.absoluteString)
+                }
+            }
         }
     }
 
