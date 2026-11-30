@@ -761,6 +761,9 @@ struct SettingsView: View {
                 ForEach(VideoQuality.allCases) { Text($0.label).tag($0) }
             }
             Toggle("Smaller files (HEVC)", isOn: st.hevc)
+                .disabled(model.settings.hdr)
+            Toggle("HDR (10-bit HLG)", isOn: st.hdr)
+                .disabled(model.phase != .idle)
             Toggle("Mirror the front camera on this screen", isOn: st.mirrorPreview)
             if let mode = model.activeMode {
                 LabeledContent("Camera is running", value: mode.label)

@@ -116,6 +116,8 @@ struct CaptureSettings: Codable, Equatable {
     var hevc = true
     /// Stops darker (−) or brighter (+) than the camera would choose. Slightly dark keeps shiny
     /// skin from glowing white.
+    /// Record 10-bit HDR (HLG) where the camera can.
+    var hdr = false
     var exposureBias = -0.3
     var protectHighlights = true
     var mirrorPreview = true
@@ -184,6 +186,7 @@ struct CaptureSettings: Codable, Equatable {
         if c.contains(.fps) == false { uhd = true } // older builds ran at 1080p 30; start at 4K 60
         quality = v(.quality, d.quality)
         hevc = v(.hevc, d.hevc)
+        hdr = v(.hdr, d.hdr)
         exposureBias = v(.exposureBias, d.exposureBias)
         protectHighlights = v(.protectHighlights, d.protectHighlights)
         mirrorPreview = v(.mirrorPreview, d.mirrorPreview)
@@ -213,7 +216,7 @@ struct CaptureSettings: Codable, Equatable {
         case gesturesEnabled, gestureMode, disabledGestures, gestureMap, zoneX, zoneY, zoneW, zoneH, holdSeconds,
              jointConfidence, straightAngle, bentAngle, maxTilt, stillness, minFrames, cooldownSeconds,
              lockoutSeconds, gestureDebug, countdown, minCountIn, countInBeeps, confirmBeep, beepVolume,
-             trimGesture, trimOffset, deleteAfterTransfer, frontCamera, uhd, fps, quality, hevc, exposureBias, protectHighlights,
+             trimGesture, trimOffset, deleteAfterTransfer, frontCamera, uhd, fps, quality, hevc, hdr, exposureBias, protectHighlights,
              mirrorPreview, focusOnShownObjects, objectHoldSeconds, objectReleaseSeconds, showFocusTarget,
              warnNoExternalMic, silenceThreshold, silenceSeconds, showLevel, warnSidewaysFace, showProductBox, showVUMeter, showGestureBar,
              showMicChip, showStorage, sendPreview, previewFPS, previewSize, gestureSpeed
@@ -998,10 +1001,13 @@ final class CameraAppModel: ObservableObject {
 
     private func configureCamera() {
         camera.setExposure(bias: Float(settings.exposureBias), protectHighlights: settings.protectHighlights)
-        camera.configure(front: settings.frontCamera, uhd: settings.uhd, fps: settings.fps) { [weak self] device, mode in
+        camera.configure(front: settings.frontCamera, uhd: settings.uhd, fps: settings.fps, hdr: settings.hdr) { [weak self] device, mode in
             guard let self else { return }
             self.cameraReady = true
             self.activeMode = mode
+            if self.settings.hdr, mode?.hdr != true {
+                self.showToast("This camera can\u{2019}t film HDR at this setting \u{2014} filming standard", color: .yellow)
+            }
             if let mode, mode.fps < self.settings.fps || (self.settings.uhd && mode.width < 3840) {
                 self.showToast("This camera can do \(mode.label) at most", color: .yellow)
             }
@@ -1184,7 +1190,7 @@ final class CameraAppModel: ObservableObject {
         if old.exposureBias != settings.exposureBias || old.protectHighlights != settings.protectHighlights {
             camera.setExposure(bias: Float(settings.exposureBias), protectHighlights: settings.protectHighlights)
         }
-        if cameraReady && (old.frontCamera != settings.frontCamera || old.uhd != settings.uhd || old.fps != settings.fps) {
+        if cameraReady && (old.frontCamera != settings.frontCamera || old.uhd != settings.uhd || old.fps != settings.fps || old.hdr != settings.hdr) {
             configureCamera()
         }
     }
@@ -1222,8 +1228,9 @@ final class CameraAppModel: ObservableObject {
         camera.setRotation(angle)
         let fps = activeMode?.fps ?? settings.fps
         let width = activeMode?.width ?? (settings.uhd ? 3840 : 1920)
-        let config = TakeWriter.Config(hevc: settings.hevc, rotation: angle, fps: fps,
-                                       bitrate: settings.quality.bitrate(width: width, fps: fps, hevc: settings.hevc))
+        let hdr = activeMode?.hdr ?? false
+        let config = TakeWriter.Config(hevc: settings.hevc || hdr, rotation: angle, fps: fps,
+                                       bitrate: videoBitrate(width: width, fps: fps), hdr: hdr)
         camera.startTake(fileURL: store.fileURL(for: info.id), config: config)
         recordingStart = Date()
         meter.resetSilenceTimer()
@@ -1243,6 +1250,34 @@ final class CameraAppModel: ObservableObject {
 
     func openTestFlight() {
         UIApplication.shared.open(AppVersion.testFlightURL)
+    }
+
+    // MARK: Frames for hand and face reading
+
+    private let visionContext = CIContext(options: [.cacheIntermediates: false])
+    private var lastVisionFrame = 0.0
+
+    /// The frame itself when it's ordinary 8-bit video; for HDR, a smaller 8-bit copy, made at
+    /// most about 20 times a second (nil in between).
+    private func visionBuffer(_ pixelBuffer: CVPixelBuffer) -> CVPixelBuffer? {
+        let format = CVPixelBufferGetPixelFormatType(pixelBuffer)
+        if format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange || format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange {
+            return pixelBuffer
+        }
+        let now = CACurrentMediaTime()
+        guard now - lastVisionFrame >= 0.045 else { return nil }
+        lastVisionFrame = now
+        let width = CVPixelBufferGetWidth(pixelBuffer), height = CVPixelBufferGetHeight(pixelBuffer)
+        let scale = min(1, 1280 / CGFloat(max(width, 1)))
+        let outW = max(2, Int(CGFloat(width) * scale)), outH = max(2, Int(CGFloat(height) * scale))
+        var out: CVPixelBuffer?
+        let attributes = [kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any]()] as CFDictionary
+        guard CVPixelBufferCreate(nil, outW, outH, kCVPixelFormatType_32BGRA, attributes, &out) == kCVReturnSuccess,
+              let out else { return nil }
+        let image = CIImage(cvPixelBuffer: pixelBuffer).transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        visionContext.render(image, to: out, bounds: CGRect(x: 0, y: 0, width: outW, height: outH),
+                             colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+        return out
     }
 
     // MARK: Sideways face
@@ -1315,8 +1350,11 @@ final class CameraAppModel: ObservableObject {
 
     private func processFrame(_ sampleBuffer: CMSampleBuffer, orientation: CGImagePropertyOrientation) {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-        gestures.process(pixelBuffer, orientation: orientation)
-        checkFace(pixelBuffer, orientation: orientation)
+        // Hand and face reading get an ordinary 8-bit picture (HDR frames are 10-bit).
+        if let seeing = visionBuffer(pixelBuffer) {
+            gestures.process(seeing, orientation: orientation)
+            checkFace(seeing, orientation: orientation)
+        }
         if let shot = pendingShot {
             pendingShot = nil
             let link = self.link
@@ -1516,8 +1554,15 @@ final class CameraAppModel: ObservableObject {
     private var bytesPerSecond: Double {
         let fps = activeMode?.fps ?? settings.fps
         let width = activeMode?.width ?? (settings.uhd ? 3840 : 1920)
-        let video = settings.quality.bitrate(width: width, fps: fps, hevc: settings.hevc)
+        let video = videoBitrate(width: width, fps: fps)
         return Double(video + 192_000) / 8
+    }
+
+    /// HDR is always HEVC, with a fifth more data for the extra range.
+    private func videoBitrate(width: Int, fps: Int) -> Int {
+        let hdr = activeMode?.hdr ?? false
+        let base = settings.quality.bitrate(width: width, fps: fps, hevc: settings.hevc || hdr)
+        return hdr ? base * 12 / 10 : base
     }
 
     private func refreshStorage() {

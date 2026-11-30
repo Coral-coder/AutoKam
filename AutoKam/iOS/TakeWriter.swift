@@ -1,5 +1,6 @@
 #if os(iOS)
 import AVFoundation
+import VideoToolbox
 
 /// Writes one take as a regular QuickTime movie (HEVC/H.264 video + AAC audio) on the phone.
 /// The finished file is sent to the Mac the moment the take stops. All calls come from the
@@ -12,6 +13,8 @@ final class TakeWriter {
         var fps: Int
         /// Average video bitrate in bits per second.
         var bitrate: Int
+        /// 10-bit HDR (HLG, Rec. 2020).
+        var hdr = false
     }
 
     struct Result {
@@ -110,15 +113,24 @@ final class TakeWriter {
             AVVideoMaxKeyFrameIntervalDurationKey: 1.0,
             AVVideoExpectedSourceFrameRateKey: config.fps,
         ]
-        if !config.hevc {
+        if config.hdr {
+            compression[AVVideoProfileLevelKey] = kVTProfileLevel_HEVC_Main10_AutoLevel as String
+        } else if !config.hevc {
             compression[AVVideoProfileLevelKey] = AVVideoProfileLevelH264HighAutoLevel
         }
-        let videoSettings: [String: Any] = [
-            AVVideoCodecKey: config.hevc ? AVVideoCodecType.hevc : AVVideoCodecType.h264,
+        var videoSettings: [String: Any] = [
+            AVVideoCodecKey: config.hevc || config.hdr ? AVVideoCodecType.hevc : AVVideoCodecType.h264,
             AVVideoWidthKey: Int(dims.width),
             AVVideoHeightKey: Int(dims.height),
             AVVideoCompressionPropertiesKey: compression,
         ]
+        if config.hdr {
+            videoSettings[AVVideoColorPropertiesKey] = [
+                AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_2020,
+                AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_2100_HLG,
+                AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_2020,
+            ]
+        }
         let video = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
         video.expectsMediaDataInRealTime = true
         video.transform = CGAffineTransform(rotationAngle: config.rotation * .pi / 180)

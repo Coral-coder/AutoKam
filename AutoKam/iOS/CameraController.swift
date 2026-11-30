@@ -17,9 +17,11 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         var width: Int
         var height: Int
         var fps: Int
+        /// Recording 10-bit HDR (HLG).
+        var hdr = false
         var label: String {
             let name = width >= 3840 ? "4K" : height >= 1080 || width >= 1920 ? "1080p" : "\(min(width, height))p"
-            return "\(name) \(fps)"
+            return "\(name) \(fps)" + (hdr ? " HDR" : "")
         }
     }
 
@@ -72,7 +74,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
     private(set) var currentDevice: AVCaptureDevice?
 
-    func configure(front: Bool, uhd: Bool, fps: Int, completion: @escaping (AVCaptureDevice?, ActiveMode?) -> Void) {
+    func configure(front: Bool, uhd: Bool, fps: Int, hdr: Bool = false, completion: @escaping (AVCaptureDevice?, ActiveMode?) -> Void) {
         sessionQueue.async { [self] in
             session.beginConfiguration()
             if !configured {
@@ -80,6 +82,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 // Our own audio session so beeps come out of the speaker (not the earpiece),
                 // play with the ringer on silent, and don't interrupt recording.
                 session.automaticallyConfiguresApplicationAudioSession = false
+                // The app chooses the colour space itself (standard, or HLG for HDR).
+                session.automaticallyConfiguresCaptureDeviceForWideColor = false
                 let audio = AVAudioSession.sharedInstance()
                 try? audio.setCategory(.playAndRecord, mode: .videoRecording,
                                        options: [.defaultToSpeaker, .allowBluetoothA2DP])
@@ -127,7 +131,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
             var mode: ActiveMode?
             if let device = currentDevice {
-                mode = selectFormat(device, uhd: uhd, fps: fps)
+                if hdr { mode = selectFormat(device, uhd: uhd, fps: fps, hdr: true) }
+                if mode == nil { mode = selectFormat(device, uhd: uhd, fps: fps, hdr: false) }
             }
             if mode == nil {
                 session.sessionPreset = session.canSetSessionPreset(.hd1920x1080) ? .hd1920x1080 : .high
@@ -158,11 +163,15 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
     /// Picks the camera format for 4K or 1080p at the wanted frame rate (falling back to the
     /// best the camera can do) and returns what it's running.
-    private func selectFormat(_ device: AVCaptureDevice, uhd: Bool, fps: Int) -> ActiveMode? {
+    private func selectFormat(_ device: AVCaptureDevice, uhd: Bool, fps: Int, hdr: Bool) -> ActiveMode? {
         func dims(_ f: AVCaptureDevice.Format) -> CMVideoDimensions { CMVideoFormatDescriptionGetDimensions(f.formatDescription) }
         func maxRate(_ f: AVCaptureDevice.Format) -> Double { f.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 0 }
         func usable(_ f: AVCaptureDevice.Format) -> Bool {
             let sub = CMFormatDescriptionGetMediaSubType(f.formatDescription)
+            if hdr {
+                // 10-bit, and able to record HLG.
+                return sub == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange && f.supportedColorSpaces.contains(.HLG_BT2020)
+            }
             return sub == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange || sub == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
         }
         func best(width: Int32) -> AVCaptureDevice.Format? {
@@ -184,13 +193,19 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         guard let format = (uhd ? best(width: 3840) : nil) ?? best(width: 1920) else { return nil }
         guard (try? device.lockForConfiguration()) != nil else { return nil }
         device.activeFormat = format // also switches the session to input-priority
+        if hdr {
+            device.activeColorSpace = .HLG_BT2020
+        } else if format.supportedColorSpaces.contains(.sRGB) {
+            device.activeColorSpace = .sRGB
+        }
         device.unlockForConfiguration()
+        hdrActive = hdr
         let subtype = CMFormatDescriptionGetMediaSubType(format.formatDescription)
         videoOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: subtype]
         let rate = Int(min(maxRate(format), Double(fps)).rounded())
         applyFrameRate(device, fps: rate)
         let d = dims(format)
-        return ActiveMode(width: Int(d.width), height: Int(d.height), fps: rate)
+        return ActiveMode(width: Int(d.width), height: Int(d.height), fps: rate, hdr: hdr)
     }
 
     private func applyFrameRate(_ device: AVCaptureDevice, fps: Int) {
@@ -226,6 +241,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     /// use the camera's extended range so bright, shiny highlights keep their detail.
     private var exposureBias: Float = 0
     private var protectHighlights = true
+    private var hdrActive = false
 
     func setExposure(bias: Float, protectHighlights: Bool) {
         sessionQueue.async { [self] in
@@ -239,7 +255,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         guard (try? device.lockForConfiguration()) != nil else { return }
         let bias = min(max(exposureBias, device.minExposureTargetBias), device.maxExposureTargetBias)
         device.setExposureTargetBias(bias, completionHandler: nil)
-        if device.activeFormat.isVideoHDRSupported {
+        // HDR formats manage their own range.
+        if !hdrActive, device.activeFormat.isVideoHDRSupported {
             device.automaticallyAdjustsVideoHDREnabled = false
             device.isVideoHDREnabled = protectHighlights
         }
