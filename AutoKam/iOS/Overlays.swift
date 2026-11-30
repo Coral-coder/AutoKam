@@ -205,11 +205,16 @@ struct MicChip: View {
 #if os(iOS)
 import CoreMotion
 
+/// The one motion sensor connection for the whole app (iOS wants only one).
+enum PhoneMotion {
+    static let shared = CMMotionManager()
+}
+
 /// How far the phone is tilted off level (roll), whichever way it's held.
 final class LevelMeter: ObservableObject {
     /// Degrees off level; nil when the phone is lying flat and roll means nothing.
     @Published private(set) var degrees: Double?
-    private let motion = CMMotionManager()
+    private let motion = PhoneMotion.shared
     private var smoothed: Double?
 
     func start() {

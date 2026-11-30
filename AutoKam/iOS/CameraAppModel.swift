@@ -1022,7 +1022,12 @@ final class CameraAppModel: ObservableObject {
     /// Which way up the phone is being held, from its motion sensor. iOS's own rotation is
     /// skipped when the phone leans forward or back (as it does on a tripod), so the app turns
     /// the screen itself.
-    private let turnSensor = CMMotionManager()
+    private let turnSensor = PhoneMotion.shared
+    private var screenWrongSince: Date?
+    private var lastTurnRetry = Date.distantPast
+    private var heldAgainstLockSince: Date?
+    /// The screen isn't turned the way the phone is held (and what tapping the notice does).
+    @Published private(set) var turnNotice: String?
     private var heldAs: UIInterfaceOrientationMask?
     private var lastPull: (x: Double, y: Double, z: Double) = (0, 0, 0)
 
@@ -1044,10 +1049,57 @@ final class CameraAppModel: ObservableObject {
             // Clearly one way or the other (in between, keep the last one so it doesn't flicker).
             if y > x * 1.7, a.y < 0 { held = .portrait }
             else if x > y * 1.7 { held = a.x < 0 ? .landscapeRight : .landscapeLeft }
-            guard let held, held != self.heldAs else { return }
-            self.heldAs = held
-            self.applyScreenOrientation()
+            if let held, held != self.heldAs {
+                self.heldAs = held
+                self.applyScreenOrientation()
+            }
+            self.checkScreenTurned()
         }
+    }
+
+    /// Makes sure the screen really did turn: asks again every second until it has, and says
+    /// so if it still hasn't. Also points out when the shape is locked the other way.
+    private func checkScreenTurned() {
+        guard phase != .recording, let held = heldAs else {
+            if turnNotice != nil { turnNotice = nil }
+            screenWrongSince = nil
+            heldAgainstLockSince = nil
+            return
+        }
+        let now = Date()
+        // Locked to a shape, and the phone has been held the other way for a while.
+        let heldLandscape = held != .portrait
+        let againstLock = (orientationMode == .portrait && heldLandscape) || (orientationMode == .landscape && !heldLandscape)
+        if againstLock {
+            if heldAgainstLockSince == nil { heldAgainstLockSince = now }
+        } else {
+            heldAgainstLockSince = nil
+        }
+        // The screen hasn't followed: ask iOS again.
+        if OrientationLock.screenMatches {
+            screenWrongSince = nil
+        } else {
+            if screenWrongSince == nil { screenWrongSince = now }
+            if now.timeIntervalSince(lastTurnRetry) > 1 {
+                lastTurnRetry = now
+                applyScreenOrientation()
+            }
+        }
+        var notice: String?
+        if let since = heldAgainstLockSince, now.timeIntervalSince(since) > 2.5 {
+            notice = "Locked to \(orientationMode.label). Tap to follow the phone."
+        } else if let since = screenWrongSince, now.timeIntervalSince(since) > 3 {
+            notice = "The screen didn\u{2019}t turn\(OrientationLock.lastError.map { " (\($0))" } ?? ""). Tap to try again."
+        }
+        if notice != turnNotice { turnNotice = notice }
+    }
+
+    /// Tapping the notice: follow the phone, and turn the screen now.
+    func fixScreenTurn() {
+        if orientationMode != .auto { orientationMode = .auto }
+        OrientationLock.lastError = nil
+        applyScreenOrientation()
+        updateCaptureAngle(rawCaptureAngle)
     }
 
     /// Turns the screen to match the phone (Follow phone), or to the locked shape.

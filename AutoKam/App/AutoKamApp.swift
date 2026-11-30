@@ -62,8 +62,30 @@ final class OrientationLock: NSObject, UIApplicationDelegate {
                     controller = current.presentedViewController
                 }
             }
-            scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in }
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { error in
+                DispatchQueue.main.async { lastError = error.localizedDescription }
+            }
         }
+    }
+
+    /// Why iOS last refused to turn the screen, if it did.
+    static var lastError: String?
+
+    /// Whether the screen is currently turned a way the mask allows.
+    static var screenMatches: Bool {
+        for case let scene as UIWindowScene in UIApplication.shared.connectedScenes
+        where scene.activationState == .foregroundActive {
+            let now: UIInterfaceOrientationMask
+            switch scene.interfaceOrientation {
+            case .portrait: now = .portrait
+            case .landscapeLeft: now = .landscapeLeft
+            case .landscapeRight: now = .landscapeRight
+            case .portraitUpsideDown: now = .portraitUpsideDown
+            default: return true
+            }
+            return mask.contains(now)
+        }
+        return true
     }
 }
 #endif

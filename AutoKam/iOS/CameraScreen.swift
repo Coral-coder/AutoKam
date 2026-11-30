@@ -195,6 +195,16 @@ struct CameraScreen: View {
                         .foregroundStyle(.white)
                 }
             }
+            if let notice = model.turnNotice {
+                Button { model.fixScreenTurn() } label: {
+                    Label(notice, systemImage: "rotate.right.fill")
+                        .font(.footnote.weight(.semibold))
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 12).padding(.vertical, 8)
+                        .background(Color.orange.opacity(0.9), in: RoundedRectangle(cornerRadius: 14))
+                        .foregroundStyle(.white)
+                }
+            }
             if let notice = model.sidewaysNotice {
                 Label(notice, systemImage: "rectangle.portrait.rotate")
                     .font(.footnote.weight(.semibold))
