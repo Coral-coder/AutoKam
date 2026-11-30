@@ -1,5 +1,6 @@
 #if os(iOS)
 import SwiftUI
+import CoreMotion
 import AVFoundation
 import UIKit
 import ImageIO
@@ -365,7 +366,7 @@ final class CameraAppModel: ObservableObject {
     @Published var orientationMode: OrientationMode {
         didSet {
             UserDefaults.standard.set(orientationMode.rawValue, forKey: "orientationMode")
-            OrientationLock.apply(orientationMode.mask)
+            applyScreenOrientation()
             updateCaptureAngle(rawCaptureAngle)
         }
     }
@@ -454,7 +455,8 @@ final class CameraAppModel: ObservableObject {
         started = true
         UIApplication.shared.isIdleTimerDisabled = true
         UIDevice.current.isBatteryMonitoringEnabled = true
-        OrientationLock.apply(orientationMode.mask)
+        applyScreenOrientation()
+        startFollowingPhoneTurns()
         requestAccess { [weak self] granted in
             guard let self else { return }
             if granted {
@@ -766,6 +768,9 @@ final class CameraAppModel: ObservableObject {
         guard phase == .recording, let take = currentTake else { return }
         let started = recordingStart
         phase = .idle
+        // Catch up if the phone was turned during the take.
+        applyScreenOrientation()
+        updateCaptureAngle(rawCaptureAngle)
         currentTake = nil
         recordingStart = nil
         lastTakeID = take.id
@@ -928,6 +933,48 @@ final class CameraAppModel: ObservableObject {
             connection.isVideoMirrored = previewIsMirrored
         }
         if connection.isVideoRotationAngleSupported(angle) { connection.videoRotationAngle = angle }
+    }
+
+    // MARK: Screen orientation
+
+    /// Which way up the phone is being held, from its motion sensor. iOS's own rotation is
+    /// skipped when the phone leans forward or back (as it does on a tripod), so the app turns
+    /// the screen itself.
+    private let turnSensor = CMMotionManager()
+    private var heldAs: UIInterfaceOrientationMask?
+
+    private func startFollowingPhoneTurns() {
+        guard turnSensor.isAccelerometerAvailable, !turnSensor.isAccelerometerActive else { return }
+        turnSensor.accelerometerUpdateInterval = 0.2
+        turnSensor.startAccelerometerUpdates(to: .main) { [weak self] data, _ in
+            guard let self, let a = data?.acceleration else { return }
+            // Lying nearly flat: keep whatever it was.
+            guard abs(a.z) < 0.92 else { return }
+            let x = abs(a.x), y = abs(a.y)
+            var held: UIInterfaceOrientationMask?
+            // Clearly one way or the other (in between, keep the last one so it doesn't flicker).
+            if y > x * 1.7, a.y < 0 { held = .portrait }
+            else if x > y * 1.7 { held = a.x < 0 ? .landscapeRight : .landscapeLeft }
+            guard let held, held != self.heldAs else { return }
+            self.heldAs = held
+            self.applyScreenOrientation()
+        }
+    }
+
+    /// Turns the screen to match the phone (Follow phone), or to the locked shape.
+    private func applyScreenOrientation() {
+        // Never turn the screen in the middle of a take.
+        guard phase != .recording else { return }
+        let mask: UIInterfaceOrientationMask
+        switch orientationMode {
+        case .auto:
+            mask = heldAs ?? .allButUpsideDown
+        case .portrait:
+            mask = .portrait
+        case .landscape:
+            mask = (heldAs == .landscapeLeft || heldAs == .landscapeRight) ? heldAs! : .landscape
+        }
+        OrientationLock.apply(mask)
     }
 
     func cycleOrientation() {
