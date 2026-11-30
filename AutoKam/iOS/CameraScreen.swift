@@ -729,6 +729,14 @@ struct SettingsView: View {
     }
 
     private var video: some View {
+        Section {
+            SliderRow(title: "Brightness", value: st.exposureBias, range: -2 ... 1, step: 0.1, format: "%+.1f stops")
+            Toggle("Protect bright highlights", isOn: st.protectHighlights)
+        } header: {
+            Text("Exposure")
+        } footer: {
+            Text("If shiny skin or a product glows white, slide Brightness down a little (\u{2212}0.3 to \u{2212}0.7). Protect bright highlights uses the camera\u{2019}s extended range where it has one.")
+        }
         Section("Video") {
             Picker("Shape", selection: $model.orientationMode) {
                 ForEach(OrientationMode.allCases) { Text($0.label).tag($0) }

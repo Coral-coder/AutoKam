@@ -150,6 +150,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             if !session.isRunning { session.startRunning() }
             // Formats can reset the frame rate when the session commits; set it again.
             if let device = currentDevice, let mode { applyFrameRate(device, fps: mode.fps) }
+            if let device = currentDevice { applyExposure(device) }
             let active = currentDevice
             DispatchQueue.main.async { completion(active, mode) }
         }
@@ -174,6 +175,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                     var s = min(maxRate(f), Double(fps)) * 10
                     if CMFormatDescriptionGetMediaSubType(f.formatDescription) == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange { s += 2 }
                     if !f.isVideoBinned { s += 1 }
+                    if f.isVideoHDRSupported { s += 0.5 } // extended range for bright highlights
                     return s
                 }
                 return score(a) < score(b)
@@ -219,6 +221,30 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     }
 
     // MARK: - Focus
+
+    /// How much darker (−) or brighter (+) than the camera's own choice, in stops, and whether to
+    /// use the camera's extended range so bright, shiny highlights keep their detail.
+    private var exposureBias: Float = 0
+    private var protectHighlights = true
+
+    func setExposure(bias: Float, protectHighlights: Bool) {
+        sessionQueue.async { [self] in
+            exposureBias = bias
+            self.protectHighlights = protectHighlights
+            if let device = videoInput?.device { applyExposure(device) }
+        }
+    }
+
+    private func applyExposure(_ device: AVCaptureDevice) {
+        guard (try? device.lockForConfiguration()) != nil else { return }
+        let bias = min(max(exposureBias, device.minExposureTargetBias), device.maxExposureTargetBias)
+        device.setExposureTargetBias(bias, completionHandler: nil)
+        if device.activeFormat.isVideoHDRSupported {
+            device.automaticallyAdjustsVideoHDREnabled = false
+            device.isVideoHDREnabled = protectHighlights
+        }
+        device.unlockForConfiguration()
+    }
 
     /// Focus (and expose) on a point in device coordinates (0–1); nil goes back to automatic,
     /// which follows faces.

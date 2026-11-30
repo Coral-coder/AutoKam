@@ -114,6 +114,10 @@ struct CaptureSettings: Codable, Equatable {
     var fps = 60
     var quality = VideoQuality.high
     var hevc = true
+    /// Stops darker (−) or brighter (+) than the camera would choose. Slightly dark keeps shiny
+    /// skin from glowing white.
+    var exposureBias = -0.3
+    var protectHighlights = true
     var mirrorPreview = true
     // Focus
     var focusOnShownObjects = true
@@ -180,6 +184,8 @@ struct CaptureSettings: Codable, Equatable {
         if c.contains(.fps) == false { uhd = true } // older builds ran at 1080p 30; start at 4K 60
         quality = v(.quality, d.quality)
         hevc = v(.hevc, d.hevc)
+        exposureBias = v(.exposureBias, d.exposureBias)
+        protectHighlights = v(.protectHighlights, d.protectHighlights)
         mirrorPreview = v(.mirrorPreview, d.mirrorPreview)
         focusOnShownObjects = v(.focusOnShownObjects, d.focusOnShownObjects)
         objectHoldSeconds = v(.objectHoldSeconds, d.objectHoldSeconds)
@@ -207,7 +213,7 @@ struct CaptureSettings: Codable, Equatable {
         case gesturesEnabled, gestureMode, disabledGestures, gestureMap, zoneX, zoneY, zoneW, zoneH, holdSeconds,
              jointConfidence, straightAngle, bentAngle, maxTilt, stillness, minFrames, cooldownSeconds,
              lockoutSeconds, gestureDebug, countdown, minCountIn, countInBeeps, confirmBeep, beepVolume,
-             trimGesture, trimOffset, deleteAfterTransfer, frontCamera, uhd, fps, quality, hevc,
+             trimGesture, trimOffset, deleteAfterTransfer, frontCamera, uhd, fps, quality, hevc, exposureBias, protectHighlights,
              mirrorPreview, focusOnShownObjects, objectHoldSeconds, objectReleaseSeconds, showFocusTarget,
              warnNoExternalMic, silenceThreshold, silenceSeconds, showLevel, warnSidewaysFace, showProductBox, showVUMeter, showGestureBar,
              showMicChip, showStorage, sendPreview, previewFPS, previewSize, gestureSpeed
@@ -991,6 +997,7 @@ final class CameraAppModel: ObservableObject {
     }
 
     private func configureCamera() {
+        camera.setExposure(bias: Float(settings.exposureBias), protectHighlights: settings.protectHighlights)
         camera.configure(front: settings.frontCamera, uhd: settings.uhd, fps: settings.fps) { [weak self] device, mode in
             guard let self else { return }
             self.cameraReady = true
@@ -1173,6 +1180,9 @@ final class CameraAppModel: ObservableObject {
         previewEnabled = settings.sendPreview
         if old.mirrorPreview != settings.mirrorPreview || old.frontCamera != settings.frontCamera {
             applyPreviewAngle(rotationCoordinator?.videoRotationAngleForHorizonLevelPreview ?? 90)
+        }
+        if old.exposureBias != settings.exposureBias || old.protectHighlights != settings.protectHighlights {
+            camera.setExposure(bias: Float(settings.exposureBias), protectHighlights: settings.protectHighlights)
         }
         if cameraReady && (old.frontCamera != settings.frontCamera || old.uhd != settings.uhd || old.fps != settings.fps) {
             configureCamera()
