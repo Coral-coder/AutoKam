@@ -122,6 +122,8 @@ struct CaptureSettings: Codable, Equatable {
     var protectHighlights = true
     /// Set the white balance from the whitest thing in view.
     var whiteFromWhitest = true
+    /// A spot she marked as white or grey (camera coordinates, 0–1); empty = find the whitest.
+    var whiteSpot: [Double] = []
     /// Turn the brightness down by itself when highlights blow out.
     var autoHighlights = true
     var mirrorPreview = true
@@ -194,6 +196,7 @@ struct CaptureSettings: Codable, Equatable {
         exposureBias = v(.exposureBias, d.exposureBias)
         protectHighlights = v(.protectHighlights, d.protectHighlights)
         whiteFromWhitest = v(.whiteFromWhitest, d.whiteFromWhitest)
+        whiteSpot = v(.whiteSpot, d.whiteSpot)
         autoHighlights = v(.autoHighlights, d.autoHighlights)
         mirrorPreview = v(.mirrorPreview, d.mirrorPreview)
         focusOnShownObjects = v(.focusOnShownObjects, d.focusOnShownObjects)
@@ -222,7 +225,7 @@ struct CaptureSettings: Codable, Equatable {
         case gesturesEnabled, gestureMode, disabledGestures, gestureMap, zoneX, zoneY, zoneW, zoneH, holdSeconds,
              jointConfidence, straightAngle, bentAngle, maxTilt, stillness, minFrames, cooldownSeconds,
              lockoutSeconds, gestureDebug, countdown, minCountIn, countInBeeps, confirmBeep, beepVolume,
-             trimGesture, trimOffset, deleteAfterTransfer, frontCamera, uhd, fps, quality, hevc, hdr, exposureBias, protectHighlights, whiteFromWhitest, autoHighlights,
+             trimGesture, trimOffset, deleteAfterTransfer, frontCamera, uhd, fps, quality, hevc, hdr, exposureBias, protectHighlights, whiteFromWhitest, whiteSpot, autoHighlights,
              mirrorPreview, focusOnShownObjects, objectHoldSeconds, objectReleaseSeconds, showFocusTarget,
              warnNoExternalMic, silenceThreshold, silenceSeconds, showLevel, warnSidewaysFace, showProductBox, showVUMeter, showGestureBar,
              showMicChip, showStorage, sendPreview, previewFPS, previewSize, gestureSpeed
@@ -664,6 +667,16 @@ final class CameraAppModel: ObservableObject {
     func focusTap(at point: CGPoint) {
         guard let layer = previewLayer else { return }
         let devicePoint = layer.captureDevicePointConverted(fromLayerPoint: point)
+        if pickingWhiteSpot {
+            // This tap marks the white reference instead of focusing.
+            pickingWhiteSpot = false
+            settings.whiteSpot = [Double(min(max(devicePoint.x, 0), 1)), Double(min(max(devicePoint.y, 0), 1))]
+            settings.whiteFromWhitest = true
+            lastPictureCheck = 0
+            refreshAutoFocusTarget()
+            showToast("White spot set", color: .white)
+            return
+        }
         manualFocusPoint = devicePoint
         objectFocusPoint = nil
         camera.focus(at: devicePoint)
@@ -820,6 +833,11 @@ final class CameraAppModel: ObservableObject {
     /// Without a face, autofocus works on the middle of the frame (or the tapped point).
     private func refreshAutoFocusTarget() {
         updateZoneOnScreen()
+        var spot: CGPoint?
+        if settings.whiteFromWhitest, settings.whiteSpot.count == 2, let layer = previewLayer {
+            spot = layer.layerPointConverted(fromCaptureDevicePoint: CGPoint(x: settings.whiteSpot[0], y: settings.whiteSpot[1]))
+        }
+        if spot != whiteSpotOnScreen { whiteSpotOnScreen = spot }
         guard let layer = previewLayer else { return }
         if let manual = manualFocusPoint {
             let p = layer.layerPointConverted(fromCaptureDevicePoint: manual)
@@ -1263,6 +1281,19 @@ final class CameraAppModel: ObservableObject {
 
     // MARK: White balance and blown-out highlights
 
+    /// The next tap on the picture marks the white reference.
+    @Published var pickingWhiteSpot = false
+    /// Where the marked white spot is on screen.
+    @Published private(set) var whiteSpotOnScreen: CGPoint?
+    /// Why the marked spot isn't being used right now, if it isn't.
+    @Published private(set) var whiteSpotProblem: String?
+
+    func clearWhiteSpot() {
+        settings.whiteSpot = []
+        whiteSpotProblem = nil
+        refreshAutoFocusTarget()
+    }
+
     /// How much the app has turned the brightness down by itself (stops, 0 or below).
     @Published private(set) var autoTrim = 0.0
     private let pictureQueue = DispatchQueue(label: "autokam.picture", qos: .utility)
@@ -1280,6 +1311,7 @@ final class CameraAppModel: ObservableObject {
         guard now - lastPictureCheck > 1, !pictureBusy else { return }
         lastPictureCheck = now
         pictureBusy = true
+        let marked = whiteSpotForCheck
         pictureQueue.async { [weak self] in
             guard let self else { return }
             let w = 160, h = 90
@@ -1309,18 +1341,53 @@ final class CameraAppModel: ObservableObject {
                 sumR += pow(Double(r) / 255, 2.2); sumG += pow(Double(g) / 255, 2.2); sumB += pow(Double(b) / 255, 2.2)
                 used += 1
             }
-            let white: (r: Double, g: Double, b: Double)? = used >= 10 && cutoff >= 120
+            var white: (r: Double, g: Double, b: Double)? = used >= 10 && cutoff >= 120
                 ? (sumR / Double(used), sumG / Double(used), sumB / Double(used)) : nil
+            var spotProblem: String?
+            if let marked {
+                // Her marked spot (a white or grey thing, however dimly lit): average a small
+                // patch around it, leaving out anything blown out.
+                let cx = Int(marked.x * Double(w)), cy = Int(marked.y * Double(h))
+                var r = 0.0, g = 0.0, b = 0.0, n = 0, clipped = 0
+                for y in max(0, cy - 4) ... min(h - 1, cy + 4) {
+                    for x in max(0, cx - 4) ... min(w - 1, cx + 4) {
+                        let i = (y * w + x) * 4
+                        let pr = Int(pixels[i]), pg = Int(pixels[i + 1]), pb = Int(pixels[i + 2])
+                        if max(pr, pg, pb) >= 250 { clipped += 1; continue }
+                        r += pow(Double(pr) / 255, 2.2); g += pow(Double(pg) / 255, 2.2); b += pow(Double(pb) / 255, 2.2)
+                        n += 1
+                    }
+                }
+                if n < 20 {
+                    white = nil
+                    spotProblem = clipped > n ? "The white spot is blown out" : "Can\u{2019}t read the white spot"
+                } else if g / Double(n) < 0.005 {
+                    white = nil
+                    spotProblem = "The white spot is too dark to read"
+                } else {
+                    white = (r / Double(n), g / Double(n), b / Double(n))
+                }
+            }
             let blownShare = Double(blown) / Double(total)
             let brightest = cutoff
             DispatchQueue.main.async {
                 self.pictureBusy = false
-                self.pictureChecked(blownShare: blownShare, brightest: brightest, white: white)
+                if marked != nil, let seen = white {
+                    let red = seen.g / max(seen.r, 0.0001), blue = seen.g / max(seen.b, 0.0001)
+                    if red < 0.6 || red > 1.67 || blue < 0.6 || blue > 1.67 { spotProblem = "The white spot looks coloured, not white" }
+                }
+                if spotProblem != self.whiteSpotProblem { self.whiteSpotProblem = spotProblem }
+                self.pictureChecked(blownShare: blownShare, brightest: brightest, white: white, marked: marked != nil)
             }
         }
     }
 
-    private func pictureChecked(blownShare: Double, brightest: Int, white: (r: Double, g: Double, b: Double)?) {
+    /// The marked spot, readable from the camera queue.
+    private var whiteSpotForCheck: (x: Double, y: Double)?
+
+    private func pictureChecked(blownShare: Double, brightest: Int, white: (r: Double, g: Double, b: Double)?, marked: Bool = false) {
+        whiteSpotForCheck = settings.whiteFromWhitest && settings.whiteSpot.count == 2
+            ? (settings.whiteSpot[0], settings.whiteSpot[1]) : nil
         // Blown-out highlights: turn the brightness down a step at a time; bring it back (only
         // between takes, so a take never brightens midway) once the highlights are well clear.
         if settings.autoHighlights {
@@ -1341,7 +1408,9 @@ final class CameraAppModel: ObservableObject {
         // "whitest thing" isn't white.
         guard settings.whiteFromWhitest, phase != .recording, let white, white.r > 0, white.g > 0, white.b > 0 else { return }
         let red = white.g / white.r, blue = white.g / white.b
-        guard red > 0.7, red < 1.43, blue > 0.7, blue < 1.43 else { return }
+        // A spot she marked is trusted further than one the app found by itself.
+        let limit = marked ? 1.67 : 1.43
+        guard red > 1 / limit, red < limit, blue > 1 / limit, blue < limit else { return }
         guard abs(red - 1) > 0.02 || abs(blue - 1) > 0.02 else { return }
         // Go half way each second, so it settles smoothly.
         camera.adjustWhiteBalance(redScale: Float(red.squareRoot()), blueScale: Float(blue.squareRoot()))

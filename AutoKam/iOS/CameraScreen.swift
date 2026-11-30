@@ -69,6 +69,31 @@ struct CameraScreen: View {
                 .animation(.easeInOut(duration: 0.2), value: box)
             }
 
+            if let spot = model.whiteSpotOnScreen {
+                ZStack {
+                    Circle().stroke(Color.black.opacity(0.6), lineWidth: 4)
+                    Circle().stroke(model.whiteSpotProblem == nil ? Color.white : Color.orange, lineWidth: 2)
+                    Text("W").font(.system(size: 10, weight: .bold)).foregroundStyle(.white)
+                        .shadow(color: .black, radius: 1)
+                }
+                .frame(width: 26, height: 26)
+                .position(spot)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+            }
+            if model.pickingWhiteSpot {
+                VStack {
+                    Text("Tap something white or grey in the picture")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 14).padding(.vertical, 9)
+                        .background(Color.black.opacity(0.75), in: Capsule())
+                        .foregroundStyle(.white)
+                        .padding(.top, 70)
+                    Spacer()
+                }
+                .allowsHitTesting(false)
+            }
+
             if model.settings.showFocusTarget {
                 FocusReticle(focus: model.focus)
                     .ignoresSafeArea()
@@ -737,6 +762,16 @@ struct SettingsView: View {
                 LabeledContent("Turned down by itself", value: String(format: "%+.1f stops", model.autoTrim))
             }
             Toggle("White balance from the whitest thing in view", isOn: st.whiteFromWhitest)
+            Button(model.settings.whiteSpot.isEmpty ? "Pick a white spot (like the white stripe on a flag)" : "Pick a different white spot") {
+                model.pickingWhiteSpot = true
+                dismiss()
+            }
+            if !model.settings.whiteSpot.isEmpty {
+                Button("Clear the white spot", role: .destructive) { model.clearWhiteSpot() }
+                if let problem = model.whiteSpotProblem {
+                    Label(problem, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+                }
+            }
         } header: {
             Text("Exposure")
         } footer: {
