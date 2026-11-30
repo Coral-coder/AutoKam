@@ -371,6 +371,7 @@ final class CameraAppModel: ObservableObject {
             UserDefaults.standard.set(orientationMode.rawValue, forKey: "orientationMode")
             applyScreenOrientation()
             updateCaptureAngle(rawCaptureAngle)
+            lookAtFaceNow()
         }
     }
     /// Whether the next (or current) take is landscape.
@@ -947,12 +948,19 @@ final class CameraAppModel: ObservableObject {
     /// the screen itself.
     private let turnSensor = CMMotionManager()
     private var heldAs: UIInterfaceOrientationMask?
+    private var lastPull: (x: Double, y: Double, z: Double) = (0, 0, 0)
 
     private func startFollowingPhoneTurns() {
         guard turnSensor.isAccelerometerAvailable, !turnSensor.isAccelerometerActive else { return }
         turnSensor.accelerometerUpdateInterval = 0.2
         turnSensor.startAccelerometerUpdates(to: .main) { [weak self] data, _ in
             guard let self, let a = data?.acceleration else { return }
+            // The phone was moved or tilted: check her face again.
+            let moved = abs(a.x - self.lastPull.x) + abs(a.y - self.lastPull.y) + abs(a.z - self.lastPull.z)
+            if moved > 0.35 {
+                self.lastPull = (a.x, a.y, a.z)
+                self.lookAtFaceNow()
+            }
             // Lying nearly flat: keep whatever it was.
             guard abs(a.z) < 0.92 else { return }
             let x = abs(a.x), y = abs(a.y)
@@ -1079,12 +1087,20 @@ final class CameraAppModel: ObservableObject {
     private var sidewaysCount = 0
     private var uprightCount = 0
 
-    /// A couple of times a second, looks at how her face sits in the picture as it's recorded.
-    /// On its side for about two seconds means the filming orientation is wrong for how she's
-    /// standing, so say so.
+    /// Until this time, look every half second (to confirm or clear quickly).
+    private var faceLookCloselyUntil = 0.0
+
+    /// The phone moved or the shape changed: look at her face again now.
+    private func lookAtFaceNow() {
+        faceLookCloselyUntil = CACurrentMediaTime() + 3
+    }
+
+    /// Every 10 seconds, looks at how her face sits in the picture as it's recorded. When the
+    /// phone is turned or moved, the shape changes, or a look finds her face on its side, it
+    /// looks a few more times straight away to confirm, then says so.
     private func checkFace(_ pixelBuffer: CVPixelBuffer, orientation: CGImagePropertyOrientation) {
         let now = CACurrentMediaTime()
-        guard now - lastFaceCheck > 0.5, !faceBusy else { return }
+        guard now - lastFaceCheck > (now < faceLookCloselyUntil ? 0.5 : 10), !faceBusy else { return }
         lastFaceCheck = now
         faceBusy = true
         faceQueue.async { [weak self] in
@@ -1111,13 +1127,15 @@ final class CameraAppModel: ObservableObject {
             return
         }
         if sideways == true {
+            // Confirm with a few quick looks before saying anything.
+            if sidewaysCount == 0 { lookAtFaceNow() }
             sidewaysCount += 1
             uprightCount = 0
         } else {
             uprightCount += 1
             if sideways == false { sidewaysCount = 0 }
         }
-        if sidewaysCount >= 4 {
+        if sidewaysCount >= 3 {
             let shape = recordsLandscape ? "Landscape 16:9" : "Portrait 9:16"
             let fix = phase == .recording ? "This take will be sideways."
                 : orientationMode == .auto ? "Turn the phone upright for you."
