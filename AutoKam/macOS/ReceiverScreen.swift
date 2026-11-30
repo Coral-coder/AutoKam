@@ -755,12 +755,22 @@ private struct ProductEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var ingredients = ""
+    @State private var upc = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("\(take.info.displayName) — product").font(.headline)
             TextField("Brand and product name", text: $name)
                 .textFieldStyle(.roundedBorder)
+            HStack {
+                TextField("UPC (the number under the barcode)", text: $upc)
+                    .textFieldStyle(.roundedBorder)
+                Button("Look up UPC") {
+                    model.lookUpUPC(take, code: upc)
+                    dismiss()
+                }
+                .disabled(upc.filter(\.isNumber).count < 8)
+            }
             Text("Ingredients").font(.subheadline)
             TextEditor(text: $ingredients)
                 .font(.body)
@@ -792,6 +802,7 @@ private struct ProductEditor: View {
         .onAppear {
             name = take.product?.name ?? ""
             ingredients = take.product?.ingredients ?? ""
+            upc = take.product?.upc ?? ""
         }
     }
 }
