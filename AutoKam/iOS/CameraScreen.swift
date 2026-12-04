@@ -29,6 +29,7 @@ struct CameraScreen: View {
     @ObservedObject var link: PhoneLink
     @ObservedObject var store: TakeStore
     @State private var showSettings = false
+    @State private var showManual = false
     @State private var showTakes = false
 
     var body: some View {
@@ -171,6 +172,9 @@ struct CameraScreen: View {
         }
         .sheet(isPresented: $showTakes) {
             TakesView(model: model, store: store)
+        }
+        .sheet(isPresented: $showManual) {
+            ManualView { model.showWalkthrough = true }
         }
         .fullScreenCover(isPresented: $model.showWalkthrough) {
             WalkthroughView { model.walkthroughDone() }
@@ -394,7 +398,7 @@ struct CameraScreen: View {
 
             orientationButton
 
-            Button { model.showWalkthrough = true } label: {
+            Button { showManual = true } label: {
                 Image(systemName: "questionmark.circle")
                     .font(.title3)
                     .padding(6)
@@ -636,6 +640,18 @@ struct SettingsView: View {
                 liveView
                 storage
                 Section {
+                    NavigationLink {
+                        List(Manual.topics) { topic in
+                            NavigationLink {
+                                ManualPage(topic: topic)
+                            } label: {
+                                Label(topic.title, systemImage: topic.symbol)
+                            }
+                        }
+                        .navigationTitle("Manual")
+                    } label: {
+                        Label("Manual", systemImage: "book")
+                    }
                     Button("Show the walkthrough") {
                         dismiss()
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { model.showWalkthrough = true }

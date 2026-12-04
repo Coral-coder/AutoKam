@@ -9,6 +9,12 @@ One app, two jobs:
 
 Bundle ID `com.lightwave.autokam` (one universal app: iOS + macOS).
 
+## Manual
+
+A manual for whoever is filming is built in: the ? button on the iPhone (or Settings > Manual),
+and the Help window on the Mac. It covers setting up, filming, showing a product, getting it into
+Final Cut, captions, and what to do when something goes wrong.
+
 ## Hand gestures (hold it up and still for a moment; Settings → Gestures → Sensitivity)
 
 | Gesture | Not recording | Recording |

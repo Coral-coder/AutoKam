@@ -1,0 +1,129 @@
+import SwiftUI
+
+/// One page of the manual or of the Mac's help.
+struct HelpTopic: Identifiable, Hashable {
+    var id: String
+    var title: String
+    var symbol: String
+    var sections: [(heading: String, body: String)]
+
+    static func == (a: HelpTopic, b: HelpTopic) -> Bool { a.id == b.id }
+    func hash(into hasher: inout Hasher) { hasher.combine(id) }
+
+    var searchableText: String {
+        ([title] + sections.flatMap { [$0.heading, $0.body] }).joined(separator: " ").lowercased()
+    }
+}
+
+/// The instruction manual, written for whoever is filming, in the order things happen. Shown on
+/// the iPhone (the ? button, or Settings) and at the top of the Mac's Help window.
+enum Manual {
+    static let topics: [HelpTopic] = [
+        HelpTopic(id: "start", title: "Before you start", symbol: "sparkles", sections: [
+            ("What AutoKam does", "The iPhone is the camera and the Mac is the receiver. You film on the iPhone, and each take goes to the Mac **while you film**. The Mac saves it in a folder, writes its captions, and puts it into Final Cut when you ask."),
+            ("Set up once", "1. Install **TestFlight** on the iPhone and on the Mac, then install AutoKam from it on both. Turn on **Automatic Updates** in TestFlight.\n2. Open AutoKam on the Mac. In the **Final Cut Pro** box, press **Choose Library…** and pick your library.\n3. If the Mac asks, allow **Speech Recognition** (for captions) and **Local Network** (to find the iPhone)."),
+            ("Every time you film", "1. Open AutoKam on the **Mac first** and leave it open.\n2. Open AutoKam on the iPhone. The dot at the top turns **green** and shows the Mac's name when they're connected.\n3. New video? On the Mac press **New Session**. That starts a fresh folder and a fresh event in Final Cut."),
+        ]),
+        HelpTopic(id: "filming", title: "Filming", symbol: "hand.raised.fill", sections: [
+            ("The gesture box", "A box sits in the **top right corner** of the iPhone screen. To control the camera, make a hand sign **inside that box** and hold it still for about a second. A **double beep** means it worked. Hands anywhere else are ignored, so you can talk and hold things freely."),
+            ("The hand signs", "These are the usual ones. The gesture bar on the iPhone screen always shows the current set.\n✋ **Open hand**: start filming. While filming, it means \"I goofed\": that try is set aside and the same part starts again.\n✊ **Fist**: that part is good. It's kept, and the next part counts in.\n👍 **Thumbs up**: keep this one and stop.\n✌️ **Peace sign**: stop without keeping."),
+            ("Parts and tries", "A video is made of **parts** (called segments), and each part can take a few tries. The screen shows where you are, like **Seg 02 · Take 03**. Every try is saved; the good ones are marked."),
+            ("If someone is helping", "The Mac shows a live view of the camera and has **Record**, **Retake**, **Keep** and **Cut** buttons that do the same as the hand signs."),
+            ("Pause the hand signs", "Tap the gesture bar on the iPhone screen to pause them, and tap again to turn them back on."),
+        ]),
+        HelpTopic(id: "products", title: "Showing a product", symbol: "shippingbox", sections: [
+            ("The product box", "A **yellow dashed box** on the iPhone screen marks where products are looked for. Only things you hold up **inside it** count."),
+            ("Move or resize it", "Drag the box's **label** to move it, and drag its **corner** to make it bigger or smaller. It can't be changed while filming. To start over: **Settings → Focus → Put the product box back in the middle**."),
+            ("Showing it", "Hold the product up inside the box with the **label facing the camera** for a second or two. The camera focuses on it, a box is drawn around it, and its name appears once AutoKam is sure. Lower your hand and focus goes back to your face."),
+            ("Turning things off", "**Settings → On screen → Box and name around products** hides the box and name. **Settings → Focus → Only products inside the product box** lets products count anywhere in the picture."),
+        ]),
+        HelpTopic(id: "finalcut", title: "Getting it into Final Cut", symbol: "film", sections: [
+            ("Send the rough cut", "When you're done filming, on the Mac press **Send rough cut now**. Final Cut asks you to **Confirm once**, and that's it. Every take of the session comes in, plus a rough cut with the parts in order."),
+            ("Trying a different take", "In the rough cut, each part with more than one try is an **audition**. The kept try plays and the others wait inside it. To swap: click the clip and press **Y**, click another try (or use the left and right arrow keys), then click **Done**."),
+            ("Each send is a new copy", "Final Cut doesn't let other apps change a project that's already there. So each time you press Send rough cut now, you get a new project named with the time. Work in the newest and delete older ones if you like."),
+            ("Finding things", "In the Final Cut event, each part has a keyword like **Seg 02**, and kept takes are marked **Favorite**. On the Mac, everything is in **Movies → AutoKam →** the session name: **Good Takes** has only the keepers, **All Takes** has everything."),
+        ]),
+        HelpTopic(id: "captions", title: "Captions", symbol: "captions.bubble", sections: [
+            ("What you get", "The Mac listens to each take and writes **one caption file (.srt)** next to each video. Nothing is uploaded anywhere."),
+            ("Adding captions in Final Cut", "Captions aren't added to the timeline by themselves. To add a video's captions: in Final Cut choose **File → Import → Captions** and pick that video's .srt file."),
+            ("The words in a take", "On the Mac, right-click a take and choose **Copy Transcript** to get everything that was said."),
+        ]),
+        HelpTopic(id: "trouble", title: "When something goes wrong", symbol: "wrench.and.screwdriver", sections: [
+            ("The iPhone can't find the Mac", "Make sure AutoKam is open on the Mac and both have Wi‑Fi on. The same Wi‑Fi network is fastest. On the Mac, allow AutoKam in **System Settings → Privacy & Security → Local Network**."),
+            ("The iPhone gets hot", "AutoKam slows down by itself: a note at the top says so, it films at 30 frames a second, and sending to the Mac pauses until it cools. If it says it's **too hot to film**, the take is saved; let the iPhone cool in the shade, out of its case. **4K at 30** or **1080p at 60** (Settings → Video) runs cooler than 4K at 60."),
+            ("The app closed in the middle of a take", "Nothing is lost up to that point. The Mac already has most of the take, and the iPhone keeps its own copy. Open the app again and it finishes sending. If a take keeps closing the app while sending, it waits: tap **Settings → Storage → Send waiting takes now** to try again."),
+            ("A take is marked \"cut off\"", "It was interrupted. **Saved up to that point** means it plays up to where it stopped. **Can't be played** means the file is kept, but it stays out of Final Cut."),
+            ("A take has no sound", "Check the mic. The mic name and sound meter on the iPhone screen show what it hears; a yellow note appears if the external mic isn't plugged in."),
+            ("A hand sign doesn't work", "Make the sign inside the gesture box and hold still a moment longer. **Settings → Gestures → Show what it sees** shows what the camera reads."),
+            ("Final Cut asks which library", "On the Mac, press **Choose Library…** in the Final Cut Pro box and pick it again (needed after moving or renaming the library)."),
+        ]),
+    ]
+}
+
+#if os(iOS)
+/// The manual on the iPhone: a searchable list of pages.
+struct ManualView: View {
+    var onWalkthrough: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+
+    private var topics: [HelpTopic] {
+        let words = query.lowercased().split(separator: " ").map(String.init)
+        guard !words.isEmpty else { return Manual.topics }
+        return Manual.topics.filter { topic in words.allSatisfy { topic.searchableText.contains($0) } }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(topics) { topic in
+                        NavigationLink(value: topic) {
+                            Label(topic.title, systemImage: topic.symbol)
+                        }
+                    }
+                }
+                Section {
+                    Button {
+                        dismiss()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { onWalkthrough() }
+                    } label: {
+                        Label("Quick walkthrough", systemImage: "play.rectangle")
+                    }
+                }
+            }
+            .searchable(text: $query, prompt: "Search the manual")
+            .navigationTitle("Manual")
+            .navigationDestination(for: HelpTopic.self) { ManualPage(topic: $0) }
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
+        }
+    }
+}
+
+struct ManualPage: View {
+    var topic: HelpTopic
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                ForEach(Array(topic.sections.enumerated()), id: \.offset) { _, section in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(section.heading).font(.headline)
+                        Text((try? AttributedString(markdown: section.body,
+                                                    options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
+                             ?? AttributedString(section.body))
+                            .font(.body)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .navigationTitle(topic.title)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+#endif

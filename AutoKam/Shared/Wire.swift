@@ -89,10 +89,10 @@ enum GestureAction: String, Codable, CaseIterable, Identifiable {
     /// What she then sees in Final Cut.
     var inFinalCut: String {
         switch self {
-        case .start: return "Every try lands in the session\u{2019}s event, tagged with its segment (\u{201C}Seg 02\u{201D}). In the rough cut, a redo is stacked on top of the earlier tries of that segment: the newest is on top and switched on, the older ones sit underneath switched off, so you can swap one back in."
+        case .start: return "Every try lands in the session\u{2019}s event, tagged with its segment (\u{201C}Seg 02\u{201D}). In the rough cut, the tries of a segment are an audition: the kept (otherwise latest) try plays, and the others wait inside it, so you can swap one in (select it, press Y)."
         case .cut: return "The clip is marked Favorite (green line) and tagged with its segment. The rough cut gets the next segment placed right after it on the timeline, so segments run in order: Seg 01, Seg 02, Seg 03\u{2026}"
-        case .keep: return "The clip is marked Favorite, so filtering the event to Favorites shows only your keepers. A trimmed copy also goes in the Good Takes folder, and the rough cut is rebuilt with it."
-        case .stop: return "The clip still arrives in the event, but with no Favorite mark. It stays in its segment\u{2019}s stack in the rough cut; a later try covers it."
+        case .keep: return "The clip is marked Favorite, so filtering the event to Favorites shows only your keepers. A trimmed copy also goes in the Good Takes folder, and it\u{2019}s the try that plays in the rough cut."
+        case .stop: return "The clip still arrives in the event, but with no Favorite mark. In the rough cut it stays inside its segment\u{2019}s audition, so you can still swap it in."
         }
     }
 }
