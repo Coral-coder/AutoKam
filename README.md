@@ -48,7 +48,9 @@ Change the folder or start a new session from the Mac window. Files are regular 
 
 **Send rough cut now** on the Mac puts the whole session into Final Cut Pro as one file: every
 take (an event named after the session, keyword per segment, kept takes marked Favorite) and a
-rough-cut project with the latest kept take of each segment, in order. Final Cut asks you to
+rough-cut project with one clip per segment, in order, running straight into each other. A
+segment with several takes is an audition: the take you kept (otherwise the latest) plays, and
+the others stay inside it. Select the clip and press Y to swap one in. Final Cut asks you to
 confirm once. Extra clicks while it's sending are ignored. Pick the library in the Mac app.
 Final Cut can't edit an existing project from outside, so each send arrives as a new project
 version.

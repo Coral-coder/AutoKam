@@ -235,28 +235,29 @@ enum FinalCut {
         let projectLead = timelineClips.first { media[$0.url]?.hdr == true } ?? timelineClips.first
         if let timeline, let first = projectLead,
            let format = assetFormat[first.url], let fps = media[first.url]?.fps {
-            // One placeholder per segment on the primary storyline, end to end, as long as the
-            // segment's longest take; the takes are connected above it.
+            // One item per segment on the primary storyline, end to end. A segment with more
+            // than one take is an audition: the chosen take (the last one kept, otherwise the
+            // last one) is active and is the only one that plays or takes time; the other takes
+            // stay inside the audition, one click away (Clip > Audition > Open, or Y).
             let sequenceFormat = format
             var position = 0 // in sequence frames
             var spine: [String] = []
-            for (index, segment) in timeline.segments.enumerated() {
+            for segment in timeline.segments {
                 let takes = segment.filter { media[$0.url] != nil }
                 guard !takes.isEmpty else { continue }
-                let length = takes.map { m -> Int in
-                    let info = media[m.url]!
-                    return Int((Double(info.frames) / Double(info.fps) * Double(fps)).rounded(.down))
-                }.max() ?? 1
-                var stacked: [String] = []
-                for (i, clip) in takes.enumerated() {
-                    let latest = i == takes.count - 1
-                    if let item = assetClip(clip, offset: "0s", lane: i + 1, enabled: latest, markers: false) {
-                        stacked.append(item)
-                    }
+                let pickIndex = takes.lastIndex(where: { $0.good }) ?? takes.count - 1
+                let ordered = [takes[pickIndex]] + takes.enumerated().filter { $0.offset != pickIndex }.map(\.element).reversed()
+                let pick = media[ordered[0].url]!
+                let length = max(1, Int((Double(pick.frames) / Double(pick.fps) * Double(fps)).rounded(.down)))
+                let offset = "\(position)/\(fps)s"
+                let items = ordered.compactMap { assetClip($0, offset: offset, markers: false) }
+                guard !items.isEmpty else { continue }
+                if items.count == 1 {
+                    spine.append(items[0])
+                } else {
+                    spine.append("<audition offset=\"\(offset)\">\(items.joined())</audition>")
                 }
-                let label = takes.last?.segment.map { String(format: "Seg %02d", $0) } ?? "Segment \(index + 1)"
-                spine.append("<gap name=\"\(xml(label))\" offset=\"\(position)/\(fps)s\" start=\"0s\" duration=\"\(max(length, 1))/\(fps)s\">\(stacked.joined())</gap>")
-                position += max(length, 1)
+                position += length
             }
             eventBody += """
 
