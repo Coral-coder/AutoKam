@@ -92,10 +92,11 @@ enum FinalCut {
     /// Returns false if Final Cut isn't installed or nothing could be read.
     @discardableResult
     /// `timeline.segments`: one entry per segment in order, each holding that segment's takes from
-    /// oldest to latest. They're stacked over a placeholder as long as the longest take, latest
-    /// on top and switched on, older ones underneath switched off.
+    /// oldest to latest. Each segment is one item: a single take, or an audition with the kept
+    /// (otherwise latest) take active and the others inside it.
+    /// `captionsFile`: where to write one .srt with every caption of the rough cut, timed to it.
     static func send(event: String, clips: [Clip], timeline: (name: String, segments: [[Clip]])?,
-                     library: URL?, writeTo folder: URL, copyMedia: Bool = true) async -> Bool {
+                     library: URL?, writeTo folder: URL, copyMedia: Bool = true, captionsFile: URL? = nil) async -> Bool {
         guard let app = appURL else { return false }
         var all: [Clip] = clips
         for clip in (timeline?.segments ?? []).flatMap({ $0 }) where !all.contains(where: { $0.url == clip.url }) { all.append(clip) }
@@ -170,14 +171,16 @@ enum FinalCut {
             }
             if !markers {
                 // Captions ride along with the clip on the timeline (connected, lane 1).
-                for line in clip.captions {
+                // Two-line captions, so there are about half as many to deal with.
+                for line in Transcriber.captions(clip.captions) {
                     let s = Int((line.start * Double(m.fps)).rounded(.down))
                     guard s < m.frames else { continue }
                     let e = min(m.frames, max(s + 1, Int((line.end * Double(m.fps)).rounded())))
                     let style = "ts\(next)"
                     next += 1
-                    let text = xml(line.text)
-                    inner += "<caption lane=\"1\" offset=\"\(s)/\(m.fps)s\" name=\"\(text)\" duration=\"\(e - s)/\(m.fps)s\" role=\"SRT?captionFormat=SRT.en\">"
+                    let name = xml(line.text.replacingOccurrences(of: "\n", with: " "))
+                    let text = xml(line.text).replacingOccurrences(of: "\n", with: "&#xA;")
+                    inner += "<caption lane=\"1\" offset=\"\(s)/\(m.fps)s\" name=\"\(name)\" duration=\"\(e - s)/\(m.fps)s\" role=\"SRT?captionFormat=SRT.en\">"
                         + "<text placement=\"bottom\"><text-style ref=\"\(style)\">\(text)</text-style></text>"
                         + "<text-style-def id=\"\(style)\"><text-style font=\".AppleSystemUIFont\" fontSize=\"13\" fontFace=\"Regular\" fontColor=\"1 1 1 1\" backgroundColor=\"0 0 0 1\"/></text-style-def>"
                         + "</caption>"
@@ -242,6 +245,7 @@ enum FinalCut {
             let sequenceFormat = format
             var position = 0 // in sequence frames
             var spine: [String] = []
+            var allCaptions: [Transcriber.Line] = [] // the whole rough cut's captions, in its time
             for segment in timeline.segments {
                 let takes = segment.filter { media[$0.url] != nil }
                 guard !takes.isEmpty else { continue }
@@ -257,7 +261,14 @@ enum FinalCut {
                 } else {
                     spine.append("<audition offset=\"\(offset)\">\(items.joined())</audition>")
                 }
+                let at = Double(position) / Double(fps), long = Double(length) / Double(fps)
+                for line in Transcriber.captions(ordered[0].captions) where line.start < long {
+                    allCaptions.append(Transcriber.Line(start: at + line.start, end: at + min(line.end, long), text: line.text))
+                }
                 position += length
+            }
+            if let captionsFile, !allCaptions.isEmpty {
+                try? Transcriber.srt(allCaptions).write(to: captionsFile, atomically: true, encoding: .utf8)
             }
             eventBody += """
 

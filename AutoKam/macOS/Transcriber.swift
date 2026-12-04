@@ -114,6 +114,28 @@ enum Transcriber {
         return result
     }
 
+    /// Two-line captions for Final Cut and the captions file: joins each caption line with the
+    /// next when they follow closely and fit two lines, so there are about half as many.
+    static func captions(_ lines: [Line]) -> [Line] {
+        var result: [Line] = []
+        var i = 0
+        while i < lines.count {
+            let first = lines[i]
+            if i + 1 < lines.count {
+                let second = lines[i + 1]
+                if second.start - first.end < 0.6, second.end - first.start <= 6.5,
+                   !first.text.contains("\n"), !second.text.contains("\n") {
+                    result.append(Line(start: first.start, end: second.end, text: first.text + "\n" + second.text))
+                    i += 2
+                    continue
+                }
+            }
+            result.append(first)
+            i += 1
+        }
+        return result
+    }
+
     private static func extractAudio(from movie: URL, to output: URL) async -> Bool {
         let asset = AVURLAsset(url: movie)
         guard let tracks = try? await asset.loadTracks(withMediaType: .audio), !tracks.isEmpty,
