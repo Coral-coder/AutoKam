@@ -1047,8 +1047,6 @@ struct TakesView: View {
         }
     }
 }
-#endif
-
 
 /// What the next-part sign (✌️ unless she changed it) does after it keeps the part.
 struct PeaceWaitsToggle: View {
@@ -1070,3 +1068,5 @@ struct PeaceWaitsToggle: View {
         }
     }
 }
+
+#endif
