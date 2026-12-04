@@ -57,6 +57,7 @@ struct HelpView: View {
                     VStack(alignment: .leading, spacing: 18) {
                         Label(topic.title, systemImage: topic.symbol)
                             .font(.largeTitle.weight(.bold))
+                        ForEach(Step.forTopic(topic.id)) { StepAnimationView(step: $0).frame(maxWidth: 480) }
                         ForEach(Array(topic.sections.enumerated()), id: \.offset) { _, section in
                             VStack(alignment: .leading, spacing: 6) {
                                 Text(section.heading).font(.title3.weight(.semibold))
