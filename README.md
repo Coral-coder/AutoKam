@@ -17,6 +17,10 @@ Final Cut, captions, and what to do when something goes wrong.
 
 ## Hand gestures (hold it up and still for a moment; Settings → Gestures → Sensitivity)
 
+The cheat sheet at the top of the phone screen shows each sign in its color: orange start or
+redo, green good part, blue good and done, red stop. The Mac and the manual use the same colors.
+
+
 | Gesture | Not recording | Recording |
 |---|---|---|
 | ✋ open hand | start (counts in) | goofed — toss this take, count in the same segment again |
@@ -86,6 +90,29 @@ Storage > Send to the Mac while filming.
 - **Box and name**: while you hold a product up, a box is drawn around the product itself, pink
   until the Mac knows what it is, then blue with its name. Settings → On screen.
 - The Mac only looks inside the product box when it works out the product from the movie.
+- **The Mac does the looking.** While she films, the Mac reads barcodes and finds the product
+  in the iPhone's live view, tells the phone where to draw the box and focus, and asks it for a
+  sharp close-up when it needs one. Every barcode kind is read; a number no product list knows
+  still shows on the phone as "UPC …" and is noted on the take. The phone only reads her hand.
+
+## Repeated lines
+
+While filming, the phone sends the Mac a small copy of her voice (16 kHz mono, about 32 KB a
+second). The Mac listens with Apple's speech recognizer and, when she pauses and then says a
+line she just said, shows "You said that again" on the phone (and on the Mac). It only
+suggests a fresh try; nothing is cut. Mac → Final Cut Pro box → "Tell her when she pauses and
+says a line again".
+
+## What runs where
+
+| On the iPhone (needs to be instant or works without the Mac) | On the Mac |
+|---|---|
+| Filming and encoding the video | Barcode reading and product finding |
+| Hand signs (Vision hand pose, about 20 a second) | Product box placement |
+| Focus on her face (the camera's own face finder) | Listening for repeated lines |
+| Exposure and white balance check (once a second, tiny copy) | Captions and product lookups |
+| Sideways-face check (every 10 seconds) | Building the Final Cut files |
+| Sharp close-ups, only when the Mac asks | |
 
 ## When the iPhone gets hot
 
