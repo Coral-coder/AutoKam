@@ -62,6 +62,15 @@ Captions: each video gets one .srt caption file next to it (the take, and the tr
 The rough cut no longer carries hundreds of separate caption pieces. To add a video's captions in
 Final Cut, use File > Import > Captions and pick its .srt.
 
+## Recording on both
+
+While filming, the iPhone sends the take to the Mac every couple of seconds, so the Mac records
+its own copy as it's made (the same full-quality file, not the small preview). The iPhone keeps
+its own copy too, and only deletes it once the Mac has checked the finished take plays to its full
+length. If the iPhone app closes mid-take, the Mac already has everything up to a few seconds
+before. Sending pauses while the iPhone is hot and catches up after. Turn it off in Settings >
+Storage > Send to the Mac while filming.
+
 ## Products
 
 - **Product box** (yellow, dashed): only things held up inside it count as products, so
