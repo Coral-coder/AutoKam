@@ -194,6 +194,19 @@ enum Message: Codable {
     case liveAudio(id: UUID, rate: Int)
     /// Mac → iPhone: she seems to have stopped and said the same line again.
     case repeatNotice(line: String)
+    /// Either way: her notes to read while filming, one part per paragraph (a blank line
+    /// between parts). Whoever edits last wins; the Mac sends its copy when a phone connects.
+    case notes(text: String)
+}
+
+/// Her filming notes, split into parts: part 1 is the first paragraph, and so on.
+enum FilmingNotes {
+    static func parts(_ text: String) -> [String] {
+        text.replacingOccurrences(of: "\r\n", with: "\n")
+            .components(separatedBy: "\n")
+            .split(whereSeparator: { $0.trimmingCharacters(in: .whitespaces).isEmpty })
+            .map { $0.joined(separator: "\n") }
+    }
 }
 
 extension CGRect {

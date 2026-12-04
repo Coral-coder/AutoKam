@@ -293,6 +293,12 @@ struct CameraScreen: View {
     /// Countdown, the big "gesture recognised" pop-up, and the VU meter on the right.
     private var middle: some View {
         ZStack {
+            if let notes = model.currentNotes {
+                VStack {
+                    notesView(notes)
+                    Spacer(minLength: 0)
+                }
+            }
             VStack {
                 Spacer()
                 countdownView
@@ -455,13 +461,36 @@ struct CameraScreen: View {
         }
     }
 
+    /// Her notes for the part she's on, big enough to read from where she stands.
+    private func notesView(_ notes: (part: Int, of: Int, text: String)) -> some View {
+        let size = model.settings.notesSize
+        return VStack(alignment: .leading, spacing: 4) {
+            Text("Part \(notes.part) of \(notes.of)")
+                .font(.system(size: max(13, size * 0.45), weight: .semibold))
+                .foregroundStyle(.white.opacity(0.75))
+            Text(notes.text)
+                .font(.system(size: size, weight: .semibold))
+                .foregroundStyle(.white)
+                .minimumScaleFactor(0.35)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, maxHeight: 300, alignment: .topLeading)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(Color.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 14))
+        .allowsHitTesting(false)
+    }
+
     /// The hand-sign cheat sheet: each sign in its own colour (the same colours as the manual
     /// and the Mac), with what it does right now. Tap to pause hand signs.
     private var gestureStrip: some View {
         Button { model.toggleGestures() } label: {
             if model.settings.gesturesEnabled {
                 let signs = HandGesture.allCases.filter { model.isGestureOn($0) }
-                let columns = signs.count > 2 ? 2 : max(signs.count, 1)
+                let big = model.settings.cheatSheetSize
+                let columns = big > 0 ? 1 : (signs.count > 2 ? 2 : max(signs.count, 1))
+                let emoji: CGFloat = [15, 30, 44][min(big, 2)]
+                let ringSize: CGFloat = [28, 46, 64][min(big, 2)]
+                let labelFont: Font = [Font.caption.weight(.bold), .title3.weight(.bold), .title.weight(.heavy)][min(big, 2)]
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: columns), spacing: 6) {
                     ForEach(signs, id: \.self) { gesture in
                         let action = model.action(for: gesture)
@@ -470,24 +499,24 @@ struct CameraScreen: View {
                             ZStack {
                                 Circle()
                                     .trim(from: 0, to: CGFloat(active ? (model.gestureProgress?.progress ?? 0) : 0))
-                                    .stroke(Color.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                                    .stroke(Color.white, style: StrokeStyle(lineWidth: big > 0 ? 4 : 3, lineCap: .round))
                                     .rotationEffect(.degrees(-90))
-                                    .frame(width: 28, height: 28)
+                                    .frame(width: ringSize, height: ringSize)
                                 Text(model.settings.gestureMode == .bothHands ? gesture.emoji + gesture.emoji : gesture.emoji)
-                                    .font(.system(size: active ? 17 : 15))
+                                    .font(.system(size: active ? emoji * 1.15 : emoji))
                             }
                             Text(label(for: gesture))
-                                .font(.caption.weight(.bold))
+                                .font(labelFont)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.7)
                             Spacer(minLength: 0)
                         }
-                        .padding(.horizontal, 8).padding(.vertical, 3)
-                        .background(action.tint.opacity(active ? 1 : 0.8), in: Capsule())
+                        .padding(.horizontal, big > 0 ? 12 : 8).padding(.vertical, big > 0 ? 5 : 3)
+                        .background(action.tint.opacity(active ? 1 : 0.85), in: Capsule())
                         .overlay(Capsule().stroke(Color.white.opacity(active ? 0.9 : 0), lineWidth: 2))
                     }
                 }
-                .frame(maxWidth: 380)
+                .frame(maxWidth: model.settings.cheatSheetSize > 0 ? 560 : 380)
             } else {
                 Label("Hand signs paused \u{2014} tap to turn on", systemImage: "hand.raised.slash")
                     .font(.caption.weight(.semibold))
@@ -666,6 +695,7 @@ struct SettingsView: View {
                 focus
                 sound
                 screen
+                notesSection
                 liveView
                 storage
                 Section {
@@ -924,6 +954,34 @@ struct SettingsView: View {
             Toggle("Mic name", isOn: st.showMicChip)
             Toggle("Free space and filming time left", isOn: st.showStorage)
             Toggle("Hand-sign cheat sheet (color-coded)", isOn: st.showGestureBar)
+            if model.settings.showGestureBar {
+                Picker("Cheat sheet size", selection: st.cheatSheetSize) {
+                    Text("Small").tag(0)
+                    Text("Large").tag(1)
+                    Text("Extra large").tag(2)
+                }
+            }
+        }
+    }
+
+    private var notesSection: some View {
+        Section {
+            NavigationLink {
+                NotesEditor(model: model)
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("My notes")
+                    let parts = FilmingNotes.parts(model.settings.notes).count
+                    Text(parts == 0 ? "None yet. Type them here or on the Mac." : "\(parts) part\(parts == 1 ? "" : "s")")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Toggle("Show my notes while filming", isOn: st.showNotes)
+            SliderRow(title: "Notes size", value: st.notesSize, range: 18 ... 72, step: 2, format: "%.0f pt")
+        } header: {
+            Text("Notes to read while filming")
+        } footer: {
+            Text("One paragraph per part, with a blank line between parts. The screen shows the notes for the part you're on.")
         }
     }
 
@@ -1066,6 +1124,26 @@ struct PeaceWaitsToggle: View {
                  : "Off: \(sign) keeps this part and counts you straight into the next one.")
                 .font(.caption).foregroundStyle(.secondary)
         }
+    }
+}
+
+/// Where she types her notes on the phone (they go to the Mac as well).
+struct NotesEditor: View {
+    @ObservedObject var model: CameraAppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("One paragraph per part. Leave a blank line between parts.")
+                .font(.footnote).foregroundStyle(.secondary)
+            TextEditor(text: Binding(get: { model.settings.notes }, set: { model.settings.notes = $0 }))
+                .font(.body)
+                .scrollContentBackground(.hidden)
+                .padding(8)
+                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+        }
+        .padding()
+        .navigationTitle("My notes")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

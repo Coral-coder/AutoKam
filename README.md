@@ -47,6 +47,10 @@ The phone pops up the gesture it recognised and what it did. Retakes and next pa
 - **Focus target** — follows autofocus: green on a face, white on the centre/tapped point,
   yellow while adjusting. Tap to focus somewhere; long‑press to go back to automatic.
 - **?** — the walkthrough (also on the Mac: toolbar → How it works).
+- **Notes** — her script for the part she's on, in big type at the top (one paragraph per part,
+  blank line between parts). Typed in the Mac's "Notes to read while filming" box or Settings →
+  My notes on the phone; the two stay in step. Size and on/off in Settings.
+- **Cheat sheet size** — Small, Large (default) or Extra large, for reading from a distance.
 
 ## Where takes go on the Mac
 

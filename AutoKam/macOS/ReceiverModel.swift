@@ -94,6 +94,22 @@ final class ReceiverModel: ObservableObject {
     /// Shop sites searched for ingredient lists, in order.
     @Published var shopDomains: [String] { didSet { UserDefaults.standard.set(shopDomains, forKey: "shopDomains") } }
     /// Listen while she films for a line said twice after a pause, and tell her on the phone.
+    /// Her notes to read on the phone while filming, one paragraph per part.
+    @Published var notes: String {
+        didSet {
+            UserDefaults.standard.set(notes, forKey: "filmingNotes")
+            guard !notesFromPhone else { return }
+            notesSendWork?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.broadcast(.notes(text: self.notes))
+            }
+            notesSendWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: work)
+        }
+    }
+    private var notesFromPhone = false
+    private var notesSendWork: DispatchWorkItem?
     @Published var noticeRepeats: Bool { didSet { UserDefaults.standard.set(noticeRepeats, forKey: "noticeRepeats"); if !noticeRepeats { repeats.stop() } } }
     /// The last line she seemed to say twice (shown here for a few seconds).
     @Published private(set) var repeatNote: String?
@@ -148,6 +164,7 @@ final class ReceiverModel: ObservableObject {
         lookUpProducts = defaults.object(forKey: "lookUpProducts") as? Bool ?? true
         shopDomains = defaults.stringArray(forKey: "shopDomains") ?? ProductFinder.defaultDomains
         noticeRepeats = defaults.object(forKey: "noticeRepeats") as? Bool ?? true
+        notes = defaults.string(forKey: "filmingNotes") ?? ""
         if let bookmark = defaults.data(forKey: "fcpLibraryBookmark") {
             var stale = false
             fcpLibrary = try? URL(resolvingBookmarkData: bookmark, options: .withSecurityScope, relativeTo: nil, bookmarkDataIsStale: &stale)
@@ -972,6 +989,8 @@ final class ReceiverModel: ObservableObject {
             versionWarning = AppVersion.mismatch(other: version <= 1 ? 0 : version, otherName: "Your iPhone", thisName: "this Mac")
             peer.send(.version(revision: AppVersion.revision))
             peer.send(.session(name: sessionName, nextTake: nextTakeNumber(for: sessionName)))
+            // The Mac's notes are the main copy; an empty box leaves the phone's alone.
+            if !notes.isEmpty { peer.send(.notes(text: notes)) }
         case let .takeInfo(info):
             if info.finished {
                 if filmingTake == info.id { filmingTake = nil }
@@ -991,6 +1010,12 @@ final class ReceiverModel: ObservableObject {
             if lookUpProducts {
                 livePeer = peer
                 watcher.feed(payload)
+            }
+        case let .notes(text):
+            if text != notes {
+                notesFromPhone = true
+                notes = text
+                notesFromPhone = false
             }
         case let .showing(point):
             livePeer = peer

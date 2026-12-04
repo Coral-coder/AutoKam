@@ -261,6 +261,24 @@ private struct PhonePane: View {
             } label: {
                 Text("Gestures")
             }
+
+            GroupBox {
+                VStack(alignment: .leading, spacing: 6) {
+                    TextEditor(text: $model.notes)
+                        .font(.body)
+                        .frame(minHeight: 90, maxHeight: 160)
+                    let parts = FilmingNotes.parts(model.notes).count
+                    Text(parts == 0
+                         ? "Type what you want to say, one paragraph per part, with a blank line between parts. The phone shows the notes for the part you're on."
+                         : "\(parts) part\(parts == 1 ? "" : "s"). The phone shows the notes for the part you're on.\(model.hasPhone ? "" : " They go to the phone when it connects.")")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } label: {
+                Text("Notes to read while filming")
+            }
         }
         .padding()
     }

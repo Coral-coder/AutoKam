@@ -89,6 +89,13 @@ struct CaptureSettings: Codable, Equatable {
     /// ✌️ ends the part as a keeper; then either count in the next part (false) or stop and
     /// wait for ✋ to start it (true).
     var peaceWaits = false
+    /// Her notes for each part, read on screen while filming (a blank line between parts).
+    var notes = ""
+    var showNotes = true
+    /// How big the notes are on screen (points).
+    var notesSize = 30.0
+    /// Hand-sign cheat sheet: 0 small, 1 large, 2 extra large (readable from further away).
+    var cheatSheetSize = 1
     /// 3 = the three-sign set (✋ ✌️ 👍). Older saved settings had a ✊ and are reset once.
     var gestureSet = 3
     /// The gesture box, as a share of the picture as it appears on screen (origin top-left).
@@ -179,6 +186,10 @@ struct CaptureSettings: Codable, Equatable {
         disabledGestures = v(.disabledGestures, d.disabledGestures)
         gestureMap = v(.gestureMap, d.gestureMap)
         peaceWaits = v(.peaceWaits, d.peaceWaits)
+        notes = v(.notes, d.notes)
+        showNotes = v(.showNotes, d.showNotes)
+        notesSize = v(.notesSize, d.notesSize)
+        cheatSheetSize = v(.cheatSheetSize, d.cheatSheetSize)
         // Settings saved before the three-sign set: start from the standard signs, all on.
         if v(.gestureSet, 0) < 3 {
             gestureMap = [:]
@@ -250,7 +261,7 @@ struct CaptureSettings: Codable, Equatable {
     private enum LegacyKeys: String, CodingKey { case cornerSide }
 
     enum CodingKeys: String, CodingKey {
-        case gesturesEnabled, gestureMode, disabledGestures, gestureMap, peaceWaits, gestureSet, zoneX, zoneY, zoneW, zoneH, holdSeconds,
+        case gesturesEnabled, gestureMode, disabledGestures, gestureMap, peaceWaits, gestureSet, notes, showNotes, notesSize, cheatSheetSize, zoneX, zoneY, zoneW, zoneH, holdSeconds,
              jointConfidence, straightAngle, bentAngle, maxTilt, stillness, minFrames, cooldownSeconds,
              lockoutSeconds, gestureDebug, countdown, minCountIn, countInBeeps, confirmBeep, beepVolume,
              trimGesture, trimOffset, deleteAfterTransfer, sendWhileFilming, frontCamera, uhd, fps, quality, hevc, hdr, exposureBias, protectHighlights, whiteFromWhitest, whiteSpot, useFlags, rainbowReference, autoHighlights,
@@ -545,6 +556,30 @@ final class CameraAppModel: ObservableObject {
     private let audioFeed = AudioFeed()
     /// "You said that line again", from the Mac.
     @Published private(set) var repeatNotice: String?
+    /// Set while notes from the Mac are being saved, so they aren't sent straight back.
+    private var notesFromMac = false
+    private var notesSendWork: DispatchWorkItem?
+
+    /// The notes for the part she's on (nil when there are none or they're switched off).
+    var currentNotes: (part: Int, of: Int, text: String)? {
+        guard settings.showNotes else { return nil }
+        let parts = FilmingNotes.parts(settings.notes)
+        guard !parts.isEmpty else { return nil }
+        let k = min(max(segment, 1), parts.count)
+        return (k, parts.count, parts[k - 1])
+    }
+
+    /// Notes typed on the phone go to the Mac too, a moment after she stops typing.
+    private func notesEdited() {
+        guard !notesFromMac else { return }
+        notesSendWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.link.isConnected else { return }
+            self.link.send(.notes(text: self.settings.notes))
+        }
+        notesSendWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: work)
+    }
     private var repeatWork: DispatchWorkItem?
     /// The product box in the upright frame (0–1, origin top-left), and where her hand is
     /// while she's showing something; the product's own box once it's been found.
@@ -1501,6 +1536,7 @@ final class CameraAppModel: ObservableObject {
         if let data = try? JSONEncoder().encode(settings) {
             UserDefaults.standard.set(data, forKey: "settings")
         }
+        if settings.notes != old.notes { notesEdited() }
         gestures.tuning = settings.tuning
         gestures.disabled = Set(settings.disabledGestures.compactMap(HandGesture.init(rawValue:)))
         gestures.detectShowing = settings.focusOnShownObjects
@@ -2090,6 +2126,12 @@ final class CameraAppModel: ObservableObject {
             queueShot(at: CGPoint(x: area.midX, y: area.midY), rect: area)
         case let .repeatNotice(line):
             showRepeat(line)
+        case let .notes(text):
+            if text != settings.notes {
+                notesFromMac = true
+                settings.notes = text
+                notesFromMac = false
+            }
         case let .takeStatus(id, have, saved):
             if saved {
                 uploading.remove(id)
