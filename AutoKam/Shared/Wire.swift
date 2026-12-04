@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 import Network
 
 /// Bonjour service the Mac advertises and the iPhone looks for.
@@ -155,6 +156,8 @@ struct PhoneStatus: Codable, Hashable {
     var bytesPerSecond: Double? = nil
     /// What each hand shape does right now (gesture → meaning), when she has changed them.
     var gestureMeanings: [String: String]? = nil
+    /// Where the product box is, in the upright picture: x, y, width, height (0–1, top-left).
+    var productZone: [Double]? = nil
 }
 
 enum RemoteCommand: String, Codable {
@@ -182,6 +185,28 @@ enum Message: Codable {
     case command(RemoteCommand)
     /// Mac → iPhone: which AutoKam the Mac runs (see AppVersion.revision).
     case version(revision: Int)
+    /// iPhone → Mac: she's holding something up at `point` (x, y in the upright picture,
+    /// 0–1, top-left), or has put it away (nil). Read from the hand the phone already watches.
+    case showing(point: [Double]?)
+    /// Mac → iPhone: where the product is in the picture (x, y, width, height, 0–1, top-left),
+    /// found on the Mac from the live view; nil when there's nothing there any more.
+    case productAt(rect: [Double]?)
+    /// Mac → iPhone: send a sharp close-up of this part of the picture (as a productShot).
+    case closeUp(rect: [Double])
+    /// iPhone → Mac: her voice while filming take `id`, as 16-bit mono PCM at `rate` Hz
+    /// (payload), for the Mac to listen for a repeated line.
+    case liveAudio(id: UUID, rate: Int)
+    /// Mac → iPhone: she seems to have stopped and said the same line again.
+    case repeatNotice(line: String)
+}
+
+extension CGRect {
+    /// x, y, width, height as sent between the apps.
+    init?(wire: [Double]?) {
+        guard let v = wire, v.count == 4, v.allSatisfy(\.isFinite) else { return nil }
+        self.init(x: v[0], y: v[1], width: v[2], height: v[3])
+    }
+    var wire: [Double] { [Double(minX), Double(minY), Double(width), Double(height)] }
 }
 
 extension Data {

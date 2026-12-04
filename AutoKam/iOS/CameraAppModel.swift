@@ -522,14 +522,23 @@ final class CameraAppModel: ObservableObject {
     private var previewMirrored = false // the Mac view matches the recording: never mirrored
     // Read on the capture queue.
     /// A close-up to grab on the next frame: where, for which take, how far into it.
-    private var pendingShot: (point: CGPoint, take: UUID, at: Double)?
+    private var pendingShot: (point: CGPoint, take: UUID, at: Double, rect: CGRect?)?
+    /// The Mac asked for a close-up (it now finds the product itself); until a while after,
+    /// the phone doesn't send its own.
+    private var macCloseUpAt = Date.distantPast
+    /// The box was started by the Mac (it saw a product or a barcode), not by her hand.
+    private var macStartedBox = false
+    private var macFocusAt: CGPoint?
+    /// Her voice, copied small for the Mac to listen to while filming.
+    private let audioFeed = AudioFeed()
+    /// "You said that line again", from the Mac.
+    @Published private(set) var repeatNotice: String?
+    private var repeatWork: DispatchWorkItem?
     /// The product box in the upright frame (0–1, origin top-left), and where her hand is
     /// while she's showing something; the product's own box once it's been found.
     private var productArea: CGRect?
     private var showingAt: CGPoint?
     private var foundProduct: (rect: CGRect, at: Date)?
-    private var lastLocate = Date.distantPast
-    private var locateEvery = 0.5
     /// Uploads wait while the phone is hot (read on the upload queue).
     private let uploadGate = UploadGate()
     /// Takes whose sending was going on when the app closed twice; they wait for a tap.
@@ -760,6 +769,7 @@ final class CameraAppModel: ObservableObject {
 
     /// She's holding something up (point in frame coordinates), or has put it away (nil).
     private func showingChanged(_ framePoint: CGPoint?) {
+        link.send(.showing(point: framePoint.map { [Double($0.x), Double($0.y)] }))
         guard manualFocusPoint == nil else { return } // a tapped focus point wins
         if let framePoint {
             let wasShowing = objectFocusPoint != nil
@@ -767,7 +777,7 @@ final class CameraAppModel: ObservableObject {
             // to identify (on the next frame).
             shownFramePoint = framePoint
             showingAt = framePoint
-            if !wasShowing { startProductBox() }
+            if !wasShowing { macStartedBox = false; startProductBox() }
             let devicePoint = camera.devicePoint(forFramePoint: framePoint)
             objectFocusPoint = devicePoint
             camera.focus(at: devicePoint)
@@ -804,12 +814,61 @@ final class CameraAppModel: ObservableObject {
             shotTimer = nil
             return
         }
+        // A Mac that finds the product itself asks for close-ups when it wants them.
+        guard Date().timeIntervalSince(macCloseUpAt) > 3 else { return }
         shotsSent += 1
+        queueShot(at: point, rect: nil)
+    }
+
+    private func queueShot(at point: CGPoint, rect: CGRect?) {
         if phase == .recording, let take = currentTake, let start = recordingStart {
-            pendingShot = (point, take.id, Date().timeIntervalSince(start))
+            pendingShot = (point, take.id, Date().timeIntervalSince(start), rect)
         } else {
-            pendingShot = (point, idleShotID, -1)
+            pendingShot = (point, idleShotID, -1, rect)
         }
+    }
+
+    /// The Mac found the product (or a barcode) in the live view: draw its box and focus on it.
+    /// nil: nothing there any more.
+    private func macProductAt(_ rect: CGRect?) {
+        guard settings.showProductBox || rect == nil else { return }
+        if let rect {
+            if productBox == nil {
+                productBox = ProductBox(rect: .zero, name: nil, confidence: 0)
+                macStartedBox = true
+            }
+            productFound(rect)
+            let center = CGPoint(x: rect.midX, y: rect.midY)
+            // Focus on it, unless she tapped a focus point; move the focus only when it moved.
+            if manualFocusPoint == nil, macFocusAt.map({ hypot($0.x - center.x, $0.y - center.y) > 0.08 }) ?? true {
+                macFocusAt = center
+                let device = camera.devicePoint(forFramePoint: center)
+                objectFocusPoint = device
+                camera.focus(at: device)
+                refreshAutoFocusTarget()
+            }
+        } else if macStartedBox, shownFramePoint == nil {
+            macStartedBox = false
+            macFocusAt = nil
+            endProductBox()
+            if objectFocusPoint != nil, manualFocusPoint == nil {
+                objectFocusPoint = nil
+                camera.focus(at: nil) // back to following her face
+                lastFaceAt = .distantPast
+                refreshAutoFocusTarget()
+            }
+        }
+    }
+
+    /// The Mac says she just went back and said a line again.
+    private func showRepeat(_ line: String) {
+        guard phase == .recording else { return }
+        repeatWork?.cancel()
+        repeatNotice = line
+        flash(.orange)
+        let work = DispatchWorkItem { [weak self] in self?.repeatNotice = nil }
+        repeatWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: work)
     }
 
     private func placeProductBox() {
@@ -975,7 +1034,6 @@ final class CameraAppModel: ObservableObject {
         previewFPS = hot ? min(settings.previewFPS, 4) : heatLevel == 1 ? min(settings.previewFPS, 8) : settings.previewFPS
         previewSize = hot ? min(settings.previewSize, 480) : settings.previewSize
         gestures.minInterval = hot ? 0.1 : 0.045
-        locateEvery = hot ? 1e9 : heatLevel == 1 ? 1.0 : 0.5
         camera.setFrameRateCap(hot ? 30 : nil)
         uploadGate.paused = hot
         let notice: String? = heatLevel >= 3
@@ -1108,6 +1166,9 @@ final class CameraAppModel: ObservableObject {
         }
         let trim = settings.trimGesture
         let sent = stopLiveSend()
+        audioFeed.stop()
+        repeatWork?.cancel()
+        repeatNotice = nil
         camera.stopTake { [weak self] result in
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -1210,6 +1271,12 @@ final class CameraAppModel: ObservableObject {
         }
         camera.frameHandler = { [weak self] sampleBuffer, orientation in
             self?.processFrame(sampleBuffer, orientation: orientation)
+        }
+        let feed = audioFeed
+        camera.audioHandler = { sampleBuffer in feed.append(sampleBuffer) }
+        feed.send = { [link] id, pcm in
+            guard link.hasReadyPeer else { return }
+            link.send(.liveAudio(id: id, rate: Int(AudioFeed.rate)), payload: pcm)
         }
         link.onMessage = { [weak self] message, payload in
             self?.handle(message, payload)
@@ -1475,6 +1542,7 @@ final class CameraAppModel: ObservableObject {
                                        bitrate: videoBitrate(width: width, fps: fps), hdr: hdr)
         camera.startTake(fileURL: store.fileURL(for: info.id), config: config)
         startLiveSend(info.id)
+        audioFeed.start(info.id)
         recordingStart = Date()
         meter.resetSilenceTimer()
         phase = .recording
@@ -1877,18 +1945,10 @@ final class CameraAppModel: ObservableObject {
             checkFace(seeing, orientation: orientation)
         }
         checkPicture(pixelBuffer)
-        if let near = showingAt, Date().timeIntervalSince(lastLocate) >= locateEvery {
-            lastLocate = Date()
-            let area = productArea ?? CGRect(x: near.x - 0.3, y: near.y - 0.3, width: 0.6, height: 0.6)
-            previewEncoder.locateProduct(pixelBuffer, orientation: orientation, area: area, near: near) { [weak self] rect in
-                guard let rect else { return }
-                DispatchQueue.main.async { self?.productFound(rect) }
-            }
-        }
         if let shot = pendingShot {
             pendingShot = nil
             let link = self.link
-            let product = foundProduct.flatMap { Date().timeIntervalSince($0.at) < 2 ? $0.rect : nil }
+            let product = shot.rect ?? foundProduct.flatMap { Date().timeIntervalSince($0.at) < 2 ? $0.rect : nil }
             previewEncoder.encodeCloseUp(pixelBuffer, orientation: orientation, center: shot.point,
                                          area: productArea, product: product) { jpeg in
                 link.send(.productShot(id: shot.take, at: shot.at), payload: jpeg)
@@ -2005,6 +2065,14 @@ final class CameraAppModel: ObservableObject {
                 productBox?.name = name
                 productBox?.confidence = confidence
             }
+        case let .productAt(rect):
+            macProductAt(CGRect(wire: rect))
+        case let .closeUp(rect):
+            guard let area = CGRect(wire: rect), heatLevel < 2 else { break }
+            macCloseUpAt = Date()
+            queueShot(at: CGPoint(x: area.midX, y: area.midY), rect: area)
+        case let .repeatNotice(line):
+            showRepeat(line)
         case let .takeStatus(id, have, saved):
             if saved {
                 uploading.remove(id)
@@ -2211,7 +2279,8 @@ final class CameraAppModel: ObservableObject {
             freeBytes: storage?.freeBytes,
             bytesPerSecond: storage?.bytesPerSecond,
             gestureMeanings: gesturesAreStandard ? nil
-                : Dictionary(uniqueKeysWithValues: HandGesture.allCases.map { ($0.rawValue, action(for: $0).meaning) })
+                : Dictionary(uniqueKeysWithValues: HandGesture.allCases.map { ($0.rawValue, action(for: $0).meaning) }),
+            productZone: settings.showProductBox ? (productArea?.wire ?? [0.2, 0.2, 0.6, 0.6]) : nil
         )
         link.send(.status(status))
     }

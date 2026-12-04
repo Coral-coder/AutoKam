@@ -297,10 +297,28 @@ enum ProductFinder {
 
     /// A barcode on the pack, if one is in view.
     static func barcode(in image: CGImage) -> String? {
+        barcodes(in: image).lazy.compactMap(\.code).first
+    }
+
+    /// Barcodes in a picture: the product number each carries (nil when it was seen but not
+    /// read) and where it is (0–1, origin top-left), product numbers first. Every kind of
+    /// barcode is looked for (Vision's default), since Apple's docs don't say which kind a
+    /// 12-digit UPC-A comes back as; the number is kept when it's 8 to 14 digits.
+    static func barcodes(in image: CGImage) -> [(code: String?, rect: CGRect)] {
         let request = VNDetectBarcodesRequest()
-        request.symbologies = [.ean13, .ean8, .upce]
         try? VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
-        return (request.results ?? []).compactMap(\.payloadStringValue).first { $0.count >= 8 && $0.allSatisfy(\.isNumber) }
+        var read: [(code: String?, rect: CGRect)] = [], unread: [(code: String?, rect: CGRect)] = []
+        for o in request.results ?? [] {
+            let b = o.boundingBox
+            let rect = CGRect(x: b.minX, y: 1 - b.maxY, width: b.width, height: b.height)
+            if let payload = o.payloadStringValue {
+                // Product numbers only (not QR codes, links or shipping labels).
+                if (8 ... 14).contains(payload.count), payload.allSatisfy(\.isNumber) { read.append((payload, rect)) }
+            } else if rect.width > 0 {
+                unread.append((nil, rect))
+            }
+        }
+        return read + unread
     }
 
     /// Searches to try, from the biggest print on the label (brand and product line) down.

@@ -217,6 +217,18 @@ private struct PhonePane: View {
                     .foregroundStyle(.secondary)
                 }
                 overlay
+                if let note = model.repeatNote {
+                    VStack {
+                        Label(note, systemImage: "arrow.uturn.backward.circle.fill")
+                            .font(.callout.weight(.semibold))
+                            .lineLimit(2)
+                            .padding(.horizontal, 12).padding(.vertical, 6)
+                            .background(Color.orange.opacity(0.9), in: Capsule())
+                            .foregroundStyle(.black)
+                            .padding(.top, 12)
+                        Spacer()
+                    }
+                }
             }
             .frame(maxHeight: .infinity)
 
@@ -225,9 +237,16 @@ private struct PhonePane: View {
             GroupBox {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(HandGesture.allCases, id: \.self) { gesture in
+                        let meaning = model.phoneStatus?.gestureMeanings?[gesture.rawValue] ?? gesture.meaning
+                        let action = GestureAction.allCases.first { $0.meaning == meaning }
+                            ?? GestureAction.allCases.first { $0.standardGesture == gesture } ?? .stop
                         HStack {
-                            Text(gesture.emoji).frame(width: 26)
-                            Text(model.phoneStatus?.gestureMeanings?[gesture.rawValue] ?? gesture.meaning)
+                            Text(gesture.emoji)
+                                .frame(width: 30, height: 24)
+                                .background(action.tint.opacity(0.85), in: Capsule())
+                            Text(meaning)
+                                .foregroundStyle(action.tint)
+                                .fontWeight(.semibold)
                         }
                     }
                     Text("One hand inside the corner box on the phone screen, held for a moment. Every take lands in All Takes; kept takes (✊ and 👍) are also copied to Good Takes with the gesture trimmed off — import that folder into your editor.")
@@ -644,6 +663,10 @@ private struct FinalCutBox: View {
                     if let status = model.captionStatus {
                         Text(status).font(.caption).foregroundStyle(.secondary)
                     }
+                    Toggle("Tell her when she pauses and says a line again (suggests a new take)", isOn: $model.noticeRepeats)
+                    Text("Listens on this Mac to a small copy of her voice while she films. It only suggests: the take keeps going until she gives a hand sign.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                     HStack {
                         Text("Send rough cut now puts every take and the timeline into Final Cut as one file, so it asks you once.")
                             .font(.caption).foregroundStyle(.secondary)
@@ -690,7 +713,7 @@ private struct IngredientsBox: View {
         GroupBox {
             VStack(alignment: .leading, spacing: 6) {
                 Toggle("Spot the product in each take and look up its ingredients", isOn: $model.lookUpProducts)
-                Text("Only when she presents one (\u{201C}new product…\u{201D}, \u{201C}I\u{2019}ve got this…\u{201D}, or holds it up to the phone). It reads the label and finds the product in INCIDecoder and Open Beauty Facts on its own \u{2014} no keys or accounts needed.")
+                Text("Only when she presents one (\u{201C}new product…\u{201D}, \u{201C}I\u{2019}ve got this…\u{201D}, or holds it up to the phone). It reads the barcode or the label and finds the product in INCIDecoder and Open Beauty Facts on its own \u{2014} no keys or accounts needed. While she films, this Mac does the looking (from the live view and sharp close-ups it asks the iPhone for), so the phone stays cool.")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 DisclosureGroup(isExpanded: $showKeys) {

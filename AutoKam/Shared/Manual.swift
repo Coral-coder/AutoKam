@@ -1,5 +1,28 @@
 import SwiftUI
 
+/// Each hand sign's colour, the same on the iPhone, the Mac and in the manual, so she can tell
+/// them apart at a glance. Follows what the sign does (she can swap which hand shape does what).
+extension GestureAction {
+    var tint: Color {
+        switch self {
+        case .start: return Color(red: 1.0, green: 0.584, blue: 0.0)   // orange
+        case .cut: return Color(red: 0.204, green: 0.78, blue: 0.349)  // green
+        case .keep: return Color(red: 0.039, green: 0.518, blue: 1.0)  // blue
+        case .stop: return Color(red: 1.0, green: 0.231, blue: 0.188)  // red
+        }
+    }
+
+    /// A few words for the cheat sheet.
+    var short: String {
+        switch self {
+        case .start: return "Start / redo"
+        case .cut: return "Good, next part"
+        case .keep: return "Good, all done"
+        case .stop: return "Stop, not kept"
+        }
+    }
+}
+
 /// One page of the manual or of the Mac's help.
 struct HelpTopic: Identifiable, Hashable {
     var id: String

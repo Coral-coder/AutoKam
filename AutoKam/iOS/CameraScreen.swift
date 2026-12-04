@@ -258,6 +258,22 @@ struct CameraScreen: View {
                     .background(Color.purple.opacity(0.85), in: RoundedRectangle(cornerRadius: 14))
                     .foregroundStyle(.white)
             }
+            if let line = model.repeatNotice {
+                VStack(spacing: 4) {
+                    Label("You said that again", systemImage: "arrow.uturn.backward.circle.fill")
+                        .font(.headline)
+                    Text("\u{201C}\(line)\u{201D}")
+                        .font(.footnote)
+                        .lineLimit(2)
+                    Text("\(model.gesture(for: .start).emoji) for a fresh try at this part")
+                        .font(.footnote.weight(.semibold))
+                }
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 14).padding(.vertical, 10)
+                .background(GestureAction.start.tint.opacity(0.95), in: RoundedRectangle(cornerRadius: 14))
+                .foregroundStyle(.white)
+                .transition(.opacity)
+            }
             if let notice = model.sidewaysNotice {
                 Label(notice, systemImage: "rectangle.portrait.rotate")
                     .font(.footnote.weight(.semibold))
@@ -271,6 +287,7 @@ struct CameraScreen: View {
         }
         .animation(.easeInOut(duration: 0.2), value: model.audioWarning)
         .animation(.easeInOut(duration: 0.2), value: model.sidewaysNotice)
+        .animation(.easeInOut(duration: 0.2), value: model.repeatNotice)
     }
 
     /// Countdown, the big "gesture recognised" pop-up, and the VU meter on the right.
@@ -438,46 +455,54 @@ struct CameraScreen: View {
         }
     }
 
+    /// The hand-sign cheat sheet: each sign in its own colour (the same colours as the manual
+    /// and the Mac), with what it does right now. Tap to pause hand signs.
     private var gestureStrip: some View {
         Button { model.toggleGestures() } label: {
             if model.settings.gesturesEnabled {
-                HStack(spacing: 14) {
-                    ForEach(HandGesture.allCases.filter { model.isGestureOn($0) }, id: \.self) { gesture in
+                let signs = HandGesture.allCases.filter { model.isGestureOn($0) }
+                let columns = signs.count > 2 ? 2 : max(signs.count, 1)
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: columns), spacing: 6) {
+                    ForEach(signs, id: \.self) { gesture in
+                        let action = model.action(for: gesture)
                         let active = model.gestureProgress?.gesture == gesture
-                        HStack(spacing: 4) {
+                        HStack(spacing: 6) {
                             ZStack {
                                 Circle()
                                     .trim(from: 0, to: CGFloat(active ? (model.gestureProgress?.progress ?? 0) : 0))
-                                    .stroke(Color.green, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                                    .stroke(Color.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
                                     .rotationEffect(.degrees(-90))
-                                    .frame(width: 30, height: 30)
+                                    .frame(width: 28, height: 28)
                                 Text(model.settings.gestureMode == .bothHands ? gesture.emoji + gesture.emoji : gesture.emoji)
-                                    .font(.system(size: active ? 16 : 13))
+                                    .font(.system(size: active ? 17 : 15))
                             }
                             Text(label(for: gesture))
-                                .font(.caption2.weight(.semibold))
+                                .font(.caption.weight(.bold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
+                            Spacer(minLength: 0)
                         }
-                        .opacity(active ? 1 : 0.75)
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(action.tint.opacity(active ? 1 : 0.8), in: Capsule())
+                        .overlay(Capsule().stroke(Color.white.opacity(active ? 0.9 : 0), lineWidth: 2))
                     }
                 }
+                .frame(maxWidth: 380)
             } else {
-                Label("Gestures paused — tap to turn on", systemImage: "hand.raised.slash")
+                Label("Hand signs paused \u{2014} tap to turn on", systemImage: "hand.raised.slash")
                     .font(.caption.weight(.semibold))
                     .padding(.vertical, 6)
+                    .padding(.horizontal, 12)
+                    .background(.ultraThinMaterial, in: Capsule())
             }
         }
         .foregroundStyle(.white)
-        .padding(.horizontal, 12).padding(.vertical, 4)
-        .background(.ultraThinMaterial, in: Capsule())
     }
 
     private func label(for gesture: HandGesture) -> String {
-        switch model.action(for: gesture) {
-        case .start: return model.isRecording ? "Retake" : "Start"
-        case .cut: return "Cut"
-        case .keep: return "Keep"
-        case .stop: return "Stop"
-        }
+        let action = model.action(for: gesture)
+        if action == .start { return model.isRecording ? "Redo this part" : "Start" }
+        return action.short
     }
 
     private func controls(vertical: Bool) -> some View {
@@ -893,7 +918,7 @@ struct SettingsView: View {
             Toggle("Sound meter", isOn: st.showVUMeter)
             Toggle("Mic name", isOn: st.showMicChip)
             Toggle("Free space and filming time left", isOn: st.showStorage)
-            Toggle("Gesture bar", isOn: st.showGestureBar)
+            Toggle("Hand-sign cheat sheet (color-coded)", isOn: st.showGestureBar)
         }
     }
 

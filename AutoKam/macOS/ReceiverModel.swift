@@ -93,6 +93,24 @@ final class ReceiverModel: ObservableObject {
     @Published var lookUpProducts: Bool { didSet { UserDefaults.standard.set(lookUpProducts, forKey: "lookUpProducts") } }
     /// Shop sites searched for ingredient lists, in order.
     @Published var shopDomains: [String] { didSet { UserDefaults.standard.set(shopDomains, forKey: "shopDomains") } }
+    /// Listen while she films for a line said twice after a pause, and tell her on the phone.
+    @Published var noticeRepeats: Bool { didSet { UserDefaults.standard.set(noticeRepeats, forKey: "noticeRepeats"); if !noticeRepeats { repeats.stop() } } }
+    /// The last line she seemed to say twice (shown here for a few seconds).
+    @Published private(set) var repeatNote: String?
+    private var repeatNoteWork: DispatchWorkItem?
+    /// Product finding on this Mac, from the iPhone's live view.
+    private let watcher = LiveProductWatcher()
+    private let repeats = RepeatListener()
+    private weak var livePeer: PeerConnection?
+    /// When the Mac last asked for a close-up only to look for a barcode.
+    private var scanAskedAt = Date.distantPast
+    /// The take being filmed right now, if any.
+    private var filmingTake: UUID?
+    /// Barcode numbers read while filming that no product database knew, by take.
+    private var liveCodes: [UUID: String] = [:]
+    /// Barcode lookups already done (number → what was found, nil = nothing).
+    private var codeAnswers: [String: ProductFinder.Candidate?] = [:]
+    private var codesLooking = Set<String>()
     private var roughCutWaiting: String?
     let fcpInstalled = FinalCut.isInstalled
     private var displayAwake: NSObjectProtocol?
@@ -129,6 +147,7 @@ final class ReceiverModel: ObservableObject {
         captionEngine = Transcriber.Engine(rawValue: defaults.string(forKey: "captionEngine") ?? "") ?? .whisper
         lookUpProducts = defaults.object(forKey: "lookUpProducts") as? Bool ?? true
         shopDomains = defaults.stringArray(forKey: "shopDomains") ?? ProductFinder.defaultDomains
+        noticeRepeats = defaults.object(forKey: "noticeRepeats") as? Bool ?? true
         if let bookmark = defaults.data(forKey: "fcpLibraryBookmark") {
             var stale = false
             fcpLibrary = try? URL(resolvingBookmarkData: bookmark, options: .withSecurityScope, relativeTo: nil, bookmarkDataIsStale: &stale)
@@ -148,6 +167,70 @@ final class ReceiverModel: ObservableObject {
                                                          reason: "Receiving takes from iPhone")
         startListening()
         keepDisplayAwakeWhileInFront()
+        setUpLive()
+    }
+
+    // MARK: - While she films: products and repeated lines
+
+    private func setUpLive() {
+        watcher.onRect = { [weak self] rect in
+            self?.livePeer?.send(.productAt(rect: rect?.wire))
+        }
+        watcher.onCloseUp = { [weak self] rect in
+            self?.livePeer?.send(.closeUp(rect: rect.wire))
+        }
+        watcher.onScan = { [weak self] rect in
+            guard let self, self.livePeer != nil else { return }
+            self.scanAskedAt = Date()
+            self.livePeer?.send(.closeUp(rect: rect.wire))
+        }
+        watcher.onCode = { [weak self] code in
+            guard let self else { return }
+            let take = self.filmingTake
+            let at = self.phoneStatus.map { $0.recording ? $0.elapsed : -1 } ?? -1
+            self.liveCode(code, take: take, at: at)
+        }
+        repeats.onRepeat = { [weak self] _, line in
+            guard let self, self.noticeRepeats else { return }
+            self.livePeer?.send(.repeatNotice(line: line))
+            self.repeatNoteWork?.cancel()
+            self.repeatNote = "Said again: \u{201C}\(line)\u{201D}"
+            let work = DispatchWorkItem { [weak self] in self?.repeatNote = nil }
+            self.repeatNoteWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: work)
+        }
+    }
+
+    /// A barcode number was read while she was showing something: look it up (once) and tell
+    /// the phone what it is, or the number itself when no database knows it.
+    private func liveCode(_ code: String, take: UUID?, at: Double) {
+        func apply(_ hit: ProductFinder.Candidate?) {
+            livePeer?.send(.productGuess(name: hit?.name ?? "UPC \(code)", confidence: hit == nil ? 0.6 : max(hit!.confidence, 0.95)))
+            guard let take, at >= 0 else { return }
+            if let hit {
+                watcher.identified = true
+                if liveProducts[take] == nil {
+                    liveProducts[take] = ProductFinder.Identified(name: hit.name, at: at, pages: hit.page.map { [$0] } ?? [],
+                                                                 ingredients: hit.ingredients, source: hit.page?.absoluteString, upc: code)
+                }
+            } else {
+                liveCodes[take] = code
+            }
+        }
+        if let known = codeAnswers[code] { apply(known); return }
+        // The number straight away, the name when it's found.
+        livePeer?.send(.productGuess(name: "UPC \(code)", confidence: 0.5))
+        guard !codesLooking.contains(code) else { return }
+        codesLooking.insert(code)
+        Task { [weak self] in
+            let hit = await ProductFinder.lookUpBarcode(code)
+            await MainActor.run {
+                guard let self else { return }
+                self.codesLooking.remove(code)
+                self.codeAnswers[code] = .some(hit)
+                apply(hit)
+            }
+        }
     }
 
     /// While AutoKam is the frontmost app the display doesn't sleep.
@@ -290,6 +373,7 @@ final class ReceiverModel: ObservableObject {
         let transcript = takes[i].captions ?? []
         let domains = shopDomains
         let live = liveProducts[id]
+        let liveCode = liveCodes[id]
         let zone = takes[i].info.productZone.flatMap { z in z.count == 4 ? CGRect(x: z[0], y: z[1], width: z[2], height: z[3]) : nil }
         let shots = (takes[i].shots ?? []).compactMap { ProductFinder.sighting(fromJPEG: URL(fileURLWithPath: $0.path), at: $0.at) }
         Task {
@@ -308,7 +392,16 @@ final class ReceiverModel: ObservableObject {
             } else if let live {
                 found = live // already identified while she was holding it up
             } else {
-                found = await ProductFinder.identify(transcript: transcript, sightings: shots, movie: url, keys: keys, zone: zone)
+                if let code = liveCode, let hit = await ProductFinder.lookUpBarcode(code) {
+                    // Read while filming; the database answers now (it may have been offline).
+                    found = ProductFinder.Identified(name: hit.name, at: transcript.first?.start ?? 0, pages: hit.page.map { [$0] } ?? [],
+                                                     ingredients: hit.ingredients, source: hit.page?.absoluteString, upc: code)
+                } else {
+                    found = await ProductFinder.identify(transcript: transcript, sightings: shots, movie: url, keys: keys, zone: zone)
+                    if found == nil, let code = liveCode {
+                        note = "Read UPC \(code), but no product database knows it. Type the name to look it up."
+                    }
+                }
             }
             var info: ProductInfo?
             if let found, let ingredients = found.ingredients, !ingredients.isEmpty {
@@ -880,14 +973,41 @@ final class ReceiverModel: ObservableObject {
             peer.send(.version(revision: AppVersion.revision))
             peer.send(.session(name: sessionName, nextTake: nextTakeNumber(for: sessionName)))
         case let .takeInfo(info):
+            if info.finished {
+                if filmingTake == info.id { filmingTake = nil }
+                repeats.end(info.id)
+            } else {
+                filmingTake = info.id
+            }
             receive(info, from: peer)
         case let .chunk(id, offset):
             receiveChunk(id, offset: offset, data: payload, from: peer)
         case let .status(status):
             phoneStatus = status
+            watcher.zone = CGRect(wire: status.productZone)
+            if !status.recording { filmingTake = nil }
         case .preview:
             if let image = NSImage(data: payload) { preview = image }
+            if lookUpProducts {
+                livePeer = peer
+                watcher.feed(payload)
+            }
+        case let .showing(point):
+            livePeer = peer
+            watcher.showing = point.flatMap { $0.count == 2 ? CGPoint(x: $0[0], y: $0[1]) : nil }
+        case let .liveAudio(id, rate):
+            filmingTake = id
+            if noticeRepeats {
+                livePeer = peer
+                repeats.audio(id, rate: rate, pcm: payload)
+            }
         case let .productShot(id, at):
+            if Date().timeIntervalSince(scanAskedAt) < 3, watcher.showing == nil {
+                // Asked for only to look for a barcode: kept only if one is read.
+                scanAskedAt = .distantPast
+                scanShot(id, at: at, jpeg: payload)
+                break
+            }
             // `at` below zero: she's holding something up while not recording (nothing to keep).
             if at >= 0 { saveShot(id, at: at, jpeg: payload) }
             identifyLive(id, at: at, jpeg: payload, for: peer)
@@ -905,6 +1025,12 @@ final class ReceiverModel: ObservableObject {
         guard lookUpProducts, !identifyingLive else { return }
         guard let source = CGImageSourceCreateWithData(jpeg as CFData, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return }
+        livePeer = peer
+        if let code = ProductFinder.barcode(in: image) {
+            // A barcode is the surest answer: no need to read the label.
+            liveCode(code, take: id, at: at)
+            return
+        }
         identifyingLive = true
         let sighting = ProductFinder.Sighting(at: max(0, at), image: image, jpeg: jpeg)
         Task { [weak self, weak peer] in
@@ -913,11 +1039,37 @@ final class ReceiverModel: ObservableObject {
                 guard let self else { return }
                 self.identifyingLive = false
                 peer?.send(.productGuess(name: hit?.name, confidence: hit?.confidence ?? 0))
+                if let hit, hit.confidence >= 0.9 { self.watcher.identified = true }
                 if let hit, hit.confidence >= 0.9, at >= 0, self.liveProducts[id] == nil {
                     self.liveProducts[id] = ProductFinder.Identified(name: hit.name, at: at, pages: hit.page.map { [$0] } ?? [],
                                                                     ingredients: hit.ingredients, source: hit.page?.absoluteString, upc: hit.upc)
                 }
             }
+        }
+    }
+
+    /// A close-up asked for only to look for a barcode.
+    private func scanShot(_ id: UUID, at: Double, jpeg: Data) {
+        guard let source = CGImageSourceCreateWithData(jpeg as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return }
+        let found = ProductFinder.barcodes(in: image)
+        guard let best = found.first else { return }
+        if let code = best.code {
+            if at >= 0 { saveShot(id, at: at, jpeg: jpeg) }
+            liveCode(code, take: at >= 0 ? id : nil, at: at)
+        }
+        // Seen (read or not): ask for a sharp look right at it. The close-up was of the product
+        // box, so place the barcode inside the whole picture.
+        if let zone = watcher.zone {
+            // The phone sends the box with a little room around it (see encodeCloseUp).
+            let shot = zone.insetBy(dx: -zone.width * 0.12, dy: -zone.height * 0.12)
+                .intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+            let r = best.rect
+            let inPicture = CGRect(x: shot.minX + r.minX * shot.width, y: shot.minY + r.minY * shot.height,
+                                   width: r.width * shot.width, height: r.height * shot.height)
+            let box = LiveProductWatcher.around(inPicture)
+            livePeer?.send(.productAt(rect: box.wire))
+            if best.code == nil { livePeer?.send(.closeUp(rect: box.wire)) }
         }
     }
 

@@ -11,6 +11,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     /// Frames come straight off the sensor (not rotated, which is too costly at 4K60);
     /// the orientation says how to turn them upright.
     var frameHandler: ((CMSampleBuffer, CGImagePropertyOrientation) -> Void)?
+    /// Called on the capture queue for every buffer of sound from the microphone.
+    var audioHandler: ((CMSampleBuffer) -> Void)?
 
     /// The mode the camera is actually running (it may not reach what was asked for).
     struct ActiveMode: Equatable {
@@ -504,6 +506,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             frameHandler?(sampleBuffer, Self.orientation(for: rotation))
         } else {
             writer?.appendAudio(sampleBuffer)
+            audioHandler?(sampleBuffer)
         }
     }
 }
