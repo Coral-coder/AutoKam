@@ -114,6 +114,14 @@ struct TakeInfo: Codable, Identifiable, Hashable {
     var segmentTake: Int? = nil
     /// Where the gesture box was, in the recorded picture: x, y, width, height (0–1, top-left).
     var zone: [Double]? = nil
+    /// The app closed (crash, iOS, overheating) before this take was stopped. Whatever was
+    /// written is kept.
+    var interrupted: Bool? = nil
+    /// The file can't be opened as a movie (an interrupted take recorded by an older build).
+    /// Kept anyway, never imported into Final Cut.
+    var damaged: Bool? = nil
+    /// Where the product box was, in the recorded picture: x, y, width, height (0–1, top-left).
+    var productZone: [Double]? = nil
 
     var displayName: String {
         if let segment, let segmentTake {

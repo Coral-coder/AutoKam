@@ -72,8 +72,12 @@ final class ReceiverModel: ObservableObject {
     @Published private(set) var rootURL: URL
 
     // Final Cut Pro
-    @Published var fcpImportTakes: Bool { didSet { UserDefaults.standard.set(fcpImportTakes, forKey: "fcpImportTakes") } }
-    @Published var fcpAutoTimeline: Bool { didSet { UserDefaults.standard.set(fcpAutoTimeline, forKey: "fcpAutoTimeline") } }
+    // Both off by default: each one opens Final Cut's import window again. "Send rough cut now"
+    // sends the whole session as one file instead. (New keys, so everyone starts off.)
+    @Published var fcpImportTakes: Bool { didSet { UserDefaults.standard.set(fcpImportTakes, forKey: "fcpImportEachTake") } }
+    @Published var fcpAutoTimeline: Bool { didSet { UserDefaults.standard.set(fcpAutoTimeline, forKey: "fcpRebuildOnKeep") } }
+    /// A rough cut is on its way to Final Cut; more clicks are ignored until it's there.
+    @Published private(set) var roughCutSending = false
     @Published private(set) var fcpLibrary: URL?
     /// Final Cut copies each take into the library on import (so AutoKam's copy can be deleted).
     @Published var fcpCopyMedia: Bool { didSet { UserDefaults.standard.set(fcpCopyMedia, forKey: "fcpCopyMedia") } }
@@ -118,9 +122,9 @@ final class ReceiverModel: ObservableObject {
 
     init() {
         let defaults = UserDefaults.standard
-        fcpImportTakes = defaults.object(forKey: "fcpImportTakes") as? Bool ?? true
+        fcpImportTakes = defaults.object(forKey: "fcpImportEachTake") as? Bool ?? false
         fcpCopyMedia = defaults.object(forKey: "fcpCopyMedia") as? Bool ?? true
-        fcpAutoTimeline = defaults.object(forKey: "fcpAutoTimeline") as? Bool ?? true
+        fcpAutoTimeline = defaults.object(forKey: "fcpRebuildOnKeep") as? Bool ?? false
         captionTakes = defaults.object(forKey: "captionTakes") as? Bool ?? true
         captionEngine = Transcriber.Engine(rawValue: defaults.string(forKey: "captionEngine") ?? "") ?? .whisper
         lookUpProducts = defaults.object(forKey: "lookUpProducts") as? Bool ?? true
@@ -214,7 +218,7 @@ final class ReceiverModel: ObservableObject {
     /// Every saved take of a session grouped by segment (segments in order, takes oldest to
     /// latest). Kept takes use their trimmed copy.
     private func roughCutSegments(for session: String) -> [[FinalCut.Clip]] {
-        let saved = takes.filter { $0.info.session == session && $0.saved && $0.finalPath != nil }
+        let saved = takes.filter { $0.info.session == session && $0.saved && $0.finalPath != nil && $0.info.damaged != true }
             .sorted { $0.info.createdAt < $1.info.createdAt }
         var bySegment: [Int: [ReceivedTake]] = [:]
         var loose: [[ReceivedTake]] = []
@@ -286,6 +290,7 @@ final class ReceiverModel: ObservableObject {
         let transcript = takes[i].captions ?? []
         let domains = shopDomains
         let live = liveProducts[id]
+        let zone = takes[i].info.productZone.flatMap { z in z.count == 4 ? CGRect(x: z[0], y: z[1], width: z[2], height: z[3]) : nil }
         let shots = (takes[i].shots ?? []).compactMap { ProductFinder.sighting(fromJPEG: URL(fileURLWithPath: $0.path), at: $0.at) }
         Task {
             let keys = SearchKeys.load()
@@ -303,7 +308,7 @@ final class ReceiverModel: ObservableObject {
             } else if let live {
                 found = live // already identified while she was holding it up
             } else {
-                found = await ProductFinder.identify(transcript: transcript, sightings: shots, movie: url, keys: keys)
+                found = await ProductFinder.identify(transcript: transcript, sightings: shots, movie: url, keys: keys, zone: zone)
             }
             var info: ProductInfo?
             if let found, let ingredients = found.ingredients, !ingredients.isEmpty {
@@ -504,8 +509,10 @@ final class ReceiverModel: ObservableObject {
 
     private func flushImports() {
         guard let library = fcpLibrary else { return }
-        let batches = pendingImports
+        var batches = pendingImports
         pendingImports = [:]
+        // A rough cut waiting for the library brings its session's takes with it, in one file.
+        if let session = roughCutNeedsLibrary { batches[session] = nil }
         let copy = fcpCopyMedia
         for (session, ids) in batches {
             let clips = ids.compactMap { id in takes.first { $0.id == id }.flatMap { finalCutClip($0, useGoodCopy: false) } }
@@ -526,15 +533,18 @@ final class ReceiverModel: ObservableObject {
         }
     }
 
-    /// Builds the session's rough cut in Final Cut (a new project version each time).
+    /// Builds the session's rough cut in Final Cut: every take and the timeline in ONE file, so
+    /// Final Cut asks once. A new project version each time.
     func sendRoughCut(session: String? = nil) {
         let session = session ?? sessionName
         guard fcpInstalled else { fcpStatus = "Final Cut Pro isn't installed on this Mac."; return }
+        guard !roughCutSending else { fcpStatus = "The rough cut is already on its way to Final Cut."; return }
         let segments = roughCutSegments(for: session)
         guard !segments.isEmpty else { fcpStatus = "No takes in this session yet."; return }
         // Wait for captions still being made for these takes, so the rough cut arrives captioned.
         let waiting = takes.filter { $0.info.session == session && isBusy($0.id) }
         if !waiting.isEmpty {
+            if roughCutWaiting == session { return } // already waiting; one rough cut follows
             roughCutWaiting = session
             fcpStatus = "Captioning, then sending the rough cut…"
             return
@@ -551,10 +561,15 @@ final class ReceiverModel: ObservableObject {
         let name = "\(session) — Rough Cut \(formatter.string(from: Date()))"
         let library = fcpLibrary
         let copy = fcpCopyMedia
+        // The takes are all in this file, so nothing waits to be imported separately.
+        pendingImports[session] = nil
+        if pendingImports.isEmpty { importWork?.cancel() }
+        roughCutSending = true
         Task {
             let ok = await FinalCut.send(event: session, clips: [], timeline: (name, segments), library: library, writeTo: folder, copyMedia: copy)
             let count = segments.reduce(0) { $0 + $1.count }
             await MainActor.run {
+                self.roughCutSending = false
                 if ok {
                     self.roughCutSent.insert(session)
                     self.watchForLibraryCopies(session)
@@ -937,6 +952,9 @@ final class ReceiverModel: ObservableObject {
             let goodChanged = takes[i].info.good != info.good || takes[i].info.trimEnd != info.trimEnd
             takes[i].info = info
             if takes[i].saved {
+                if info.damaged == true, takes[i].problem == nil {
+                    takes[i].problem = "Cut off when the iPhone app closed and can't be played. The file is kept in All Takes."
+                }
                 if goodChanged { applyGood(info.id) }
                 peer.send(.takeStatus(id: info.id, have: takes[i].have, saved: true))
                 persist()
@@ -1034,7 +1052,19 @@ final class ReceiverModel: ObservableObject {
             await MainActor.run {
                 guard let j = self.index(id) else { return }
                 if check.duration > 0 { self.takes[j].info.duration = check.duration }
-                if !check.hasAudio { self.takes[j].problem = "No sound in this take — check the mic" }
+                if check.duration <= 0 || self.takes[j].info.damaged == true {
+                    // Cut off by the app closing before the movie could be finished: kept, but
+                    // nothing can play it, so it stays out of Final Cut and captions.
+                    self.takes[j].info.damaged = true
+                    self.takes[j].problem = "Cut off when the iPhone app closed and can't be played. The file is kept in All Takes."
+                    self.persist()
+                    return
+                }
+                if !check.hasAudio {
+                    self.takes[j].problem = "No sound in this take — check the mic"
+                } else if self.takes[j].info.interrupted == true {
+                    self.takes[j].problem = "Cut off when the iPhone app closed; saved up to that point."
+                }
                 self.persist()
                 self.sendTakeToFinalCut(id)
                 self.caption(id)

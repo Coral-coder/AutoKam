@@ -2,7 +2,9 @@
 import AVFoundation
 import VideoToolbox
 
-/// Writes one take as a regular QuickTime movie (HEVC/H.264 video + AAC audio) on the phone.
+/// Writes one take as a QuickTime movie (HEVC/H.264 video + AAC audio) on the phone.
+/// The movie is written in fragments every couple of seconds, so if the app is closed or the
+/// phone shuts down mid-take, everything up to the last fragment can still be opened and played.
 /// The finished file is sent to the Mac the moment the take stops. All calls come from the
 /// capture queue.
 final class TakeWriter {
@@ -107,6 +109,9 @@ final class TakeWriter {
     private func setUp(dimensions dims: CMVideoDimensions, start: CMTime) -> Bool {
         guard let writer = try? AVAssetWriter(outputURL: fileURL, fileType: .mov) else { return false }
         writer.shouldOptimizeForNetworkUse = false
+        // Crash-safe: Apple's docs say a fragmented QuickTime movie can be opened and played even
+        // if writing is interrupted. Must be set before writing starts.
+        writer.movieFragmentInterval = CMTime(seconds: 2, preferredTimescale: 600)
 
         var compression: [String: Any] = [
             AVVideoAverageBitRateKey: config.bitrate,

@@ -644,13 +644,16 @@ private struct FinalCutBox: View {
                     if let status = model.captionStatus {
                         Text(status).font(.caption).foregroundStyle(.secondary)
                     }
-                    Toggle("Import every take into Final Cut as it arrives", isOn: $model.fcpImportTakes)
-                    Toggle("Copy takes into the library (then AutoKam offers to delete its copy)", isOn: $model.fcpCopyMedia)
                     HStack {
-                        Toggle("Rebuild the rough-cut timeline when a take is kept", isOn: $model.fcpAutoTimeline)
+                        Text("Send rough cut now puts every take and the timeline into Final Cut as one file, so it asks you once.")
+                            .font(.caption).foregroundStyle(.secondary)
                         Spacer()
-                        Button("Send rough cut now") { model.sendRoughCut() }
+                        Button(model.roughCutSending ? "Sending…" : "Send rough cut now") { model.sendRoughCut() }
+                            .disabled(model.roughCutSending)
                     }
+                    Toggle("Copy takes into the library (then AutoKam offers to delete its copy)", isOn: $model.fcpCopyMedia)
+                    Toggle("Also import each take as it arrives (Final Cut asks every time)", isOn: $model.fcpImportTakes)
+                    Toggle("Also rebuild the rough cut whenever a take is kept (Final Cut asks every time)", isOn: $model.fcpAutoTimeline)
                     if let status = model.fcpStatus {
                         HStack {
                             Text(status).font(.caption).foregroundStyle(.secondary)

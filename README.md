@@ -46,11 +46,46 @@ Change the folder or start a new session from the Mac window. Files are regular 
 
 ## Final Cut Pro
 
-The Mac app imports each take into Final Cut Pro as it arrives (an event named after the
-session, keyword per segment, kept takes marked Favorite) and rebuilds a rough-cut project —
-the latest kept take of each segment, in order — whenever a take is kept. Pick the library in
-the Mac app. Final Cut can't edit an existing project from outside, so each rebuild arrives as
-a new project version.
+**Send rough cut now** on the Mac puts the whole session into Final Cut Pro as one file: every
+take (an event named after the session, keyword per segment, kept takes marked Favorite) and a
+rough-cut project with the latest kept take of each segment, in order. Final Cut asks you to
+confirm once. Extra clicks while it's sending are ignored. Pick the library in the Mac app.
+Final Cut can't edit an existing project from outside, so each send arrives as a new project
+version.
+
+Importing each take as it arrives, and rebuilding the rough cut whenever a take is kept, are
+off by default (Final Cut asks every time). Both can be turned back on in the Mac window.
+
+## Products
+
+- **Product box** (yellow, dashed): only things held up inside it count as products, so
+  products in the background are ignored. Drag its label to move it and its corner to resize
+  it. Settings → Focus → Only products inside the product box; the same section puts it back
+  in the middle. It's locked while recording.
+- **Box and name**: while you hold a product up, a box is drawn around the product itself, pink
+  until the Mac knows what it is, then blue with its name. Settings → On screen.
+- The Mac only looks inside the product box when it works out the product from the movie.
+
+## When the iPhone gets hot
+
+AutoKam watches iOS's thermal state and the camera's own pressure level.
+
+- **Warm:** the live view on the Mac drops to 8 frames a second.
+- **Hot:** filming drops to 30 fps, hands are read less often, the live view is small and
+  slow, product close-ups stop and transfers wait. A notice says so. 4K 30 or 1080p 60 runs
+  cooler than 4K 60.
+- **Too hot:** the take is stopped and saved, and a new take can't start until it cools.
+- When it cools down everything goes back to normal and waiting takes are sent.
+
+## If the app closes while filming or sending
+
+- Takes are written in 2-second fragments, so a take cut off by the app closing still plays up
+  to that point. It's marked cut off and sent to the Mac as usual.
+- A take that can't be played (cut off by an older build) is kept on the iPhone, never deleted
+  after sending, and left out of Final Cut on the Mac. It's in Files → On My iPhone → AutoKam →
+  Takes.
+- If the app closes twice while sending the same take, that take waits until you tap
+  Settings → Send waiting takes now, so the app doesn't keep closing on launch.
 
 ## How it works
 

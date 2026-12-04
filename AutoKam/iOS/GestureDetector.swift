@@ -80,6 +80,11 @@ final class GestureDetector {
     /// When set, a one-hand gesture only counts inside this part of the frame (upright picture,
     /// 0–1, y up). Hands anywhere else are ignored.
     var zone: CGRect?
+    /// When set, only something held up inside this part of the frame counts as a product
+    /// (upright picture, 0–1, y up). Products and hands elsewhere (shelves behind her) are ignored.
+    var productZone: CGRect?
+    /// Seconds between hand checks. Raised while the phone is hot.
+    var minInterval: Double = 0.045
     /// Whether a hand is in the gesture corner right now. Main queue.
     var onHandInZone: ((Bool) -> Void)?
     private var lastHandInZone = false
@@ -106,7 +111,7 @@ final class GestureDetector {
         guard enabled else { return }
         let now = CACurrentMediaTime()
         lock.lock()
-        if busy || now - lastRun < 0.045 {
+        if busy || now - lastRun < minInterval {
             lock.unlock()
             return
         }
@@ -140,7 +145,8 @@ final class GestureDetector {
                     }
                     if inZone, let sighting = Self.classify(hand, aspect: aspect, t: t) {
                         if !disabled.contains(sighting.gesture) { sightings.append(sighting) }
-                    } else if shown == nil, let object = Self.showingObject(hand, aspect: aspect) {
+                    } else if shown == nil, let object = Self.showingObject(hand, aspect: aspect),
+                              Self.inProductZone(object.point, aspect: aspect, zone: productZone) {
                         shown = object
                     }
                 }
@@ -422,6 +428,14 @@ final class GestureDetector {
         return "I \(mark(h.index))  M \(mark(h.middle))  R \(mark(h.ring))  L \(mark(h.little))  "
             + "thumb \(h.thumbOut ? (h.thumbPointsUp ? "up" : "out") : "in")  tilt \(tilt)  "
             + String(format: "conf %.2f", observation.confidence) + "  → \(result)"
+    }
+
+    /// A shown object's point (square coordinates, y up) is inside the product box, with a little
+    /// slack at the edges. No box means anywhere counts.
+    private static func inProductZone(_ point: CGPoint, aspect: CGFloat, zone: CGRect?) -> Bool {
+        guard let zone else { return true }
+        let raw = CGPoint(x: point.x / max(aspect, 0.01), y: point.y)
+        return zone.insetBy(dx: -0.03, dy: -0.03).contains(raw)
     }
 
     private static func showingObject(_ observation: VNHumanHandPoseObservation, aspect: CGFloat) -> (point: CGPoint, scale: CGFloat)? {

@@ -60,13 +60,20 @@ enum ProductFinder {
         }.map(\.start)
     }
 
-    /// A frame of the movie, as image + JPEG.
-    static func frame(of movie: URL, at seconds: Double) async -> Sighting? {
+    /// A frame of the movie, as image + JPEG; only the part inside `zone` (the product box, as a
+    /// share of the upright picture, origin top-left) when one is given.
+    static func frame(of movie: URL, at seconds: Double, zone: CGRect? = nil) async -> Sighting? {
         let generator = AVAssetImageGenerator(asset: AVURLAsset(url: movie))
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: 1920, height: 1920)
-        guard let image = try? await generator.image(at: CMTime(seconds: max(0, seconds), preferredTimescale: 600)).image,
-              let jpeg = jpegData(image) else { return nil }
+        guard var image = try? await generator.image(at: CMTime(seconds: max(0, seconds), preferredTimescale: 600)).image
+        else { return nil }
+        if let zone {
+            let w = CGFloat(image.width), h = CGFloat(image.height)
+            let crop = CGRect(x: zone.minX * w, y: zone.minY * h, width: zone.width * w, height: zone.height * h).integral
+            if crop.width >= 32, crop.height >= 32, let cropped = image.cropping(to: crop) { image = cropped }
+        }
+        guard let jpeg = jpegData(image) else { return nil }
         return Sighting(at: seconds, image: image, jpeg: jpeg)
     }
 
@@ -109,11 +116,11 @@ enum ProductFinder {
     /// and the label text; what she said only helps choose, since speech recognition often
     /// mishears brand names.
     static func identify(transcript: [Transcriber.Line], sightings given: [Sighting], movie: URL,
-                         keys: SearchKeys) async -> Identified? {
+                         keys: SearchKeys, zone: CGRect? = nil) async -> Identified? {
         var sightings = given
         if sightings.isEmpty {
             for moment in introMoments(transcript).prefix(2) {
-                if let s = await frame(of: movie, at: moment + 1.0) { sightings.append(s) }
+                if let s = await frame(of: movie, at: moment + 1.0, zone: zone) { sightings.append(s) }
             }
         }
         guard !sightings.isEmpty else { return nil }

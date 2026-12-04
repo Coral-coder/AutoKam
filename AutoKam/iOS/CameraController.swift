@@ -45,6 +45,13 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     /// A short message about why the camera (or its sound) is paused; nil when all is well.
     /// Called on the main queue.
     var onNotice: ((String?) -> Void)?
+    /// How hard the camera system is working (heat, power): 0 nominal, 1 fair, 2 serious,
+    /// 3 critical, 4 about to shut down. Main queue.
+    var onPressure: ((Int) -> Void)?
+    private var pressureObservation: NSKeyValueObservation?
+    /// The frame rate the chosen mode runs at, and a lower cap while the phone is hot.
+    private var modeFPS = 0      // session queue
+    private var fpsCap: Int?     // session queue
 
     override init() {
         super.init()
@@ -122,6 +129,12 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 metadataOutput.metadataObjectTypes = [.face]
             }
             if let device = currentDevice {
+                // Apple's advice: watch the device's system pressure and lower the frame rate
+                // before the capture system shuts itself down.
+                pressureObservation = device.observe(\.systemPressureState, options: [.initial, .new]) { [weak self] device, _ in
+                    let level = Self.pressureLevel(device.systemPressureState.level)
+                    DispatchQueue.main.async { self?.onPressure?(level) }
+                }
                 configureAutoFocus(device, at: nil)
                 focusObservation = device.observe(\.isAdjustingFocus, options: [.initial, .new]) { [weak self] device, _ in
                     let adjusting = device.isAdjustingFocus
@@ -154,7 +167,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             session.commitConfiguration()
             if !session.isRunning { session.startRunning() }
             // Formats can reset the frame rate when the session commits; set it again.
-            if let device = currentDevice, let mode { applyFrameRate(device, fps: mode.fps) }
+            modeFPS = mode?.fps ?? 0
+            if let device = currentDevice, let mode { applyFrameRate(device, fps: min(mode.fps, fpsCap ?? mode.fps)) }
             if let device = currentDevice { applyExposure(device) }
             let active = currentDevice
             DispatchQueue.main.async { completion(active, mode) }
@@ -206,6 +220,28 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         applyFrameRate(device, fps: rate)
         let d = dims(format)
         return ActiveMode(width: Int(d.width), height: Int(d.height), fps: rate, hdr: hdr)
+    }
+
+    static func pressureLevel(_ level: AVCaptureDevice.SystemPressureState.Level) -> Int {
+        switch level {
+        case .nominal: return 0
+        case .fair: return 1
+        case .serious: return 2
+        case .critical: return 3
+        case .shutdown: return 4
+        default: return 0
+        }
+    }
+
+    /// Caps the frame rate (nil = back to the mode's own rate). Used while the phone is hot:
+    /// half the frames is much less work for the sensor, encoder and hand tracking.
+    func setFrameRateCap(_ cap: Int?) {
+        sessionQueue.async { [self] in
+            guard fpsCap != cap else { return }
+            fpsCap = cap
+            guard let device = currentDevice, modeFPS > 0 else { return }
+            applyFrameRate(device, fps: min(modeFPS, cap ?? modeFPS))
+        }
     }
 
     private func applyFrameRate(_ device: AVCaptureDevice, fps: Int) {

@@ -104,6 +104,13 @@ struct CameraScreen: View {
                 LevelIndicator(level: model.level)
             }
 
+            if let productZone = model.productZoneScreenRect {
+                ProductZone(rect: productZone, locked: model.isRecording) { newRect in
+                    model.setProductZone(newRect)
+                }
+                .ignoresSafeArea()
+            }
+
             if let zone = model.zoneScreenRect {
                 GestureZone(rect: zone, active: model.handInZone || model.gestureProgress != nil) { newRect in
                     model.setZone(newRect)
@@ -315,9 +322,10 @@ struct CameraScreen: View {
 
     @ViewBuilder
     private var cameraNoticeView: some View {
-        if let notice = model.cameraNotice {
+        if let notice = model.cameraNotice ?? model.heatNotice {
             Button { model.resumeCamera() } label: {
-                Label(notice, systemImage: notice.hasPrefix("On a call") ? "phone.fill" : "exclamationmark.triangle.fill")
+                Label(notice, systemImage: notice.hasPrefix("On a call") ? "phone.fill"
+                      : notice.hasPrefix("iPhone is") ? "thermometer.high" : "exclamationmark.triangle.fill")
                     .font(.footnote.weight(.semibold))
                     .padding(.horizontal, 12).padding(.vertical, 8)
                     .background(Color.orange.opacity(0.85), in: Capsule())
@@ -839,6 +847,10 @@ struct SettingsView: View {
             Toggle("Show the focus target", isOn: st.showFocusTarget)
             Toggle("Focus on things I hold up", isOn: st.focusOnShownObjects)
             if model.settings.focusOnShownObjects {
+                Toggle("Only products inside the product box", isOn: st.useProductZone)
+                if model.settings.useProductZone {
+                    Button("Put the product box back in the middle") { model.settings.resetProductZone() }
+                }
                 SliderRow(title: "Hold steady for", value: st.objectHoldSeconds, range: 0.1 ... 2, step: 0.05, format: "%.2f s")
                 SliderRow(title: "Back to the face after", value: st.objectReleaseSeconds, range: 0.2 ... 3, step: 0.1, format: "%.1f s")
             }
@@ -861,7 +873,7 @@ struct SettingsView: View {
         Section("On screen") {
             Toggle("Level", isOn: st.showLevel)
             Toggle("Warn when my face is sideways", isOn: st.warnSidewaysFace)
-            Toggle("Box around products (experimental)", isOn: st.showProductBox)
+            Toggle("Box and name around products", isOn: st.showProductBox)
             Toggle("Sound meter", isOn: st.showVUMeter)
             Toggle("Mic name", isOn: st.showMicChip)
             Toggle("Free space and filming time left", isOn: st.showStorage)
@@ -970,7 +982,13 @@ struct TakesView: View {
 
     @ViewBuilder
     private func status(for take: LocalTake) -> some View {
-        if take.synced {
+        if take.info.damaged == true {
+            Label("Cut off, can\u{2019}t be played (kept on this iPhone)", systemImage: "exclamationmark.triangle.fill")
+                .labelStyle(.iconOnly).foregroundStyle(.red)
+        } else if take.info.interrupted == true && !take.synced {
+            Label("Cut off, saved up to that point", systemImage: "scissors")
+                .labelStyle(.iconOnly).foregroundStyle(.yellow)
+        } else if take.synced {
             Label("On Mac", systemImage: "checkmark.circle.fill")
                 .labelStyle(.iconOnly).foregroundStyle(.green)
         } else if !take.info.finished {
