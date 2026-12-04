@@ -671,7 +671,7 @@ private struct FinalCutBox: View {
         } label: {
             Text("Final Cut Pro")
         }
-        .help("Each take is imported into an event named after the session (keyword per segment, kept takes marked Favorite). The rough cut has one clip per segment, in order, with no gaps. A segment with several takes is an audition: the kept (otherwise latest) take plays, the others wait inside it (select it and press Y to swap), each carrying its own captions. Final Cut can't change an existing project from outside, so each rebuild is a new project version.")
+        .help("Each take is imported into an event named after the session (keyword per segment, kept takes marked Favorite). The rough cut has one clip per segment, in order, with no gaps. A segment with several takes is an audition: the kept (otherwise latest) take plays, the others wait inside it (select it and press Y to swap). Captions aren't put on the timeline; each video has one .srt caption file next to it. Final Cut can't change an existing project from outside, so each rebuild is a new project version.")
     }
 }
 #endif

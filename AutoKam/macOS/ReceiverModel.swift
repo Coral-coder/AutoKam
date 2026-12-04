@@ -234,7 +234,7 @@ final class ReceiverModel: ObservableObject {
             .filter { !$0.isEmpty }
     }
 
-    /// Transcribes a take on this Mac and stores the caption lines with it.
+    /// Transcribes a take on this Mac, stores the caption lines and writes an .srt next to it.
     private func caption(_ id: UUID) {
         guard captionTakes, let take = takes.first(where: { $0.id == id }), take.captions == nil,
               let path = take.finalPath else { return }
@@ -245,12 +245,20 @@ final class ReceiverModel: ObservableObject {
             let lines = await Transcriber.transcribe(url, engine: engine) { message in
                 Task { @MainActor in self.captionStatus = message }
             }
-            // No .srt per take any more: the captions go on the rough cut, and one captions file
-            // for the whole rough cut is written when it's sent.
+            if let lines, !lines.isEmpty {
+                try? Transcriber.srt(lines).write(to: url.deletingPathExtension().appendingPathExtension("srt"),
+                                                  atomically: true, encoding: .utf8)
+            }
             await MainActor.run {
                 self.captioning.remove(id)
                 if let j = self.index(id) {
                     self.takes[j].captions = lines ?? []
+                    if let goodPath = self.takes[j].goodPath, let lines, !lines.isEmpty {
+                        let good = URL(fileURLWithPath: goodPath).deletingPathExtension().appendingPathExtension("srt")
+                        let end = self.takes[j].info.trimEnd ?? .infinity
+                        let kept = lines.filter { $0.start < end }.map { Transcriber.Line(start: $0.start, end: min($0.end, end), text: $0.text) }
+                        try? Transcriber.srt(kept).write(to: good, atomically: true, encoding: .utf8)
+                    }
                     self.persist()
                 }
                 self.findProduct(id)
@@ -557,10 +565,8 @@ final class ReceiverModel: ObservableObject {
         pendingImports[session] = nil
         if pendingImports.isEmpty { importWork?.cancel() }
         roughCutSending = true
-        let captionsFile = sessionDirectory(for: session).appendingPathComponent("Rough cut captions.srt")
         Task {
-            let ok = await FinalCut.send(event: session, clips: [], timeline: (name, segments), library: library,
-                                         writeTo: folder, copyMedia: copy, captionsFile: captionsFile)
+            let ok = await FinalCut.send(event: session, clips: [], timeline: (name, segments), library: library, writeTo: folder, copyMedia: copy)
             let count = segments.reduce(0) { $0 + $1.count }
             await MainActor.run {
                 self.roughCutSending = false

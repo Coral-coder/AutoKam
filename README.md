@@ -58,11 +58,9 @@ version.
 Importing each take as it arrives, and rebuilding the rough cut whenever a take is kept, are
 off by default (Final Cut asks every time). Both can be turned back on in the Mac window.
 
-Captions come on the rough cut, attached to each take, as two-line captions (about half as many
-pieces as before). Final Cut always shows each caption as its own small clip in the caption lane;
-it has no single block of subtitles. AutoKam no longer writes an .srt file next to every take.
-Instead each send writes one file for the whole rough cut, "Rough cut captions.srt", in the
-session folder. Older .srt files are left where they are.
+Captions: each video gets one .srt caption file next to it (the take, and the trimmed kept copy).
+The rough cut no longer carries hundreds of separate caption pieces. To add a video's captions in
+Final Cut, use File > Import > Captions and pick its .srt.
 
 ## Products
 
