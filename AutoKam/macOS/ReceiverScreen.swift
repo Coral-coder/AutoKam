@@ -237,9 +237,11 @@ private struct PhonePane: View {
             GroupBox {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(HandGesture.allCases, id: \.self) { gesture in
-                        let meaning = model.phoneStatus?.gestureMeanings?[gesture.rawValue] ?? gesture.meaning
-                        let action = GestureAction.allCases.first { $0.meaning == meaning }
-                            ?? GestureAction.allCases.first { $0.standardGesture == gesture } ?? .stop
+                        let said = model.phoneStatus?.gestureMeanings?[gesture.rawValue] ?? gesture.meaning
+                        let action = GestureAction.allCases.first { $0.meaning == said }
+                            ?? GestureAction.allCases.first { $0.standardGesture == gesture } ?? .start
+                        let meaning = action == .cut && model.phoneStatus?.peaceWaits == true
+                            ? said + ", then wait for \(GestureAction.start.standardGesture.emoji)" : said
                         HStack {
                             Text(gesture.emoji)
                                 .frame(width: 30, height: 24)
@@ -249,7 +251,7 @@ private struct PhonePane: View {
                                 .fontWeight(.semibold)
                         }
                     }
-                    Text("One hand inside the corner box on the phone screen, held for a moment. Every take lands in All Takes; kept takes (✊ and 👍) are also copied to Good Takes with the gesture trimmed off — import that folder into your editor.")
+                    Text("One hand inside the corner box on the phone screen, held for a moment. To stop without keeping, use Stop here or the record button on the phone. Every take lands in All Takes; kept takes (✌️ and 👍) are also copied to Good Takes with the gesture trimmed off — import that folder into your editor.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)

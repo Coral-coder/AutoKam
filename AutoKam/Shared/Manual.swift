@@ -8,7 +8,6 @@ extension GestureAction {
         case .start: return Color(red: 1.0, green: 0.584, blue: 0.0)   // orange
         case .cut: return Color(red: 0.204, green: 0.78, blue: 0.349)  // green
         case .keep: return Color(red: 0.039, green: 0.518, blue: 1.0)  // blue
-        case .stop: return Color(red: 1.0, green: 0.231, blue: 0.188)  // red
         }
     }
 
@@ -18,7 +17,6 @@ extension GestureAction {
         case .start: return "Start / redo"
         case .cut: return "Good, next part"
         case .keep: return "Good, all done"
-        case .stop: return "Stop, not kept"
         }
     }
 }
@@ -49,7 +47,8 @@ enum Manual {
         ]),
         HelpTopic(id: "filming", title: "Filming", symbol: "hand.raised.fill", sections: [
             ("The gesture box", "A box sits in the **top right corner** of the iPhone screen. To control the camera, make a hand sign **inside that box** and hold it still for about a second. A **double beep** means it worked. Hands anywhere else are ignored, so you can talk and hold things freely."),
-            ("The hand signs", "These are the usual ones. The **cheat sheet** at the top of the iPhone screen always shows the current set, each sign in its own color: **orange** start or redo, **green** good part, **blue** good and done, **red** stop.\n✋ **Open hand**: start filming. While filming, it means \"I goofed\": that try is set aside and the same part starts again.\n✊ **Fist**: that part is good. It's kept, and the next part counts in.\n👍 **Thumbs up**: keep this one and stop.\n✌️ **Peace sign**: stop without keeping."),
+            ("The hand signs", "There are three. The **cheat sheet** at the top of the iPhone screen always shows them, each in its own color: **orange** start or redo, **green** next part, **blue** keep and stop.\n✋ **Open hand**: start filming. While filming, it means \"I goofed\": that try is set aside and the same part starts again.\n✌️ **Peace sign**: that part is good. It's kept, and you move on to the next part.\n👍 **Thumbs up**: keep this one and stop.\nTo stop without keeping, tap the record button on the iPhone, or Stop on the Mac."),
+            ("Peace sign: keep going or wait", "You choose what happens after the peace sign in **Settings → Gestures**, with the switch **\"✌️ waits for ✋ before the next part\"**.\n**Off** (the usual): the part is kept and the next part counts in straight away, so you keep filming.\n**On**: the part is kept, then filming stops. Take a breath, check your notes, and show an open hand when you're ready for the next part.\nThe cheat sheet says which way it's set: \"Next part, keep going\" or \"Next part, then wait\"."),
             ("Parts and tries", "A video is made of **parts** (called segments), and each part can take a few tries. The screen shows where you are, like **Seg 02 · Take 03**. Every try is saved; the good ones are marked."),
             ("If someone is helping", "The Mac shows a live view of the camera and has **Record**, **Retake**, **Keep** and **Cut** buttons that do the same as the hand signs."),
             ("If you say a line twice", "When you stop for a moment and then say a line you just said, an orange note pops up on the iPhone: **You said that again**. It's only a suggestion: make the open-hand sign for a fresh try at this part, so the edit stays clean. Nothing is cut by itself. It's turned on or off on the Mac, in the Final Cut Pro box."),

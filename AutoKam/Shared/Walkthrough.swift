@@ -32,14 +32,14 @@ enum Walkthrough {
         WalkthroughPage(symbol: "hand.raised.fill", title: "4 · Hand gestures — in the corner", lines: [
             "A box is drawn in the top corner of the camera screen. Make the gesture with one hand inside that box and hold it for one second — you'll hear a double beep when it registers. Hands anywhere else — holding a product or a mirror, talking — are ignored.",
             "✋  Open hand: start recording. While recording it means \"goofed\": that take is tossed and the same segment counts in again.",
-            "✊  Fist: cut. This take is kept, then the next segment counts in, so there's time to drop your hand.",
+            "✌️  Peace sign: next part. This take is kept, then the next part counts in, so there's time to drop your hand. (Settings → Gestures can make it wait for ✋ instead.)",
             "👍  Thumbs up: keep this take and stop.",
-            "✌️  Peace sign: stop without keeping.",
+            "To stop without keeping, tap the record button.",
             "The box turns green when it sees your hand, a ring fills while the gesture is read, then a ✓ and a sound confirm it. Settings → Gestures: which corner, Both-hands mode, sensitivity. Tap the gesture bar to pause gestures.",
         ]),
         WalkthroughPage(symbol: "film.stack", title: "5 · Segments and takes", lines: [
             "A video is built from segments, and each segment can take a few tries.",
-            "Seg 01 · Take 01, goofed ✋ → Seg 01 · Take 02, nailed it ✊ → Seg 02 · Take 01 … last segment done 👍",
+            "Seg 01 · Take 01, goofed ✋ → Seg 01 · Take 02, nailed it ✌️ → Seg 02 · Take 01 … last segment done 👍",
             "Files are named the same way, \"Seg 02 - Take 03\". The arrows by the segment number step it by hand.",
         ]),
         WalkthroughPage(symbol: "scissors", title: "6 · Editing", lines: [

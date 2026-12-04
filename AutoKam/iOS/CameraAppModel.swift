@@ -86,6 +86,11 @@ struct CaptureSettings: Codable, Equatable {
     var disabledGestures: [String] = []
     /// Which hand shape does what (action → gesture); anything missing is standard.
     var gestureMap: [String: String] = [:]
+    /// ✌️ ends the part as a keeper; then either count in the next part (false) or stop and
+    /// wait for ✋ to start it (true).
+    var peaceWaits = false
+    /// 3 = the three-sign set (✋ ✌️ 👍). Older saved settings had a ✊ and are reset once.
+    var gestureSet = 3
     /// The gesture box, as a share of the picture as it appears on screen (origin top-left).
     var zoneX = 0.55, zoneY = 0.0, zoneW = 0.45, zoneH = 0.4
     var holdSeconds = 1.0
@@ -173,6 +178,13 @@ struct CaptureSettings: Codable, Equatable {
         gestureMode = v(.gestureMode, d.gestureMode)
         disabledGestures = v(.disabledGestures, d.disabledGestures)
         gestureMap = v(.gestureMap, d.gestureMap)
+        peaceWaits = v(.peaceWaits, d.peaceWaits)
+        // Settings saved before the three-sign set: start from the standard signs, all on.
+        if v(.gestureSet, 0) < 3 {
+            gestureMap = [:]
+            disabledGestures = []
+        }
+        gestureSet = 3
         zoneX = v(.zoneX, d.zoneX); zoneY = v(.zoneY, d.zoneY); zoneW = v(.zoneW, d.zoneW); zoneH = v(.zoneH, d.zoneH)
         if c.contains(.zoneX) == false, let legacy = try? decoder.container(keyedBy: LegacyKeys.self),
            (try? legacy.decodeIfPresent(String.self, forKey: .cornerSide)) == "left" {
@@ -238,7 +250,7 @@ struct CaptureSettings: Codable, Equatable {
     private enum LegacyKeys: String, CodingKey { case cornerSide }
 
     enum CodingKeys: String, CodingKey {
-        case gesturesEnabled, gestureMode, disabledGestures, gestureMap, zoneX, zoneY, zoneW, zoneH, holdSeconds,
+        case gesturesEnabled, gestureMode, disabledGestures, gestureMap, peaceWaits, gestureSet, zoneX, zoneY, zoneW, zoneH, holdSeconds,
              jointConfidence, straightAngle, bentAngle, maxTilt, stillness, minFrames, cooldownSeconds,
              lockoutSeconds, gestureDebug, countdown, minCountIn, countInBeeps, confirmBeep, beepVolume,
              trimGesture, trimOffset, deleteAfterTransfer, sendWhileFilming, frontCamera, uhd, fps, quality, hevc, hdr, exposureBias, protectHighlights, whiteFromWhitest, whiteSpot, useFlags, rainbowReference, autoHighlights,
@@ -692,19 +704,30 @@ final class CameraAppModel: ObservableObject {
         startTake(minimumCountIn: settings.minCountIn)
     }
 
-    /// ✊ Keep this take, move on to the next segment and count it in.
+    /// ✌️ Keep this take and move on to the next part. Then count it in, or (with
+    /// "Peace sign waits" on) stop and wait for ✋ to start it.
     func cut(gestureAt: Date? = nil) {
+        let sign = gesture(for: .cut).emoji
+        let startSign = gesture(for: .start).emoji
         switch phase {
         case .recording:
             stopTake(good: true, gestureAt: gestureAt, quiet: true)
             setSegment(segment + 1)
-            showToast("\(gesture(for: .cut).emoji) Cut — Segment \(segment) next", color: .green)
-            startTake(minimumCountIn: settings.minCountIn)
+            if settings.peaceWaits {
+                showToast("\(sign) Kept. Part \(segment) is next: \(startSign) when you're ready", color: .green)
+            } else {
+                showToast("\(sign) Kept. Part \(segment) next", color: .green)
+                startTake(minimumCountIn: settings.minCountIn)
+            }
         case .idle:
-            // Nothing recorded yet for this segment: just start it.
+            // Move on only past a part that has something filmed.
             if hasTakes(inSegment: segment) { setSegment(segment + 1) }
-            showToast("\(gesture(for: .cut).emoji) Segment \(segment)", color: .green)
-            startTake(minimumCountIn: settings.minCountIn)
+            if settings.peaceWaits {
+                showToast("\(sign) Part \(segment) is next: \(startSign) when you're ready", color: .green)
+            } else {
+                showToast("\(sign) Part \(segment)", color: .green)
+                startTake(minimumCountIn: settings.minCountIn)
+            }
         case .countdown:
             break
         }
@@ -1970,7 +1993,7 @@ final class CameraAppModel: ObservableObject {
     }
 
     func action(for gesture: HandGesture) -> GestureAction {
-        GestureAction.allCases.first { self.gesture(for: $0) == gesture } ?? .stop
+        GestureAction.allCases.first { self.gesture(for: $0) == gesture } ?? .start
     }
 
     /// Gives `action` this hand shape; the action that had it takes the one this had.
@@ -2005,22 +2028,16 @@ final class CameraAppModel: ObservableObject {
             case .countdown: action = "Already counting in"
             case .recording:
                 cut(gestureAt: seenAt)
-                action = "Cut → Segment \(segment)"
+                action = settings.peaceWaits ? "Kept → Part \(segment), waiting" : "Kept → Part \(segment)"
             case .idle:
                 cut()
-                action = "Segment \(segment)"
+                action = settings.peaceWaits ? "Part \(segment), waiting" : "Part \(segment)"
             }
         case .keep:
             switch phase {
             case .recording: action = "Kept"; stopTake(good: true, gestureAt: seenAt)
             case .idle: action = "Kept last take"; markLastGood()
             case .countdown: action = "Cancelled"; cancelCountdown()
-            }
-        case .stop:
-            switch phase {
-            case .recording: action = "Stopped"; stopTake(good: false)
-            case .countdown: action = "Cancelled"; cancelCountdown()
-            case .idle: action = "Nothing to stop"
             }
         }
         showRecognized(gesture, action: action)
@@ -2280,6 +2297,7 @@ final class CameraAppModel: ObservableObject {
             bytesPerSecond: storage?.bytesPerSecond,
             gestureMeanings: gesturesAreStandard ? nil
                 : Dictionary(uniqueKeysWithValues: HandGesture.allCases.map { ($0.rawValue, action(for: $0).meaning) }),
+            peaceWaits: settings.peaceWaits,
             productZone: settings.showProductBox ? (productArea?.wire ?? [0.2, 0.2, 0.6, 0.6]) : nil
         )
         link.send(.status(status))

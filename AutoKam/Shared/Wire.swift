@@ -23,67 +23,62 @@ enum AutoKamService {
 }
 
 enum HandGesture: String, Codable, CaseIterable {
-    case openPalm, fist, thumbsUp, peace
+    case openPalm, peace, thumbsUp
 
     var emoji: String {
         switch self {
         case .openPalm: return "✋"
-        case .fist: return "✊"
-        case .thumbsUp: return "👍"
         case .peace: return "✌️"
+        case .thumbsUp: return "👍"
         }
     }
 
     var meaning: String {
         switch self {
-        case .openPalm: return "Start / goofed — redo this segment"
-        case .fist: return "Cut — keep it and count in the next segment"
+        case .openPalm: return "Start / goofed \u{2014} redo this part"
+        case .peace: return "Good \u{2014} on to the next part"
         case .thumbsUp: return "Keep this take and stop"
-        case .peace: return "Stop (not kept)"
         }
     }
 }
 
 /// What a gesture does. Which hand shape does which is hers to choose (Settings → Gestures).
+/// Stopping without keeping has no hand sign: the record button and the Mac's Stop do that.
 enum GestureAction: String, Codable, CaseIterable, Identifiable {
-    case start, cut, keep, stop
+    case start, cut, keep
     var id: String { rawValue }
 
     /// The hand shape that does this unless she changes it.
     var standardGesture: HandGesture {
         switch self {
         case .start: return .openPalm
-        case .cut: return .fist
+        case .cut: return .peace
         case .keep: return .thumbsUp
-        case .stop: return .peace
         }
     }
 
     var title: String {
         switch self {
         case .start: return "Start / redo"
-        case .cut: return "Cut to the next segment"
+        case .cut: return "Next part"
         case .keep: return "Keep and stop"
-        case .stop: return "Stop (not kept)"
         }
     }
 
     var meaning: String {
         switch self {
-        case .start: return "Start / goofed \u{2014} redo this segment"
-        case .cut: return "Cut \u{2014} keep it and count in the next segment"
+        case .start: return "Start / goofed \u{2014} redo this part"
+        case .cut: return "Good \u{2014} on to the next part"
         case .keep: return "Keep this take and stop"
-        case .stop: return "Stop (not kept)"
         }
     }
 
     /// What happens on the phone.
     var onPhone: String {
         switch self {
-        case .start: return "Not filming: starts a take (after the count-in). While filming: scraps this try and starts the same segment again."
-        case .cut: return "Ends this segment as a keeper, then counts you in for the next segment. The gesture itself is trimmed off the end."
+        case .start: return "Not filming: starts a take (after the count-in). While filming: scraps this try and starts the same part again."
+        case .cut: return "Ends this part as a keeper. Then, depending on Settings, it either counts you in for the next part or stops and waits for your open hand. The gesture itself is trimmed off the end."
         case .keep: return "Stops filming and marks the take as a keeper. When not filming, it marks the last take as a keeper."
-        case .stop: return "Stops filming without marking the take as a keeper. During a count-in, it cancels."
         }
     }
 
@@ -93,7 +88,6 @@ enum GestureAction: String, Codable, CaseIterable, Identifiable {
         case .start: return "Every try lands in the session\u{2019}s event, tagged with its segment (\u{201C}Seg 02\u{201D}). In the rough cut, the tries of a segment are an audition: the kept (otherwise latest) try plays, and the others wait inside it, so you can swap one in (select it, press Y)."
         case .cut: return "The clip is marked Favorite (green line) and tagged with its segment. The rough cut gets the next segment placed right after it on the timeline, so segments run in order: Seg 01, Seg 02, Seg 03\u{2026}"
         case .keep: return "The clip is marked Favorite, so filtering the event to Favorites shows only your keepers. A trimmed copy also goes in the Good Takes folder, and it\u{2019}s the try that plays in the rough cut."
-        case .stop: return "The clip still arrives in the event, but with no Favorite mark. In the rough cut it stays inside its segment\u{2019}s audition, so you can still swap it in."
         }
     }
 }
@@ -156,6 +150,8 @@ struct PhoneStatus: Codable, Hashable {
     var bytesPerSecond: Double? = nil
     /// What each hand shape does right now (gesture → meaning), when she has changed them.
     var gestureMeanings: [String: String]? = nil
+    /// ✌️ stops and waits for ✋ after the next part (nil from older phones: it keeps going).
+    var peaceWaits: Bool? = nil
     /// Where the product box is, in the upright picture: x, y, width, height (0–1, top-left).
     var productZone: [Double]? = nil
 }

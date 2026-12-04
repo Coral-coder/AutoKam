@@ -9,7 +9,7 @@ enum Step: String, CaseIterable, Identifiable {
     var caption: String {
         switch self {
         case .connect: return "Open the Mac app first, then the iPhone. A green dot with the Mac\u{2019}s name means ready."
-        case .handSigns: return "Hand signs go inside the corner box. Each has its own color, and two beeps say it worked."
+        case .handSigns: return "Three hand signs go inside the corner box. Each has its own color, and two beeps say it worked."
         case .partsAndTries: return "Each part can take a few tries. Goofed? Start a fresh try instead of redoing the line."
         case .productBox: return "Drag the label to move the yellow product box, and the corner to resize it."
         case .showProduct: return "Hold the product up inside the box, label to the camera. A box and its name appear."
@@ -23,7 +23,7 @@ enum Step: String, CaseIterable, Identifiable {
     var length: Double {
         switch self {
         case .connect: return 5
-        case .handSigns: return 12
+        case .handSigns: return 9
         case .partsAndTries: return 9
         case .productBox, .showProduct, .sendRoughCut, .captions: return 6
         case .swapTake: return 8
@@ -229,8 +229,8 @@ private struct StepDrawing {
     }
 
     private func handSigns(_ t: Double) {
-        let order: [GestureAction] = [.start, .cut, .keep, .stop]
-        let action = order[min(3, Int(t / 3))]
+        let order: [GestureAction] = [.start, .cut, .keep]
+        let action = order[min(order.count - 1, Int(t / 3))]
         let local = t.truncatingRemainder(dividingBy: 3)
         let p = phone(40, 66, 230, 400)
         person(p.midX - 20, p.minY + 170)
@@ -241,7 +241,7 @@ private struct StepDrawing {
         if inside { ring(corner.insetBy(dx: 8, dy: 12), progress: (local - 0.8) / 1.0, Self.tint(action)) }
         if local >= 1.8 { text("beep beep", p.minX + 16, p.maxY - 40, 16, .white, bold: true) }
         for (j, a) in order.enumerated() {
-            let r = CGRect(x: 300, y: 92 + Double(j) * 88, width: 320, height: 76)
+            let r = CGRect(x: 300, y: 110 + Double(j) * 100, width: 320, height: 80)
             box(r, 14, fill: .white, stroke: a == action ? Self.tint(a) : Self.light, width: a == action ? 4 : 2)
             hand(a, r.minX + 40, r.midY, 30)
             text(a.short, r.minX + 80, r.minY + 14, 18, Self.tint(a), bold: true)
@@ -252,7 +252,7 @@ private struct StepDrawing {
     private func partsAndTries(_ t: Double) {
         let rows: [(String, GestureAction, String)] = [
             ("Part 1 \u{00B7} Try 1", .start, "Goofed? Open hand, try again"),
-            ("Part 1 \u{00B7} Try 2", .cut, "Good? Fist, on to the next part"),
+            ("Part 1 \u{00B7} Try 2", .cut, "Good? Peace sign, on to the next part"),
             ("Part 2 \u{00B7} Try 1", .keep, "Last part good? Thumbs up, done"),
         ]
         let shown = min(2, Int(t / 2.6))

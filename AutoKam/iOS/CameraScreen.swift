@@ -502,6 +502,7 @@ struct CameraScreen: View {
     private func label(for gesture: HandGesture) -> String {
         let action = model.action(for: gesture)
         if action == .start { return model.isRecording ? "Redo this part" : "Start" }
+        if action == .cut { return model.settings.peaceWaits ? "Next part, then wait" : "Next part, keep going" }
         return action.short
     }
 
@@ -622,6 +623,9 @@ struct GestureGuide: View {
                         Label("In Final Cut", systemImage: "film.stack").font(.caption.weight(.semibold))
                         Text(action.inFinalCut).font(.footnote)
                     }
+                    if action == .cut {
+                        PeaceWaitsToggle(model: model)
+                    }
                     if !model.isGestureOn(model.gesture(for: action)) {
                         Label("This gesture is switched off in Settings", systemImage: "exclamationmark.triangle")
                             .font(.caption).foregroundStyle(.orange)
@@ -634,7 +638,7 @@ struct GestureGuide: View {
                 Button("Back to the standard gestures") { model.resetGestures() }
                     .disabled(model.gesturesAreStandard)
             } footer: {
-                Text("Standard: ✋ start / redo · ✊ cut · 👍 keep · ✌️ stop.")
+                Text("Standard: ✋ start / redo · ✌️ next part · 👍 keep and stop. To stop without keeping, tap the record button or Stop on the Mac.")
             }
         }
         .navigationTitle("Gestures")
@@ -754,6 +758,7 @@ struct SettingsView: View {
                 ))
                 .font(.subheadline)
             }
+            PeaceWaitsToggle(model: model)
             HStack {
                 Text("Shape preset")
                 Spacer()
@@ -777,7 +782,7 @@ struct SettingsView: View {
         } header: {
             Text("Gestures")
         } footer: {
-            Text("In the corner mode, drag the box on the camera screen to move it and its round handle to resize it. \(model.gesture(for: .start).emoji) start / redo · \(model.gesture(for: .cut).emoji) cut · \(model.gesture(for: .keep).emoji) keep · \(model.gesture(for: .stop).emoji) stop.")
+            Text("In the corner mode, drag the box on the camera screen to move it and its round handle to resize it. \(model.gesture(for: .start).emoji) start / redo · \(model.gesture(for: .cut).emoji) next part · \(model.gesture(for: .keep).emoji) keep and stop.")
         }
     }
 
@@ -1043,3 +1048,25 @@ struct TakesView: View {
     }
 }
 #endif
+
+
+/// What the next-part sign (✌️ unless she changed it) does after it keeps the part.
+struct PeaceWaitsToggle: View {
+    @ObservedObject var model: CameraAppModel
+
+    var body: some View {
+        let sign = model.gesture(for: .cut).emoji
+        let start = model.gesture(for: .start).emoji
+        VStack(alignment: .leading, spacing: 4) {
+            Toggle("\(sign) waits for \(start) before the next part", isOn: Binding(
+                get: { model.settings.peaceWaits },
+                set: { model.settings.peaceWaits = $0 }
+            ))
+            .font(.subheadline)
+            Text(model.settings.peaceWaits
+                 ? "On: \(sign) keeps this part, then stops. Show \(start) when you're ready to film the next part."
+                 : "Off: \(sign) keeps this part and counts you straight into the next one.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}

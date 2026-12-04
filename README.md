@@ -18,17 +18,21 @@ Final Cut, captions, and what to do when something goes wrong.
 ## Hand gestures (hold it up and still for a moment; Settings → Gestures → Sensitivity)
 
 The cheat sheet at the top of the phone screen shows each sign in its color: orange start or
-redo, green good part, blue good and done, red stop. The Mac and the manual use the same colors.
+redo, green next part, blue keep and stop. The Mac and the manual use the same colors.
 
 
 | Gesture | Not recording | Recording |
 |---|---|---|
 | ✋ open hand | start (counts in) | goofed — toss this take, count in the same segment again |
-| ✊ fist | start the next segment (counts in) | **cut** — keep this take, count in the next segment |
+| ✌️ peace sign | start the next segment (counts in) | **next part**: keep this take, count in the next segment |
 | 👍 thumbs up | keep the last take | stop and **keep** this take |
-| ✌️ peace sign | — | stop (not kept) |
 
-The phone pops up the gesture it recognised and what it did. Retakes and cuts always count in
+There's no sign for "stop without keeping" (a plain fist looked too much like a hand holding a
+product); use the record button or the Mac's Stop. **Settings → Gestures → "✌️ waits for ✋ before
+the next part"** makes the peace sign keep the part and then stop, waiting for an open hand,
+instead of counting straight into the next part.
+
+The phone pops up the gesture it recognised and what it did. Retakes and next parts count in
 (at least 2 s, with beeps) so there's time to drop the hand. Kept takes are copied to
 **Good Takes** with the gesture cut off the end; files are named `Seg 02 - Take 03`.
 

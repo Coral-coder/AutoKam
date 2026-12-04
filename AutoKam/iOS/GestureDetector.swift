@@ -34,7 +34,7 @@ struct GestureProgress: Equatable {
     var progress: Double
 }
 
-/// Looks for ✋ / ✊ / 👍 / ✌️ held for `holdDuration` seconds, checking about 20 times a second
+/// Looks for ✋ / ✌️ / 👍 held for `holdDuration` seconds, checking about 20 times a second
 /// on the phone itself. Callbacks arrive on the main queue.
 final class GestureDetector {
     var enabled = true
@@ -172,7 +172,6 @@ final class GestureDetector {
     }
 
     private func hold(for gesture: HandGesture) -> Double {
-        // A hand passes through a fist on its way to a thumbs-up, so a fist needs a bit longer.
         tuning.hold
     }
 
@@ -313,7 +312,7 @@ final class GestureDetector {
         func finger(_ mcp: VNHumanHandPoseObservation.JointName, _ pip: VNHumanHandPoseObservation.JointName,
                     _ dip: VNHumanHandPoseObservation.JointName, _ tip: VNHumanHandPoseObservation.JointName) -> Finger {
             guard let wrist, let m = p(mcp), let pi = p(pip) else { return .unseen }
-            // In a fist the fingertips are hidden; their rough positions are still useful.
+            // With the fingers folded the tips are hidden; their rough positions are still useful.
             guard let di = p(dip, 0.05), let ti = p(tip, 0.05) else { return .unseen }
             let atPIP = Self.angle(m, pi, di)
             let atDIP = Self.angle(pi, di, ti)
@@ -370,17 +369,7 @@ final class GestureDetector {
            let a = h.p(.indexTip), let b = h.p(.middleTip), Hand.d(a, b) > scale * 0.25 {
             return Sighting(gesture: .peace, wrist: wrist, scale: scale)
         }
-        // ✊ all four fingers folded tight (tips near their knuckles — a hand wrapped around
-        // something you're holding up is wider than that) and the thumb not sticking up.
-        let pairs: [(VNHumanHandPoseObservation.JointName, VNHumanHandPoseObservation.JointName)] =
-            [(.indexTip, .indexMCP), (.middleTip, .middleMCP), (.ringTip, .ringMCP), (.littleTip, .littleMCP)]
-        let tight = pairs.filter { tip, mcp in
-            guard let a = h.p(tip, 0.05), let b = h.p(mcp, 0.05) else { return false }
-            return Hand.d(a, b) < scale * 0.75
-        }.count >= 3
-        if folded && tight && !h.thumbPointsUp {
-            return Sighting(gesture: .fist, wrist: wrist, scale: scale)
-        }
+        // A plain fist is no sign any more (a hand holding a product looks like one).
         return nil
     }
 
