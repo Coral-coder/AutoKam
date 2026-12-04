@@ -1030,6 +1030,36 @@ final class ReceiverModel: ObservableObject {
         closeHandle(id)
         let take = takes[i]
         let partial = URL(fileURLWithPath: take.partialPath)
+        // Most of a take arrives while it's being filmed. Before telling the iPhone it's safe
+        // (it may then delete its copy), check the movie plays to its full length. If it
+        // doesn't, ask for the whole file again, once.
+        if take.info.totalBytes > 0, take.info.interrupted != true, take.info.damaged != true,
+           !checkedWhole.contains(id) {
+            checkedWhole.insert(id)
+            let expected = take.info.duration
+            Task {
+                let check = await Remux.inspect(partial)
+                await MainActor.run {
+                    self.finalizing.remove(id)
+                    guard let j = self.index(id), !self.takes[j].saved else { return }
+                    let whole = check.duration > 0 && (expected <= 0 || check.duration >= expected - 1.0)
+                    if whole || self.resentWhole.contains(id) {
+                        self.finalize(id)
+                        return
+                    }
+                    self.resentWhole.insert(id)
+                    self.checkedWhole.remove(id)
+                    if let handle = try? FileHandle(forWritingTo: partial) {
+                        try? handle.truncate(atOffset: 0)
+                        try? handle.close()
+                    }
+                    self.takes[j].have = 0
+                    self.persist()
+                    self.broadcast(.takeStatus(id: id, have: 0, saved: false))
+                }
+            }
+            return
+        }
         let allDir = sessionDirectory(for: take.info.session).appendingPathComponent("All Takes", isDirectory: true)
         try? FileManager.default.createDirectory(at: allDir, withIntermediateDirectories: true)
 
@@ -1071,6 +1101,10 @@ final class ReceiverModel: ObservableObject {
             }
         }
     }
+
+    /// Takes whose received file has been checked before saving, and those asked for again.
+    private var checkedWhole = Set<UUID>()
+    private var resentWhole = Set<UUID>()
 
     private func finishFinalize(_ id: UUID, finalURL: URL?, problem: String?) {
         finalizing.remove(id)

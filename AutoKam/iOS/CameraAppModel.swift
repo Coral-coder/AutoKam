@@ -108,6 +108,8 @@ struct CaptureSettings: Codable, Equatable {
     var trimGesture = true
     var trimOffset = 0.4
     var deleteAfterTransfer = true
+    /// Send the take to the Mac while filming, so the Mac has its own copy as it's made.
+    var sendWhileFilming = true
     // Video
     var frontCamera = true
     var uhd = true
@@ -194,6 +196,7 @@ struct CaptureSettings: Codable, Equatable {
         trimGesture = v(.trimGesture, d.trimGesture)
         trimOffset = v(.trimOffset, d.trimOffset)
         deleteAfterTransfer = v(.deleteAfterTransfer, d.deleteAfterTransfer)
+        sendWhileFilming = v(.sendWhileFilming, d.sendWhileFilming)
         frontCamera = v(.frontCamera, d.frontCamera)
         uhd = v(.uhd, d.uhd)
         fps = v(.fps, d.fps)
@@ -238,7 +241,7 @@ struct CaptureSettings: Codable, Equatable {
         case gesturesEnabled, gestureMode, disabledGestures, gestureMap, zoneX, zoneY, zoneW, zoneH, holdSeconds,
              jointConfidence, straightAngle, bentAngle, maxTilt, stillness, minFrames, cooldownSeconds,
              lockoutSeconds, gestureDebug, countdown, minCountIn, countInBeeps, confirmBeep, beepVolume,
-             trimGesture, trimOffset, deleteAfterTransfer, frontCamera, uhd, fps, quality, hevc, hdr, exposureBias, protectHighlights, whiteFromWhitest, whiteSpot, useFlags, rainbowReference, autoHighlights,
+             trimGesture, trimOffset, deleteAfterTransfer, sendWhileFilming, frontCamera, uhd, fps, quality, hevc, hdr, exposureBias, protectHighlights, whiteFromWhitest, whiteSpot, useFlags, rainbowReference, autoHighlights,
              mirrorPreview, focusOnShownObjects, objectHoldSeconds, objectReleaseSeconds, showFocusTarget,
              warnNoExternalMic, silenceThreshold, silenceSeconds, showLevel, warnSidewaysFace, showProductBox, showVUMeter, showGestureBar,
              showMicChip, showStorage, sendPreview, previewFPS, previewSize, gestureSpeed,
@@ -1104,6 +1107,7 @@ final class CameraAppModel: ObservableObject {
             showToast("\(take.displayName) saved", color: .white)
         }
         let trim = settings.trimGesture
+        let sent = stopLiveSend()
         camera.stopTake { [weak self] result in
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -1119,7 +1123,11 @@ final class CameraAppModel: ObservableObject {
                 self.store.update(info)
                 // Send the finished file to the Mac straight away.
                 self.link.send(.takeInfo(info))
-                if result.bytes > 0 && self.link.isConnected && !self.uploadGate.paused { self.upload(info.id, from: 0) }
+                if result.bytes > 0 && self.link.isConnected && !self.uploadGate.paused {
+                    // The Mac already has most of it from while filming: send the rest, going
+                    // back a little in case the end of the file changed as it was finished.
+                    self.upload(info.id, from: self.resumePoint(sent))
+                }
                 if !result.ok {
                     self.showToast("\(take.displayName) didn't record properly", color: .red)
                 } else if result.audioBuffers == 0 {
@@ -1466,6 +1474,7 @@ final class CameraAppModel: ObservableObject {
         let config = TakeWriter.Config(hevc: settings.hevc || hdr, rotation: angle, fps: fps,
                                        bitrate: videoBitrate(width: width, fps: fps), hdr: hdr)
         camera.startTake(fileURL: store.fileURL(for: info.id), config: config)
+        startLiveSend(info.id)
         recordingStart = Date()
         meter.resetSilenceTimer()
         phase = .recording
@@ -2002,7 +2011,7 @@ final class CameraAppModel: ObservableObject {
                 store.markSynced(id, deleteFile: settings.deleteAfterTransfer)
             } else if let take = store.take(id), take.info.finished, !take.fileDeleted,
                       have < take.info.totalBytes, !uploading.contains(id), !heldUploads.contains(id), !uploadGate.paused {
-                upload(id, from: have)
+                upload(id, from: resumePoint(have))
             }
         case let .command(command):
             switch command {
@@ -2035,6 +2044,64 @@ final class CameraAppModel: ObservableObject {
 
     private let uploadQueue = DispatchQueue(label: "autokam.upload", qos: .utility)
 
+    // MARK: Sending while filming
+
+    private let live = LiveSend()
+    /// How often a finished upload has asked the Mac where to carry on, per take.
+    private var statusAsks: [UUID: Int] = [:]
+    private var liveTimer: DispatchSourceTimer?
+
+    /// While filming, every 2 seconds, sends the Mac what's been written to the take file since
+    /// last time, so the Mac records its own copy as it's made. The phone keeps its file, and
+    /// it's only deleted once the Mac has checked the finished movie. Skipped while the phone is
+    /// hot (uploads paused) and when turned off in Settings.
+    private func startLiveSend(_ id: UUID) {
+        stopLiveSend()
+        guard settings.sendWhileFilming else { return }
+        live.begin(id: id, url: store.fileURL(for: id))
+        let timer = DispatchSource.makeTimerSource(queue: uploadQueue)
+        timer.schedule(deadline: .now() + 2, repeating: 2)
+        let link = self.link, gate = uploadGate, live = self.live
+        timer.setEventHandler {
+            guard let current = live.current, link.hasReadyPeer, !gate.paused else { return }
+            let (id, url, from) = current
+            let size = ((try? FileManager.default.attributesOfItem(atPath: url.path)[.size]) as? NSNumber)?.int64Value ?? 0
+            guard size > from, let handle = try? FileHandle(forReadingFrom: url) else { return }
+            defer { try? handle.close() }
+            do { try handle.seek(toOffset: UInt64(from)) } catch { return }
+            var position = from
+            while position < size, live.isCurrent(id), !gate.paused {
+                let count = Int(min(Int64(1 << 20), size - position))
+                guard let data = autoreleasepool(invoking: { try? handle.read(upToCount: count) }), !data.isEmpty else { break }
+                let done = DispatchSemaphore(value: 0)
+                var ok = false
+                link.sendFileChunk(id: id, offset: position, data: data) { sent in ok = sent; done.signal() }
+                if done.wait(timeout: .now() + 20) == .timedOut || !ok { break }
+                position += Int64(data.count)
+                live.sent(position, for: id)
+            }
+        }
+        liveTimer = timer
+        timer.resume()
+    }
+
+    /// Stops sending while filming; returns how far it got.
+    @discardableResult
+    private func stopLiveSend() -> Int64 {
+        liveTimer?.cancel()
+        liveTimer = nil
+        return live.end()
+    }
+
+    /// Where to carry on sending a take the Mac has `have` bytes of: a little before that, in
+    /// case the end of the file was still changing when those bytes were sent. The Mac takes
+    /// bytes it already has and writes over them.
+    private func resumePoint(_ have: Int64) -> Int64 {
+        guard have > 0 else { return 0 }
+        let margin = max(Int64(16 << 20), Int64(bytesPerSecond * 6))
+        return max(0, have - margin)
+    }
+
     /// Sends the rest of a finished take from its local file: 1 MB pieces read off the main
     /// thread, with up to four in flight so the network never sits idle. Stops while the
     /// phone is hot; the Mac's next status picks it up where it left off.
@@ -2049,8 +2116,19 @@ final class CameraAppModel: ObservableObject {
         uploadQueue.async { [weak self] in
             defer {
                 DispatchQueue.main.async {
-                    self?.uploading.remove(id)
-                    self?.markUploading(id, false)
+                    guard let self else { return }
+                    self.uploading.remove(id)
+                    self.markUploading(id, false)
+                    // Not confirmed yet (e.g. the Mac asked for the whole take again while this
+                    // was still sending): tell the Mac about the take, and it says where to carry on.
+                    if let take = self.store.take(id), !take.synced, take.info.finished, self.link.isConnected,
+                       self.statusAsks[id, default: 0] < 3 {
+                        self.statusAsks[id, default: 0] += 1
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                            guard let self, let take = self.store.take(id), !take.synced else { return }
+                            self.link.send(.takeInfo(take.info))
+                        }
+                    }
                 }
             }
             guard let handle = try? FileHandle(forReadingFrom: url) else { return }
@@ -2155,6 +2233,41 @@ final class CameraAppModel: ObservableObject {
 }
 
 /// A flag the upload queue reads while the main thread sets it.
+/// The take being sent while filming, shared with the upload queue.
+final class LiveSend: @unchecked Sendable {
+    private let lock = NSLock()
+    private var id: UUID?
+    private var url: URL?
+    private var position: Int64 = 0
+
+    func begin(id: UUID, url: URL) {
+        lock.lock(); self.id = id; self.url = url; position = 0; lock.unlock()
+    }
+
+    var current: (UUID, URL, Int64)? {
+        lock.lock(); defer { lock.unlock() }
+        guard let id, let url else { return nil }
+        return (id, url, position)
+    }
+
+    func isCurrent(_ id: UUID) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return self.id == id
+    }
+
+    func sent(_ to: Int64, for id: UUID) {
+        lock.lock(); if self.id == id { position = max(position, to) }; lock.unlock()
+    }
+
+    /// Stops and returns how many bytes were sent.
+    func end() -> Int64 {
+        lock.lock(); defer { lock.unlock() }
+        let sent = position
+        id = nil; url = nil; position = 0
+        return sent
+    }
+}
+
 final class UploadGate: @unchecked Sendable {
     private let lock = NSLock()
     private var value = false

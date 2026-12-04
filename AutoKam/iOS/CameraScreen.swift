@@ -897,6 +897,7 @@ struct SettingsView: View {
 
     private var storage: some View {
         Section {
+            Toggle("Send to the Mac while filming", isOn: st.sendWhileFilming)
             Toggle("Delete from iPhone once on Mac", isOn: st.deleteAfterTransfer)
             LabeledContent("Waiting to send", value: "\(store.pendingCount)")
             Button("Send waiting takes now") { model.retryTransfers() }
@@ -904,7 +905,7 @@ struct SettingsView: View {
         } header: {
             Text("Storage")
         } footer: {
-            Text("Each take goes to the Mac as soon as it stops. Anything that couldn't be sent is kept here and sent when the Mac is back.")
+            Text("While filming, the take goes to the Mac as it's made, so the Mac records its own copy; the rest follows when it stops. This iPhone always keeps its own copy until the Mac has checked the finished take. Sending pauses while the iPhone is hot. Anything that couldn't be sent is kept here and sent when the Mac is back.")
         }
     }
 
