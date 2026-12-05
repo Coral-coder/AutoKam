@@ -1,5 +1,6 @@
 #if os(iOS)
 import Foundation
+import AVFoundation
 
 struct LocalTake: Codable, Identifiable, Hashable {
     var info: TakeInfo
@@ -54,7 +55,9 @@ final class TakeStore: ObservableObject {
     func markSynced(_ id: UUID, deleteFile: Bool) {
         guard let index = takes.firstIndex(where: { $0.id == id }) else { return }
         takes[index].synced = true
-        if deleteFile && !takes[index].fileDeleted {
+        // A take cut off by a crash keeps its phone copy, in case the Mac's copy needs repairing.
+        let cutOff = takes[index].info.interrupted == true || takes[index].info.damaged == true
+        if deleteFile && !cutOff && !takes[index].fileDeleted {
             try? FileManager.default.removeItem(at: fileURL(for: id))
             takes[index].fileDeleted = true
         }
@@ -70,13 +73,45 @@ final class TakeStore: ObservableObject {
     private func load() {
         guard let data = try? Data(contentsOf: manifestURL),
               var loaded = try? JSONDecoder().decode([LocalTake].self, from: data) else { return }
-        // A take that was still recording when the app quit: send what was written.
+        // A take that was still recording when the app quit: keep what was written and mark it
+        // cut off. checkInterruptedTakes() then works out whether it plays.
         for i in loaded.indices where !loaded[i].info.finished {
             let size = (try? FileManager.default.attributesOfItem(atPath: fileURL(for: loaded[i].id).path)[.size] as? NSNumber)?.int64Value ?? 0
             loaded[i].info.finished = true
             loaded[i].info.totalBytes = size
+            loaded[i].info.interrupted = true
         }
         takes = loaded
+        save()
+    }
+
+    /// Looks at takes that were cut off by the app closing: if the movie opens, records how long
+    /// it is; if it doesn't (no index was written), marks it damaged so it isn't treated as a
+    /// normal take. Files are never deleted here. Calls back on the main queue with the changed
+    /// takes.
+    func checkInterruptedTakes(_ done: @escaping ([TakeInfo]) -> Void) {
+        let toCheck = takes.filter { $0.info.interrupted == true && $0.info.damaged == nil && !$0.fileDeleted }
+        guard !toCheck.isEmpty else { return }
+        Task {
+            var changed: [TakeInfo] = []
+            for take in toCheck {
+                var info = take.info
+                let asset = AVURLAsset(url: fileURL(for: take.id))
+                let tracks = (try? await asset.loadTracks(withMediaType: .video)) ?? []
+                let seconds = (try? await asset.load(.duration)).map { CMTimeGetSeconds($0) } ?? 0
+                if !tracks.isEmpty, seconds.isFinite, seconds > 0 {
+                    info.damaged = false
+                    info.duration = seconds
+                } else {
+                    info.damaged = true
+                }
+                changed.append(info)
+            }
+            await MainActor.run {
+                for info in changed { self.update(info) }
+                done(changed)
+            }
+        }
     }
 
     private func save() {

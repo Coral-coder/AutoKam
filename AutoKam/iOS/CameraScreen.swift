@@ -1,6 +1,7 @@
 #if os(iOS)
 import SwiftUI
 import AVFoundation
+import AVKit
 
 final class PreviewUIView: UIView {
     override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
@@ -29,6 +30,7 @@ struct CameraScreen: View {
     @ObservedObject var link: PhoneLink
     @ObservedObject var store: TakeStore
     @State private var showSettings = false
+    @State private var showManual = false
     @State private var showTakes = false
 
     var body: some View {
@@ -104,6 +106,13 @@ struct CameraScreen: View {
                 LevelIndicator(level: model.level)
             }
 
+            if let productZone = model.productZoneScreenRect {
+                ProductZone(rect: productZone, locked: model.isRecording) { newRect in
+                    model.setProductZone(newRect)
+                }
+                .ignoresSafeArea()
+            }
+
             if let zone = model.zoneScreenRect {
                 GestureZone(rect: zone, active: model.handInZone || model.gestureProgress != nil) { newRect in
                     model.setZone(newRect)
@@ -164,6 +173,9 @@ struct CameraScreen: View {
         }
         .sheet(isPresented: $showTakes) {
             TakesView(model: model, store: store)
+        }
+        .sheet(isPresented: $showManual) {
+            ManualView { model.showWalkthrough = true }
         }
         .fullScreenCover(isPresented: $model.showWalkthrough) {
             WalkthroughView { model.walkthroughDone() }
@@ -247,6 +259,22 @@ struct CameraScreen: View {
                     .background(Color.purple.opacity(0.85), in: RoundedRectangle(cornerRadius: 14))
                     .foregroundStyle(.white)
             }
+            if let line = model.repeatNotice {
+                VStack(spacing: 4) {
+                    Label("You said that again", systemImage: "arrow.uturn.backward.circle.fill")
+                        .font(.headline)
+                    Text("\u{201C}\(line)\u{201D}")
+                        .font(.footnote)
+                        .lineLimit(2)
+                    Text("\(model.gesture(for: .start).emoji) for a fresh try at this part")
+                        .font(.footnote.weight(.semibold))
+                }
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 14).padding(.vertical, 10)
+                .background(GestureAction.start.tint.opacity(0.95), in: RoundedRectangle(cornerRadius: 14))
+                .foregroundStyle(.white)
+                .transition(.opacity)
+            }
             if let notice = model.sidewaysNotice {
                 Label(notice, systemImage: "rectangle.portrait.rotate")
                     .font(.footnote.weight(.semibold))
@@ -260,11 +288,19 @@ struct CameraScreen: View {
         }
         .animation(.easeInOut(duration: 0.2), value: model.audioWarning)
         .animation(.easeInOut(duration: 0.2), value: model.sidewaysNotice)
+        .animation(.easeInOut(duration: 0.2), value: model.repeatNotice)
     }
 
     /// Countdown, the big "gesture recognised" pop-up, and the VU meter on the right.
     private var middle: some View {
         ZStack {
+            if let notes = model.currentNotes {
+                VStack {
+                    notesView(notes)
+                        .movable($model.settings.notesOffset)
+                    Spacer(minLength: 0)
+                }
+            }
             VStack {
                 Spacer()
                 countdownView
@@ -315,9 +351,10 @@ struct CameraScreen: View {
 
     @ViewBuilder
     private var cameraNoticeView: some View {
-        if let notice = model.cameraNotice {
+        if let notice = model.cameraNotice ?? model.heatNotice {
             Button { model.resumeCamera() } label: {
-                Label(notice, systemImage: notice.hasPrefix("On a call") ? "phone.fill" : "exclamationmark.triangle.fill")
+                Label(notice, systemImage: notice.hasPrefix("On a call") ? "phone.fill"
+                      : notice.hasPrefix("iPhone is") ? "thermometer.high" : "exclamationmark.triangle.fill")
                     .font(.footnote.weight(.semibold))
                     .padding(.horizontal, 12).padding(.vertical, 8)
                     .background(Color.orange.opacity(0.85), in: Capsule())
@@ -386,7 +423,7 @@ struct CameraScreen: View {
 
             orientationButton
 
-            Button { model.showWalkthrough = true } label: {
+            Button { showManual = true } label: {
                 Image(systemName: "questionmark.circle")
                     .font(.title3)
                     .padding(6)
@@ -426,46 +463,97 @@ struct CameraScreen: View {
         }
     }
 
+    /// Her notes for the part she's on, big enough to read from where she stands.
+    private func notesView(_ notes: (part: Int, of: Int, text: String)) -> some View {
+        let size = model.settings.notesSize
+        return VStack(alignment: .leading, spacing: 4) {
+            Text("Part \(notes.part) of \(notes.of)")
+                .font(.system(size: max(13, size * 0.45), weight: .semibold))
+                .foregroundStyle(.white.opacity(0.75))
+            Text(notes.text)
+                .font(.system(size: size, weight: .semibold))
+                .foregroundStyle(.white)
+                .minimumScaleFactor(0.35)
+        }
+        .padding(12)
+        .frame(maxWidth: model.settings.notesWidth, maxHeight: 300, alignment: .topLeading)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(Color.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 14))
+        .contentShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    /// The hand-sign cheat sheet: each sign in its own colour (the same colours as the manual
+    /// and the Mac), with what it does right now. Tap to pause hand signs.
     private var gestureStrip: some View {
         Button { model.toggleGestures() } label: {
-            if model.settings.gesturesEnabled {
-                HStack(spacing: 14) {
-                    ForEach(HandGesture.allCases.filter { model.isGestureOn($0) }, id: \.self) { gesture in
+            if model.settings.gesturesEnabled, model.settings.cheatSheetIconsOnly {
+                let signs = HandGesture.allCases.filter { model.isGestureOn($0) }
+                let emoji: CGFloat = [26, 40, 54][min(model.settings.cheatSheetSize, 2)]
+                HStack(spacing: 8) {
+                    ForEach(signs, id: \.self) { gesture in
                         let active = model.gestureProgress?.gesture == gesture
-                        HStack(spacing: 4) {
+                        ZStack {
+                            Circle().fill(model.action(for: gesture).tint.opacity(active ? 1 : 0.85))
+                            Circle()
+                                .trim(from: 0, to: CGFloat(active ? (model.gestureProgress?.progress ?? 0) : 0))
+                                .stroke(Color.white, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                                .rotationEffect(.degrees(-90))
+                            Text(gesture.emoji).font(.system(size: emoji))
+                        }
+                        .frame(width: emoji * 1.6, height: emoji * 1.6)
+                        .accessibilityLabel(label(for: gesture))
+                    }
+                }
+            } else if model.settings.gesturesEnabled {
+                let signs = HandGesture.allCases.filter { model.isGestureOn($0) }
+                let big = model.settings.cheatSheetSize
+                let columns = big > 0 ? 1 : (signs.count > 2 ? 2 : max(signs.count, 1))
+                let emoji: CGFloat = [15, 30, 44][min(big, 2)]
+                let ringSize: CGFloat = [28, 46, 64][min(big, 2)]
+                let labelFont: Font = [Font.caption.weight(.bold), .title3.weight(.bold), .title.weight(.heavy)][min(big, 2)]
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: columns), spacing: 6) {
+                    ForEach(signs, id: \.self) { gesture in
+                        let action = model.action(for: gesture)
+                        let active = model.gestureProgress?.gesture == gesture
+                        HStack(spacing: 6) {
                             ZStack {
                                 Circle()
                                     .trim(from: 0, to: CGFloat(active ? (model.gestureProgress?.progress ?? 0) : 0))
-                                    .stroke(Color.green, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                                    .stroke(Color.white, style: StrokeStyle(lineWidth: big > 0 ? 4 : 3, lineCap: .round))
                                     .rotationEffect(.degrees(-90))
-                                    .frame(width: 30, height: 30)
+                                    .frame(width: ringSize, height: ringSize)
                                 Text(model.settings.gestureMode == .bothHands ? gesture.emoji + gesture.emoji : gesture.emoji)
-                                    .font(.system(size: active ? 16 : 13))
+                                    .font(.system(size: active ? emoji * 1.15 : emoji))
                             }
                             Text(label(for: gesture))
-                                .font(.caption2.weight(.semibold))
+                                .font(labelFont)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
+                            Spacer(minLength: 0)
                         }
-                        .opacity(active ? 1 : 0.75)
+                        .padding(.horizontal, big > 0 ? 12 : 8).padding(.vertical, big > 0 ? 5 : 3)
+                        .background(action.tint.opacity(active ? 1 : 0.85), in: Capsule())
+                        .overlay(Capsule().stroke(Color.white.opacity(active ? 0.9 : 0), lineWidth: 2))
                     }
                 }
+                .frame(maxWidth: model.settings.cheatSheetSize > 0 ? 560 : 380)
             } else {
-                Label("Gestures paused — tap to turn on", systemImage: "hand.raised.slash")
+                Label("Hand signs paused \u{2014} tap to turn on", systemImage: "hand.raised.slash")
                     .font(.caption.weight(.semibold))
                     .padding(.vertical, 6)
+                    .padding(.horizontal, 12)
+                    .background(.ultraThinMaterial, in: Capsule())
             }
         }
         .foregroundStyle(.white)
-        .padding(.horizontal, 12).padding(.vertical, 4)
-        .background(.ultraThinMaterial, in: Capsule())
+        .movable($model.settings.cheatSheetOffset)
     }
 
     private func label(for gesture: HandGesture) -> String {
-        switch model.action(for: gesture) {
-        case .start: return model.isRecording ? "Retake" : "Start"
-        case .cut: return "Cut"
-        case .keep: return "Keep"
-        case .stop: return "Stop"
-        }
+        let action = model.action(for: gesture)
+        if action == .start { return model.isRecording ? "Redo this part" : "Start" }
+        if action == .cut { return model.settings.peaceWaits ? "Next part, then wait" : "Next part, keep going" }
+        return action.short
     }
 
     private func controls(vertical: Bool) -> some View {
@@ -585,6 +673,9 @@ struct GestureGuide: View {
                         Label("In Final Cut", systemImage: "film.stack").font(.caption.weight(.semibold))
                         Text(action.inFinalCut).font(.footnote)
                     }
+                    if action == .cut {
+                        PeaceWaitsToggle(model: model)
+                    }
                     if !model.isGestureOn(model.gesture(for: action)) {
                         Label("This gesture is switched off in Settings", systemImage: "exclamationmark.triangle")
                             .font(.caption).foregroundStyle(.orange)
@@ -597,7 +688,7 @@ struct GestureGuide: View {
                 Button("Back to the standard gestures") { model.resetGestures() }
                     .disabled(model.gesturesAreStandard)
             } footer: {
-                Text("Standard: ✋ start / redo · ✊ cut · 👍 keep · ✌️ stop.")
+                Text("Standard: ✋ start / redo · ✌️ next part · 👍 keep and stop. To stop without keeping, tap the record button or Stop on the Mac.")
             }
         }
         .navigationTitle("Gestures")
@@ -625,9 +716,22 @@ struct SettingsView: View {
                 focus
                 sound
                 screen
+                notesSection
                 liveView
                 storage
                 Section {
+                    NavigationLink {
+                        List(Manual.topics) { topic in
+                            NavigationLink {
+                                ManualPage(topic: topic)
+                            } label: {
+                                Label(topic.title, systemImage: topic.symbol)
+                            }
+                        }
+                        .navigationTitle("Manual")
+                    } label: {
+                        Label("Manual", systemImage: "book")
+                    }
                     Button("Show the walkthrough") {
                         dismiss()
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { model.showWalkthrough = true }
@@ -705,6 +809,7 @@ struct SettingsView: View {
                 ))
                 .font(.subheadline)
             }
+            PeaceWaitsToggle(model: model)
             HStack {
                 Text("Shape preset")
                 Spacer()
@@ -728,7 +833,7 @@ struct SettingsView: View {
         } header: {
             Text("Gestures")
         } footer: {
-            Text("In the corner mode, drag the box on the camera screen to move it and its round handle to resize it. \(model.gesture(for: .start).emoji) start / redo · \(model.gesture(for: .cut).emoji) cut · \(model.gesture(for: .keep).emoji) keep · \(model.gesture(for: .stop).emoji) stop.")
+            Text("In the corner mode, drag the box on the camera screen to move it and its round handle to resize it. \(model.gesture(for: .start).emoji) start / redo · \(model.gesture(for: .cut).emoji) next part · \(model.gesture(for: .keep).emoji) keep and stop.")
         }
     }
 
@@ -839,6 +944,10 @@ struct SettingsView: View {
             Toggle("Show the focus target", isOn: st.showFocusTarget)
             Toggle("Focus on things I hold up", isOn: st.focusOnShownObjects)
             if model.settings.focusOnShownObjects {
+                Toggle("Only products inside the product box", isOn: st.useProductZone)
+                if model.settings.useProductZone {
+                    Button("Put the product box back in the middle") { model.settings.resetProductZone() }
+                }
                 SliderRow(title: "Hold steady for", value: st.objectHoldSeconds, range: 0.1 ... 2, step: 0.05, format: "%.2f s")
                 SliderRow(title: "Back to the face after", value: st.objectReleaseSeconds, range: 0.2 ... 3, step: 0.1, format: "%.1f s")
             }
@@ -861,11 +970,46 @@ struct SettingsView: View {
         Section("On screen") {
             Toggle("Level", isOn: st.showLevel)
             Toggle("Warn when my face is sideways", isOn: st.warnSidewaysFace)
-            Toggle("Box around products (experimental)", isOn: st.showProductBox)
+            Toggle("Box and name around products", isOn: st.showProductBox)
             Toggle("Sound meter", isOn: st.showVUMeter)
             Toggle("Mic name", isOn: st.showMicChip)
             Toggle("Free space and filming time left", isOn: st.showStorage)
-            Toggle("Gesture bar", isOn: st.showGestureBar)
+            Toggle("Hand-sign cheat sheet (color-coded)", isOn: st.showGestureBar)
+            if model.settings.showGestureBar {
+                Picker("Cheat sheet size", selection: st.cheatSheetSize) {
+                    Text("Small").tag(0)
+                    Text("Large").tag(1)
+                    Text("Extra large").tag(2)
+                }
+                Toggle("Icons only (no words)", isOn: st.cheatSheetIconsOnly)
+            }
+            Button("Put my notes and cheat sheet back") {
+                model.settings.notesOffset = [0, 0]
+                model.settings.cheatSheetOffset = [0, 0]
+            }
+            .disabled(model.settings.notesOffset == [0, 0] && model.settings.cheatSheetOffset == [0, 0])
+        }
+    }
+
+    private var notesSection: some View {
+        Section {
+            NavigationLink {
+                NotesEditor(model: model)
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("My notes")
+                    let parts = FilmingNotes.parts(model.settings.notes).count
+                    Text(parts == 0 ? "None yet. Type them here or on the Mac." : "\(parts) part\(parts == 1 ? "" : "s")")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Toggle("Show my notes while filming", isOn: st.showNotes)
+            SliderRow(title: "Notes size", value: st.notesSize, range: 18 ... 72, step: 2, format: "%.0f pt")
+            SliderRow(title: "Notes width", value: st.notesWidth, range: 240 ... 1000, step: 20, format: "%.0f pt")
+        } header: {
+            Text("Notes to read while filming")
+        } footer: {
+            Text("One paragraph per part, with a blank line between parts. The screen shows the notes for the part you're on. Drag the notes, the cheat sheet and the boxes anywhere on the screen; they stay where you put them.")
         }
     }
 
@@ -885,6 +1029,7 @@ struct SettingsView: View {
 
     private var storage: some View {
         Section {
+            Toggle("Send to the Mac while filming", isOn: st.sendWhileFilming)
             Toggle("Delete from iPhone once on Mac", isOn: st.deleteAfterTransfer)
             LabeledContent("Waiting to send", value: "\(store.pendingCount)")
             Button("Send waiting takes now") { model.retryTransfers() }
@@ -892,7 +1037,7 @@ struct SettingsView: View {
         } header: {
             Text("Storage")
         } footer: {
-            Text("Each take goes to the Mac as soon as it stops. Anything that couldn't be sent is kept here and sent when the Mac is back.")
+            Text("While filming, the take goes to the Mac as it's made, so the Mac records its own copy; the rest follows when it stops. This iPhone always keeps its own copy until the Mac has checked the finished take. Sending pauses while the iPhone is hot. Anything that couldn't be sent is kept here and sent when the Mac is back.")
         }
     }
 
@@ -935,11 +1080,14 @@ struct TakesView: View {
                 }
                 ForEach(store.takes.reversed()) { take in
                     HStack(spacing: 12) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(take.info.displayName).font(.headline)
-                            Text("\(take.info.session.isEmpty ? "No session" : take.info.session) · \(CameraScreen.format(take.info.duration))")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                        if playable(take) {
+                            NavigationLink {
+                                TakePlayerView(model: model, url: store.fileURL(for: take.id), title: take.info.displayName)
+                            } label: {
+                                rowText(take, playable: true)
+                            }
+                        } else {
+                            rowText(take, playable: false)
                         }
                         Spacer()
                         status(for: take)
@@ -968,9 +1116,35 @@ struct TakesView: View {
         }
     }
 
+    /// Still on this iPhone, finished, and not cut off so badly it won't open.
+    private func playable(_ take: LocalTake) -> Bool {
+        !take.fileDeleted && take.info.finished && take.info.damaged != true && !model.isRecording
+            && FileManager.default.fileExists(atPath: store.fileURL(for: take.id).path)
+    }
+
+    private func rowText(_ take: LocalTake, playable: Bool) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: playable ? "play.circle.fill" : "play.slash")
+                .font(.title2)
+                .foregroundStyle(playable ? Color.accentColor : Color.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(take.info.displayName).font(.headline)
+                Text("\(take.info.session.isEmpty ? "No session" : take.info.session) · \(CameraScreen.format(take.info.duration))\(take.fileDeleted ? " · on the Mac only" : "")")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
     @ViewBuilder
     private func status(for take: LocalTake) -> some View {
-        if take.synced {
+        if take.info.damaged == true {
+            Label("Cut off, can\u{2019}t be played (kept on this iPhone)", systemImage: "exclamationmark.triangle.fill")
+                .labelStyle(.iconOnly).foregroundStyle(.red)
+        } else if take.info.interrupted == true && !take.synced {
+            Label("Cut off, saved up to that point", systemImage: "scissors")
+                .labelStyle(.iconOnly).foregroundStyle(.yellow)
+        } else if take.synced {
             Label("On Mac", systemImage: "checkmark.circle.fill")
                 .labelStyle(.iconOnly).foregroundStyle(.green)
         } else if !take.info.finished {
@@ -982,4 +1156,119 @@ struct TakesView: View {
         }
     }
 }
+
+/// What the next-part sign (✌️ unless she changed it) does after it keeps the part.
+struct PeaceWaitsToggle: View {
+    @ObservedObject var model: CameraAppModel
+
+    var body: some View {
+        let sign = model.gesture(for: .cut).emoji
+        let start = model.gesture(for: .start).emoji
+        VStack(alignment: .leading, spacing: 4) {
+            Toggle("\(sign) waits for \(start) before the next part", isOn: Binding(
+                get: { model.settings.peaceWaits },
+                set: { model.settings.peaceWaits = $0 }
+            ))
+            .font(.subheadline)
+            Text(model.settings.peaceWaits
+                 ? "On: \(sign) keeps this part, then stops. Show \(start) when you're ready to film the next part."
+                 : "Off: \(sign) keeps this part and counts you straight into the next one.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// Where she types her notes on the phone (they go to the Mac as well).
+struct NotesEditor: View {
+    @ObservedObject var model: CameraAppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("One paragraph per part. Leave a blank line between parts.")
+                .font(.footnote).foregroundStyle(.secondary)
+            TextEditor(text: Binding(get: { model.settings.notes }, set: { model.settings.notes = $0 }))
+                .font(.body)
+                .scrollContentBackground(.hidden)
+                .padding(8)
+                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+        }
+        .padding()
+        .navigationTitle("My notes")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+
+/// Lets her drag something on the camera screen out of the way; where she leaves it is saved.
+/// A tap still goes through (the cheat sheet's tap pauses hand signs).
+private struct Movable: ViewModifier {
+    @Binding var offset: [Double]
+    @State private var drag: CGSize = .zero
+    @State private var dragging = false
+
+    func body(content: Content) -> some View {
+        let base = CGSize(width: offset.count > 1 ? offset[0] : 0, height: offset.count > 1 ? offset[1] : 0)
+        content
+            .overlay(
+                RoundedRectangle(cornerRadius: 14)
+                    .stroke(Color.yellow, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                    .opacity(dragging ? 1 : 0)
+                    .allowsHitTesting(false)
+            )
+            .offset(x: base.width + drag.width, y: base.height + drag.height)
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 12, coordinateSpace: .global)
+                    .onChanged { value in
+                        dragging = true
+                        drag = value.translation
+                    }
+                    .onEnded { value in
+                        // Never so far that it's lost off the screen.
+                        let limit = 1400.0
+                        offset = [min(max(base.width + value.translation.width, -limit), limit),
+                                  min(max(base.height + value.translation.height, -limit), limit)]
+                        drag = .zero
+                        dragging = false
+                    }
+            )
+    }
+}
+
+extension View {
+    func movable(_ offset: Binding<[Double]>) -> some View { modifier(Movable(offset: offset)) }
+}
+
+
+/// Plays a take that's still on this iPhone. Hand signs are ignored while it's open.
+struct TakePlayerView: View {
+    @ObservedObject var model: CameraAppModel
+    let url: URL
+    let title: String
+    @State private var player: AVPlayer?
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if let player {
+                VideoPlayer(player: player)
+            } else {
+                ProgressView()
+            }
+        }
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            model.watchingTake = true
+            let p = AVPlayer(url: url)
+            player = p
+            p.play()
+        }
+        .onDisappear {
+            player?.pause()
+            player = nil
+            model.watchingTake = false
+        }
+    }
+}
+
 #endif

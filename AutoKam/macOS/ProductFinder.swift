@@ -60,13 +60,20 @@ enum ProductFinder {
         }.map(\.start)
     }
 
-    /// A frame of the movie, as image + JPEG.
-    static func frame(of movie: URL, at seconds: Double) async -> Sighting? {
+    /// A frame of the movie, as image + JPEG; only the part inside `zone` (the product box, as a
+    /// share of the upright picture, origin top-left) when one is given.
+    static func frame(of movie: URL, at seconds: Double, zone: CGRect? = nil) async -> Sighting? {
         let generator = AVAssetImageGenerator(asset: AVURLAsset(url: movie))
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: 1920, height: 1920)
-        guard let image = try? await generator.image(at: CMTime(seconds: max(0, seconds), preferredTimescale: 600)).image,
-              let jpeg = jpegData(image) else { return nil }
+        guard var image = try? await generator.image(at: CMTime(seconds: max(0, seconds), preferredTimescale: 600)).image
+        else { return nil }
+        if let zone {
+            let w = CGFloat(image.width), h = CGFloat(image.height)
+            let crop = CGRect(x: zone.minX * w, y: zone.minY * h, width: zone.width * w, height: zone.height * h).integral
+            if crop.width >= 32, crop.height >= 32, let cropped = image.cropping(to: crop) { image = cropped }
+        }
+        guard let jpeg = jpegData(image) else { return nil }
         return Sighting(at: seconds, image: image, jpeg: jpeg)
     }
 
@@ -109,11 +116,11 @@ enum ProductFinder {
     /// and the label text; what she said only helps choose, since speech recognition often
     /// mishears brand names.
     static func identify(transcript: [Transcriber.Line], sightings given: [Sighting], movie: URL,
-                         keys: SearchKeys) async -> Identified? {
+                         keys: SearchKeys, zone: CGRect? = nil) async -> Identified? {
         var sightings = given
         if sightings.isEmpty {
             for moment in introMoments(transcript).prefix(2) {
-                if let s = await frame(of: movie, at: moment + 1.0) { sightings.append(s) }
+                if let s = await frame(of: movie, at: moment + 1.0, zone: zone) { sightings.append(s) }
             }
         }
         guard !sightings.isEmpty else { return nil }
@@ -290,10 +297,28 @@ enum ProductFinder {
 
     /// A barcode on the pack, if one is in view.
     static func barcode(in image: CGImage) -> String? {
+        barcodes(in: image).lazy.compactMap(\.code).first
+    }
+
+    /// Barcodes in a picture: the product number each carries (nil when it was seen but not
+    /// read) and where it is (0–1, origin top-left), product numbers first. Every kind of
+    /// barcode is looked for (Vision's default), since Apple's docs don't say which kind a
+    /// 12-digit UPC-A comes back as; the number is kept when it's 8 to 14 digits.
+    static func barcodes(in image: CGImage) -> [(code: String?, rect: CGRect)] {
         let request = VNDetectBarcodesRequest()
-        request.symbologies = [.ean13, .ean8, .upce]
         try? VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
-        return (request.results ?? []).compactMap(\.payloadStringValue).first { $0.count >= 8 && $0.allSatisfy(\.isNumber) }
+        var read: [(code: String?, rect: CGRect)] = [], unread: [(code: String?, rect: CGRect)] = []
+        for o in request.results ?? [] {
+            let b = o.boundingBox
+            let rect = CGRect(x: b.minX, y: 1 - b.maxY, width: b.width, height: b.height)
+            if let payload = o.payloadStringValue {
+                // Product numbers only (not QR codes, links or shipping labels).
+                if (8 ... 14).contains(payload.count), payload.allSatisfy(\.isNumber) { read.append((payload, rect)) }
+            } else if rect.width > 0 {
+                unread.append((nil, rect))
+            }
+        }
+        return read + unread
     }
 
     /// Searches to try, from the biggest print on the label (brand and product line) down.

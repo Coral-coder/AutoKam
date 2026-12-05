@@ -86,6 +86,25 @@ struct CaptureSettings: Codable, Equatable {
     var disabledGestures: [String] = []
     /// Which hand shape does what (action → gesture); anything missing is standard.
     var gestureMap: [String: String] = [:]
+    /// ✌️ ends the part as a keeper; then either count in the next part (false) or stop and
+    /// wait for ✋ to start it (true).
+    var peaceWaits = false
+    /// Her notes for each part, read on screen while filming (a blank line between parts).
+    var notes = ""
+    var showNotes = true
+    /// How big the notes are on screen (points).
+    var notesSize = 30.0
+    /// Hand-sign cheat sheet: 0 small, 1 large, 2 extra large (readable from further away).
+    var cheatSheetSize = 1
+    /// Cheat sheet as a row of coloured sign icons, no words.
+    var cheatSheetIconsOnly = false
+    /// Where she dragged the notes and the cheat sheet to (points from where they start).
+    var notesOffset: [Double] = [0, 0]
+    var cheatSheetOffset: [Double] = [0, 0]
+    /// The widest the notes get on screen (points), so her face stays clear.
+    var notesWidth = 520.0
+    /// 3 = the three-sign set (✋ ✌️ 👍). Older saved settings had a ✊ and are reset once.
+    var gestureSet = 3
     /// The gesture box, as a share of the picture as it appears on screen (origin top-left).
     var zoneX = 0.55, zoneY = 0.0, zoneW = 0.45, zoneH = 0.4
     var holdSeconds = 1.0
@@ -108,6 +127,8 @@ struct CaptureSettings: Codable, Equatable {
     var trimGesture = true
     var trimOffset = 0.4
     var deleteAfterTransfer = true
+    /// Send the take to the Mac while filming, so the Mac has its own copy as it's made.
+    var sendWhileFilming = true
     // Video
     var frontCamera = true
     var uhd = true
@@ -144,6 +165,10 @@ struct CaptureSettings: Codable, Equatable {
     var showLevel = true
     var warnSidewaysFace = true
     var showProductBox = true
+    /// Only products held up inside the product box count; the box shows on screen.
+    var useProductZone = true
+    /// The product box, as a share of the picture as it appears on screen (origin top-left).
+    var productZoneX = 0.2, productZoneY = 0.25, productZoneW = 0.6, productZoneH = 0.6
     var showVUMeter = true
     var showGestureBar = true
     var showMicChip = true
@@ -167,6 +192,21 @@ struct CaptureSettings: Codable, Equatable {
         gestureMode = v(.gestureMode, d.gestureMode)
         disabledGestures = v(.disabledGestures, d.disabledGestures)
         gestureMap = v(.gestureMap, d.gestureMap)
+        peaceWaits = v(.peaceWaits, d.peaceWaits)
+        notes = v(.notes, d.notes)
+        showNotes = v(.showNotes, d.showNotes)
+        notesSize = v(.notesSize, d.notesSize)
+        cheatSheetSize = v(.cheatSheetSize, d.cheatSheetSize)
+        cheatSheetIconsOnly = v(.cheatSheetIconsOnly, d.cheatSheetIconsOnly)
+        notesOffset = v(.notesOffset, d.notesOffset)
+        cheatSheetOffset = v(.cheatSheetOffset, d.cheatSheetOffset)
+        notesWidth = v(.notesWidth, d.notesWidth)
+        // Settings saved before the three-sign set: start from the standard signs, all on.
+        if v(.gestureSet, 0) < 3 {
+            gestureMap = [:]
+            disabledGestures = []
+        }
+        gestureSet = 3
         zoneX = v(.zoneX, d.zoneX); zoneY = v(.zoneY, d.zoneY); zoneW = v(.zoneW, d.zoneW); zoneH = v(.zoneH, d.zoneH)
         if c.contains(.zoneX) == false, let legacy = try? decoder.container(keyedBy: LegacyKeys.self),
            (try? legacy.decodeIfPresent(String.self, forKey: .cornerSide)) == "left" {
@@ -190,6 +230,7 @@ struct CaptureSettings: Codable, Equatable {
         trimGesture = v(.trimGesture, d.trimGesture)
         trimOffset = v(.trimOffset, d.trimOffset)
         deleteAfterTransfer = v(.deleteAfterTransfer, d.deleteAfterTransfer)
+        sendWhileFilming = v(.sendWhileFilming, d.sendWhileFilming)
         frontCamera = v(.frontCamera, d.frontCamera)
         uhd = v(.uhd, d.uhd)
         fps = v(.fps, d.fps)
@@ -215,6 +256,9 @@ struct CaptureSettings: Codable, Equatable {
         showLevel = v(.showLevel, d.showLevel)
         warnSidewaysFace = v(.warnSidewaysFace, d.warnSidewaysFace)
         showProductBox = v(.showProductBox, d.showProductBox)
+        useProductZone = v(.useProductZone, d.useProductZone)
+        productZoneX = v(.productZoneX, d.productZoneX); productZoneY = v(.productZoneY, d.productZoneY)
+        productZoneW = v(.productZoneW, d.productZoneW); productZoneH = v(.productZoneH, d.productZoneH)
         showVUMeter = v(.showVUMeter, d.showVUMeter)
         showGestureBar = v(.showGestureBar, d.showGestureBar)
         showMicChip = v(.showMicChip, d.showMicChip)
@@ -228,13 +272,14 @@ struct CaptureSettings: Codable, Equatable {
     private enum LegacyKeys: String, CodingKey { case cornerSide }
 
     enum CodingKeys: String, CodingKey {
-        case gesturesEnabled, gestureMode, disabledGestures, gestureMap, zoneX, zoneY, zoneW, zoneH, holdSeconds,
+        case gesturesEnabled, gestureMode, disabledGestures, gestureMap, peaceWaits, gestureSet, notes, showNotes, notesSize, cheatSheetSize, cheatSheetIconsOnly, notesOffset, cheatSheetOffset, notesWidth, zoneX, zoneY, zoneW, zoneH, holdSeconds,
              jointConfidence, straightAngle, bentAngle, maxTilt, stillness, minFrames, cooldownSeconds,
              lockoutSeconds, gestureDebug, countdown, minCountIn, countInBeeps, confirmBeep, beepVolume,
-             trimGesture, trimOffset, deleteAfterTransfer, frontCamera, uhd, fps, quality, hevc, hdr, exposureBias, protectHighlights, whiteFromWhitest, whiteSpot, useFlags, rainbowReference, autoHighlights,
+             trimGesture, trimOffset, deleteAfterTransfer, sendWhileFilming, frontCamera, uhd, fps, quality, hevc, hdr, exposureBias, protectHighlights, whiteFromWhitest, whiteSpot, useFlags, rainbowReference, autoHighlights,
              mirrorPreview, focusOnShownObjects, objectHoldSeconds, objectReleaseSeconds, showFocusTarget,
              warnNoExternalMic, silenceThreshold, silenceSeconds, showLevel, warnSidewaysFace, showProductBox, showVUMeter, showGestureBar,
-             showMicChip, showStorage, sendPreview, previewFPS, previewSize, gestureSpeed
+             showMicChip, showStorage, sendPreview, previewFPS, previewSize, gestureSpeed,
+             useProductZone, productZoneX, productZoneY, productZoneW, productZoneH
     }
 
     /// The gesture reader's thresholds from these settings.
@@ -256,6 +301,12 @@ struct CaptureSettings: Codable, Equatable {
     mutating func resetZone() {
         let d = CaptureSettings()
         (zoneX, zoneY, zoneW, zoneH) = (d.zoneX, d.zoneY, d.zoneW, d.zoneH)
+    }
+
+    /// The product box back in the middle.
+    mutating func resetProductZone() {
+        let d = CaptureSettings()
+        (productZoneX, productZoneY, productZoneW, productZoneH) = (d.productZoneX, d.productZoneY, d.productZoneW, d.productZoneH)
     }
 }
 
@@ -367,7 +418,7 @@ struct ProductBox: Equatable {
     /// The Mac has matched it to a product.
     var known: Bool { name != nil && confidence >= 0.7 }
     /// Sure enough to show the name.
-    var labelled: Bool { name != nil && confidence >= 0.9 }
+    var labelled: Bool { known }
 }
 
 struct PhoneStorage: Equatable {
@@ -403,6 +454,16 @@ final class CameraAppModel: ObservableObject {
     @Published private(set) var gestureDebugText: String?
     /// The gesture corner on screen (preview coordinates), when gestures use the corner.
     @Published private(set) var zoneScreenRect: CGRect?
+    /// The product box on screen (preview coordinates), when only products inside it count.
+    @Published private(set) var productZoneScreenRect: CGRect?
+    /// How hot the phone is: 0 fine, 1 warm, 2 hot, 3 too hot, 4 about to shut down. The
+    /// higher of iOS's thermal state and the camera's own pressure level.
+    @Published private(set) var heatLevel = 0
+    /// Shown while the phone is hot and AutoKam is going easy on it.
+    @Published private(set) var heatNotice: String?
+    private var thermalLevel = 0
+    private var pressureLevel = 0
+    private var thermalObserver: NSObjectProtocol?
     /// A hand is in the gesture corner right now.
     @Published private(set) var handInZone = false
     @Published private(set) var toast: Toast?
@@ -495,7 +556,51 @@ final class CameraAppModel: ObservableObject {
     private var previewMirrored = false // the Mac view matches the recording: never mirrored
     // Read on the capture queue.
     /// A close-up to grab on the next frame: where, for which take, how far into it.
-    private var pendingShot: (point: CGPoint, take: UUID, at: Double)?
+    private var pendingShot: (point: CGPoint, take: UUID, at: Double, rect: CGRect?)?
+    /// The Mac asked for a close-up (it now finds the product itself); until a while after,
+    /// the phone doesn't send its own.
+    private var macCloseUpAt = Date.distantPast
+    /// The box was started by the Mac (it saw a product or a barcode), not by her hand.
+    private var macStartedBox = false
+    private var macFocusAt: CGPoint?
+    /// Her voice, copied small for the Mac to listen to while filming.
+    private let audioFeed = AudioFeed()
+    /// "You said that line again", from the Mac.
+    @Published private(set) var repeatNotice: String?
+    /// Set while notes from the Mac are being saved, so they aren't sent straight back.
+    private var notesFromMac = false
+    private var notesSendWork: DispatchWorkItem?
+
+    /// The notes for the part she's on (nil when there are none or they're switched off).
+    var currentNotes: (part: Int, of: Int, text: String)? {
+        guard settings.showNotes else { return nil }
+        let parts = FilmingNotes.parts(settings.notes)
+        guard !parts.isEmpty else { return nil }
+        let k = min(max(segment, 1), parts.count)
+        return (k, parts.count, parts[k - 1])
+    }
+
+    /// Notes typed on the phone go to the Mac too, a moment after she stops typing.
+    private func notesEdited() {
+        guard !notesFromMac else { return }
+        notesSendWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.link.isConnected else { return }
+            self.link.send(.notes(text: self.settings.notes))
+        }
+        notesSendWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: work)
+    }
+    private var repeatWork: DispatchWorkItem?
+    /// The product box in the upright frame (0–1, origin top-left), and where her hand is
+    /// while she's showing something; the product's own box once it's been found.
+    private var productArea: CGRect?
+    private var showingAt: CGPoint?
+    private var foundProduct: (rect: CGRect, at: Date)?
+    /// Uploads wait while the phone is hot (read on the upload queue).
+    private let uploadGate = UploadGate()
+    /// Takes whose sending was going on when the app closed twice; they wait for a tap.
+    private var heldUploads = Set<UUID>()
     private var previewFPS = 15.0
     private var previewSize = 720.0
 
@@ -526,6 +631,23 @@ final class CameraAppModel: ObservableObject {
         UIDevice.current.isBatteryMonitoringEnabled = true
         applyScreenOrientation()
         startFollowingPhoneTurns()
+        thermalObserver = NotificationCenter.default.addObserver(forName: ProcessInfo.thermalStateDidChangeNotification,
+                                                                 object: nil, queue: .main) { [weak self] _ in
+            self?.thermalChanged()
+        }
+        thermalChanged()
+        checkUploadsThatClosedTheApp()
+        store.checkInterruptedTakes { [weak self] takes in
+            guard let self else { return }
+            for info in takes {
+                if self.link.isConnected { self.link.send(.takeInfo(info)) }
+                if info.damaged == true {
+                    self.showToast("\(info.displayName) was cut off and can\u{2019}t be played. It\u{2019}s kept on this iPhone.", color: .orange)
+                } else {
+                    self.showToast("\(info.displayName) was cut off but saved up to that point", color: .yellow)
+                }
+            }
+        }
         requestAccess { [weak self] granted in
             guard let self else { return }
             if granted {
@@ -546,6 +668,7 @@ final class CameraAppModel: ObservableObject {
             self?.checkWarnings()
             self?.refreshAutoFocusTarget()
             self?.sendStatus()
+            self?.listenBetweenTakes()
         }
         meterTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 15, repeats: true) { [weak self] _ in
             guard let self else { return }
@@ -598,6 +721,10 @@ final class CameraAppModel: ObservableObject {
     /// `minimumCountIn` makes sure there's time to put a hand down after a gesture.
     func startTake(useCountdown: Bool = true, minimumCountIn: Int = 0) {
         guard phase == .idle, cameraReady else { return }
+        if heatLevel >= 3 {
+            showToast("iPhone is too hot to film. Let it cool down first.", color: .red)
+            return
+        }
         let seconds = useCountdown ? max(settings.countdown, minimumCountIn) : 0
         if seconds > 0 {
             phase = .countdown(seconds)
@@ -624,19 +751,30 @@ final class CameraAppModel: ObservableObject {
         startTake(minimumCountIn: settings.minCountIn)
     }
 
-    /// ✊ Keep this take, move on to the next segment and count it in.
+    /// ✌️ Keep this take and move on to the next part. Then count it in, or (with
+    /// "Peace sign waits" on) stop and wait for ✋ to start it.
     func cut(gestureAt: Date? = nil) {
+        let sign = gesture(for: .cut).emoji
+        let startSign = gesture(for: .start).emoji
         switch phase {
         case .recording:
             stopTake(good: true, gestureAt: gestureAt, quiet: true)
             setSegment(segment + 1)
-            showToast("\(gesture(for: .cut).emoji) Cut — Segment \(segment) next", color: .green)
-            startTake(minimumCountIn: settings.minCountIn)
+            if settings.peaceWaits {
+                showToast("\(sign) Kept. Part \(segment) is next: \(startSign) when you're ready", color: .green)
+            } else {
+                showToast("\(sign) Kept. Part \(segment) next", color: .green)
+                startTake(minimumCountIn: settings.minCountIn)
+            }
         case .idle:
-            // Nothing recorded yet for this segment: just start it.
+            // Move on only past a part that has something filmed.
             if hasTakes(inSegment: segment) { setSegment(segment + 1) }
-            showToast("\(gesture(for: .cut).emoji) Segment \(segment)", color: .green)
-            startTake(minimumCountIn: settings.minCountIn)
+            if settings.peaceWaits {
+                showToast("\(sign) Part \(segment) is next: \(startSign) when you're ready", color: .green)
+            } else {
+                showToast("\(sign) Part \(segment)", color: .green)
+                startTake(minimumCountIn: settings.minCountIn)
+            }
         case .countdown:
             break
         }
@@ -701,13 +839,15 @@ final class CameraAppModel: ObservableObject {
 
     /// She's holding something up (point in frame coordinates), or has put it away (nil).
     private func showingChanged(_ framePoint: CGPoint?) {
+        link.send(.showing(point: framePoint.map { [Double($0.x), Double($0.y)] }))
         guard manualFocusPoint == nil else { return } // a tapped focus point wins
         if let framePoint {
             let wasShowing = objectFocusPoint != nil
             // She's just held something up while recording: grab a close-up of it for the Mac
             // to identify (on the next frame).
             shownFramePoint = framePoint
-            if !wasShowing { startProductBox() }
+            showingAt = framePoint
+            if !wasShowing { macStartedBox = false; startProductBox() }
             let devicePoint = camera.devicePoint(forFramePoint: framePoint)
             objectFocusPoint = devicePoint
             camera.focus(at: devicePoint)
@@ -729,6 +869,7 @@ final class CameraAppModel: ObservableObject {
     /// knows what it is.
     private func startProductBox() {
         shotsSent = 0
+        foundProduct = nil
         productBox = ProductBox(rect: .zero, name: nil, confidence: 0)
         requestShot()
         shotTimer?.invalidate()
@@ -737,21 +878,72 @@ final class CameraAppModel: ObservableObject {
 
     /// A close-up of what she's holding goes to the Mac on the next frame.
     private func requestShot() {
-        guard let point = shownFramePoint, link.hasReadyPeer else { return }
+        guard let point = shownFramePoint, link.hasReadyPeer, heatLevel < 2 else { return }
         if (productBox?.confidence ?? 0) >= 0.9 || shotsSent >= 8 {
             shotTimer?.invalidate()
             shotTimer = nil
             return
         }
+        // A Mac that finds the product itself asks for close-ups when it wants them.
+        guard Date().timeIntervalSince(macCloseUpAt) > 3 else { return }
         shotsSent += 1
+        queueShot(at: point, rect: nil)
+    }
+
+    private func queueShot(at point: CGPoint, rect: CGRect?) {
         if phase == .recording, let take = currentTake, let start = recordingStart {
-            pendingShot = (point, take.id, Date().timeIntervalSince(start))
+            pendingShot = (point, take.id, Date().timeIntervalSince(start), rect)
         } else {
-            pendingShot = (point, idleShotID, -1)
+            pendingShot = (point, idleShotID, -1, rect)
         }
     }
 
+    /// The Mac found the product (or a barcode) in the live view: draw its box and focus on it.
+    /// nil: nothing there any more.
+    private func macProductAt(_ rect: CGRect?) {
+        guard settings.showProductBox || rect == nil else { return }
+        if let rect {
+            if productBox == nil {
+                productBox = ProductBox(rect: .zero, name: nil, confidence: 0)
+                macStartedBox = true
+            }
+            productFound(rect)
+            let center = CGPoint(x: rect.midX, y: rect.midY)
+            // Focus on it, unless she tapped a focus point; move the focus only when it moved.
+            if manualFocusPoint == nil, macFocusAt.map({ hypot($0.x - center.x, $0.y - center.y) > 0.08 }) ?? true {
+                macFocusAt = center
+                let device = camera.devicePoint(forFramePoint: center)
+                objectFocusPoint = device
+                camera.focus(at: device)
+                refreshAutoFocusTarget()
+            }
+        } else if macStartedBox, shownFramePoint == nil {
+            macStartedBox = false
+            macFocusAt = nil
+            endProductBox()
+            if objectFocusPoint != nil, manualFocusPoint == nil {
+                objectFocusPoint = nil
+                camera.focus(at: nil) // back to following her face
+                lastFaceAt = .distantPast
+                refreshAutoFocusTarget()
+            }
+        }
+    }
+
+    /// The Mac says she just went back and said a line again.
+    private func showRepeat(_ line: String) {
+        guard phase == .recording else { return }
+        repeatWork?.cancel()
+        repeatNotice = line
+        flash(.orange)
+        let work = DispatchWorkItem { [weak self] in self?.repeatNotice = nil }
+        repeatWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: work)
+    }
+
     private func placeProductBox() {
+        // Once the product itself has been found, its own box is drawn instead.
+        if let found = foundProduct, Date().timeIntervalSince(found.at) < 1.5 { return }
         guard productBox != nil, let object = objectFocusPoint, let layer = previewLayer else { return }
         let p = layer.layerPointConverted(fromCaptureDevicePoint: object)
         let side = min(layer.bounds.width, layer.bounds.height) * 0.42
@@ -762,7 +954,23 @@ final class CameraAppModel: ObservableObject {
         shotTimer?.invalidate()
         shotTimer = nil
         shownFramePoint = nil
+        showingAt = nil
+        foundProduct = nil
         productBox = nil
+    }
+
+    /// The product was found at `rect` (upright frame, 0–1, origin top-left): draw the box
+    /// around it on screen.
+    private func productFound(_ rect: CGRect) {
+        guard productBox != nil, let layer = previewLayer else { return }
+        foundProduct = (rect, Date())
+        let corners = [CGPoint(x: rect.minX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.maxY)].map {
+            layer.layerPointConverted(fromCaptureDevicePoint: camera.devicePoint(forFramePoint: $0))
+        }
+        let screen = CGRect(x: min(corners[0].x, corners[1].x), y: min(corners[0].y, corners[1].y),
+                            width: abs(corners[0].x - corners[1].x), height: abs(corners[0].y - corners[1].y))
+        guard screen.width > 8, screen.height > 8 else { return }
+        productBox?.rect = screen
     }
 
     private func updateFaces(_ objects: [AVMetadataObject]) {
@@ -782,8 +990,18 @@ final class CameraAppModel: ObservableObject {
         gestures.objectHold = settings.objectHoldSeconds
         gestures.objectRelease = settings.objectReleaseSeconds
         meter.silenceThreshold = Float(settings.silenceThreshold)
-        previewFPS = settings.previewFPS
-        previewSize = settings.previewSize
+        applyHeat()
+        // The product box, as recorded (unmirrored): top-left for close-ups, y-up for the
+        // detector.
+        if settings.useProductZone {
+            let x = previewIsMirrored ? 1 - settings.productZoneX - settings.productZoneW : settings.productZoneX
+            let area = CGRect(x: x, y: settings.productZoneY, width: settings.productZoneW, height: settings.productZoneH)
+            productArea = area
+            gestures.productZone = CGRect(x: area.minX, y: 1 - area.maxY, width: area.width, height: area.height)
+        } else {
+            productArea = nil
+            gestures.productZone = nil
+        }
         if settings.gestureMode == .corner {
             // The box is set as seen on screen; a mirrored preview shows the picture flipped,
             // so flip it back for the detector (which sees the picture as recorded).
@@ -805,6 +1023,13 @@ final class CameraAppModel: ObservableObject {
     }
 
     private func updateZoneOnScreen() {
+        if settings.useProductZone, settings.focusOnShownObjects, settings.gesturesEnabled, let video = videoRectOnScreen {
+            let rect = CGRect(x: video.minX + settings.productZoneX * video.width, y: video.minY + settings.productZoneY * video.height,
+                              width: settings.productZoneW * video.width, height: settings.productZoneH * video.height)
+            if productZoneScreenRect != rect { productZoneScreenRect = rect }
+        } else if productZoneScreenRect != nil {
+            productZoneScreenRect = nil
+        }
         guard settings.gestureMode == .corner, settings.gesturesEnabled, let video = videoRectOnScreen else {
             if zoneScreenRect != nil { zoneScreenRect = nil }
             return
@@ -824,6 +1049,98 @@ final class CameraAppModel: ObservableObject {
         w = min(w, 1 - x); h = min(h, 1 - y)
         settings.zoneX = Double(x); settings.zoneY = Double(y)
         settings.zoneW = Double(w); settings.zoneH = Double(h)
+    }
+
+    /// She dragged or resized the product box (screen coordinates).
+    func setProductZone(_ rect: CGRect) {
+        guard let video = videoRectOnScreen else { return }
+        var w = min(max(rect.width / video.width, 0.15), 1)
+        var h = min(max(rect.height / video.height, 0.15), 1)
+        let x = min(max((rect.minX - video.minX) / video.width, 0), 1 - w)
+        let y = min(max((rect.minY - video.minY) / video.height, 0), 1 - h)
+        w = min(w, 1 - x); h = min(h, 1 - y)
+        settings.productZoneX = Double(x); settings.productZoneY = Double(y)
+        settings.productZoneW = Double(w); settings.productZoneH = Double(h)
+    }
+
+    // MARK: Heat
+
+    private func thermalChanged() {
+        switch ProcessInfo.processInfo.thermalState {
+        case .nominal: thermalLevel = 0
+        case .fair: thermalLevel = 1
+        case .serious: thermalLevel = 2
+        case .critical: thermalLevel = 3
+        @unknown default: thermalLevel = 0
+        }
+        heatChanged()
+    }
+
+    /// The phone got hotter or cooler. Hot (serious): film at 30 fps, read hands less often,
+    /// send a smaller, slower live view, stop product close-ups and hold transfers. Too hot
+    /// (critical): end the take and keep it, and wait for the phone to cool before the next.
+    private func heatChanged() {
+        let level = max(thermalLevel, pressureLevel)
+        guard level != heatLevel else { return }
+        let old = heatLevel
+        heatLevel = level
+        applyHeat()
+        if level >= 3 && phase == .recording {
+            stopTake(good: false, quiet: true)
+            showToast("iPhone is too hot: take stopped and saved. Let it cool down.", color: .red)
+        } else if level >= 3 && old < 3 {
+            cancelCountdown()
+            showToast("iPhone is too hot to film. Let it cool down.", color: .red)
+        } else if level >= 2 && old < 2 {
+            showToast("iPhone is hot: filming at 30 fps until it cools", color: .orange)
+        } else if level < 2 && old >= 2 {
+            showToast("iPhone has cooled down", color: .green)
+            didConnect() // picks up held transfers
+        }
+    }
+
+    private func applyHeat() {
+        let hot = heatLevel >= 2
+        previewFPS = hot ? min(settings.previewFPS, 4) : heatLevel == 1 ? min(settings.previewFPS, 8) : settings.previewFPS
+        previewSize = hot ? min(settings.previewSize, 480) : settings.previewSize
+        gestures.minInterval = hot ? 0.1 : 0.045
+        camera.setFrameRateCap(hot ? 30 : nil)
+        uploadGate.paused = hot
+        let notice: String? = heatLevel >= 3
+            ? "iPhone is too hot to film. Let it cool in the shade, out of its case."
+            : hot ? "iPhone is hot: 30 fps, transfers paused. 4K 30 or 1080p 60 runs cooler." : nil
+        if heatNotice != notice { heatNotice = notice }
+    }
+
+    // MARK: Transfers that closed the app
+
+    /// A take that was being sent each of the last two times the app closed waits for a tap
+    /// (Settings → Send waiting takes now) instead of starting again by itself.
+    private func checkUploadsThatClosedTheApp() {
+        let defaults = UserDefaults.standard
+        let active = defaults.stringArray(forKey: "activeUploads") ?? []
+        defaults.removeObject(forKey: "activeUploads")
+        var crashes = defaults.dictionary(forKey: "uploadCrashes") as? [String: Int] ?? [:]
+        for id in active { crashes[id, default: 0] += 1 }
+        defaults.set(crashes, forKey: "uploadCrashes")
+        for (id, count) in crashes where count >= 2 {
+            guard let uuid = UUID(uuidString: id), let take = store.take(uuid), !take.synced else { continue }
+            heldUploads.insert(uuid)
+            showToast("\(take.info.displayName) is waiting: the app closed while sending it. Tap Send waiting takes now to retry.", color: .orange)
+        }
+    }
+
+    private func markUploading(_ id: UUID, _ on: Bool) {
+        let defaults = UserDefaults.standard
+        var active = defaults.stringArray(forKey: "activeUploads") ?? []
+        active.removeAll { $0 == id.uuidString }
+        if on { active.append(id.uuidString) }
+        defaults.set(active, forKey: "activeUploads")
+        if !on, store.take(id)?.synced == true {
+            var crashes = defaults.dictionary(forKey: "uploadCrashes") as? [String: Int] ?? [:]
+            crashes[id.uuidString] = nil
+            defaults.set(crashes, forKey: "uploadCrashes")
+        }
     }
 
     func applyPreset(_ preset: GesturePreset) {
@@ -918,6 +1235,11 @@ final class CameraAppModel: ObservableObject {
             showToast("\(take.displayName) saved", color: .white)
         }
         let trim = settings.trimGesture
+        let sent = stopLiveSend()
+        audioFeed.stop()
+        idleListening = false
+        repeatWork?.cancel()
+        repeatNotice = nil
         camera.stopTake { [weak self] result in
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -933,7 +1255,11 @@ final class CameraAppModel: ObservableObject {
                 self.store.update(info)
                 // Send the finished file to the Mac straight away.
                 self.link.send(.takeInfo(info))
-                if result.bytes > 0 && self.link.isConnected { self.upload(info.id, from: 0) }
+                if result.bytes > 0 && self.link.isConnected && !self.uploadGate.paused {
+                    // The Mac already has most of it from while filming: send the rest, going
+                    // back a little in case the end of the file changed as it was finished.
+                    self.upload(info.id, from: self.resumePoint(sent))
+                }
                 if !result.ok {
                     self.showToast("\(take.displayName) didn't record properly", color: .red)
                 } else if result.audioBuffers == 0 {
@@ -968,6 +1294,9 @@ final class CameraAppModel: ObservableObject {
     }
 
     func retryTransfers() {
+        heldUploads.removeAll()
+        UserDefaults.standard.removeObject(forKey: "uploadCrashes")
+        if heatLevel >= 2 { showToast("Transfers start once the iPhone cools down", color: .orange) }
         didConnect()
     }
 
@@ -980,6 +1309,7 @@ final class CameraAppModel: ObservableObject {
     private func wire() {
         gestures.tuning = settings.tuning
         gestures.disabled = Set(settings.disabledGestures.compactMap(HandGesture.init(rawValue:)))
+        faceWarningOn = settings.warnSidewaysFace
         gestures.detectShowing = settings.focusOnShownObjects
         gestures.debug = settings.gestureDebug
         applyGestureMode()
@@ -1006,8 +1336,19 @@ final class CameraAppModel: ObservableObject {
         camera.onNotice = { [weak self] notice in
             self?.cameraNotice = notice
         }
+        camera.onPressure = { [weak self] level in
+            guard let self else { return }
+            self.pressureLevel = level
+            self.heatChanged()
+        }
         camera.frameHandler = { [weak self] sampleBuffer, orientation in
             self?.processFrame(sampleBuffer, orientation: orientation)
+        }
+        let feed = audioFeed
+        camera.audioHandler = { sampleBuffer in feed.append(sampleBuffer) }
+        feed.send = { [link] id, pcm in
+            guard link.hasReadyPeer else { return }
+            link.send(.liveAudio(id: id, rate: Int(AudioFeed.rate)), payload: pcm)
         }
         link.onMessage = { [weak self] message, payload in
             self?.handle(message, payload)
@@ -1209,8 +1550,10 @@ final class CameraAppModel: ObservableObject {
         if let data = try? JSONEncoder().encode(settings) {
             UserDefaults.standard.set(data, forKey: "settings")
         }
+        if settings.notes != old.notes { notesEdited() }
         gestures.tuning = settings.tuning
         gestures.disabled = Set(settings.disabledGestures.compactMap(HandGesture.init(rawValue:)))
+        faceWarningOn = settings.warnSidewaysFace
         gestures.detectShowing = settings.focusOnShownObjects
         gestures.debug = settings.gestureDebug
         applyGestureMode()
@@ -1255,6 +1598,9 @@ final class CameraAppModel: ObservableObject {
         // The gesture box in the recorded (unmirrored) picture, for placing titles in the edit.
         let boxX = previewIsMirrored ? 1 - settings.zoneX - settings.zoneW : settings.zoneX
         info.zone = [boxX, settings.zoneY, settings.zoneW, settings.zoneH]
+        if let productArea {
+            info.productZone = [productArea.minX, productArea.minY, productArea.width, productArea.height].map { Double($0) }
+        }
         currentTake = info
         currentNumber = info.number
         nextNumber += 1
@@ -1269,6 +1615,8 @@ final class CameraAppModel: ObservableObject {
         let config = TakeWriter.Config(hevc: settings.hevc || hdr, rotation: angle, fps: fps,
                                        bitrate: videoBitrate(width: width, fps: fps), hdr: hdr)
         camera.startTake(fileURL: store.fileURL(for: info.id), config: config)
+        startLiveSend(info.id)
+        audioFeed.start(info.id)
         recordingStart = Date()
         meter.resetSilenceTimer()
         phase = .recording
@@ -1569,19 +1917,15 @@ final class CameraAppModel: ObservableObject {
 
     // MARK: Frames for hand and face reading
 
-    private let visionContext = CIContext(options: [.cacheIntermediates: false])
-    private var lastVisionFrame = 0.0
+    private let visionContext = GPU.context
 
-    /// The frame itself when it's ordinary 8-bit video; for HDR, a smaller 8-bit copy, made at
-    /// most about 20 times a second (nil in between).
+    /// The frame itself when it's ordinary 8-bit video; for HDR, a smaller 8-bit copy, drawn on
+    /// the GPU. Only asked for when hand or face reading will use it.
     private func visionBuffer(_ pixelBuffer: CVPixelBuffer) -> CVPixelBuffer? {
         let format = CVPixelBufferGetPixelFormatType(pixelBuffer)
         if format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange || format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange {
             return pixelBuffer
         }
-        let now = CACurrentMediaTime()
-        guard now - lastVisionFrame >= 0.045 else { return nil }
-        lastVisionFrame = now
         let width = CVPixelBufferGetWidth(pixelBuffer), height = CVPixelBufferGetHeight(pixelBuffer)
         let scale = min(1, 1280 / CGFloat(max(width, 1)))
         let outW = max(2, Int(CGFloat(width) * scale)), outH = max(2, Int(CGFloat(height) * scale))
@@ -1614,13 +1958,27 @@ final class CameraAppModel: ObservableObject {
     /// Every 10 seconds, looks at how her face sits in the picture as it's recorded. When the
     /// phone is turned or moved, the shape changes, or a look finds her face on its side, it
     /// looks a few more times straight away to confirm, then says so.
-    private func checkFace(_ pixelBuffer: CVPixelBuffer, orientation: CGImagePropertyOrientation) {
+    /// Whether a face look is due (only while the sideways warning is on).
+    private func faceCheckDue() -> Bool {
+        guard faceWarningOn, !faceBusy else { return false }
         let now = CACurrentMediaTime()
-        guard now - lastFaceCheck > (now < faceLookCloselyUntil ? 0.5 : 10), !faceBusy else { return }
-        lastFaceCheck = now
+        return now - lastFaceCheck > (now < faceLookCloselyUntil ? 0.5 : 10)
+    }
+
+    /// Mirror of the setting, read on the camera queue.
+    private var faceWarningOn = true
+    private let faceRequest: VNDetectFaceRectanglesRequest = {
+        let request = VNDetectFaceRectanglesRequest()
+        GPU.preferNeuralEngine(request)
+        return request
+    }()
+
+    private func checkFace(_ pixelBuffer: CVPixelBuffer, orientation: CGImagePropertyOrientation) {
+        guard faceCheckDue() else { return }
+        lastFaceCheck = CACurrentMediaTime()
         faceBusy = true
+        let request = faceRequest
         faceQueue.async { [weak self] in
-            let request = VNDetectFaceRectanglesRequest()
             try? VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: orientation, options: [:]).perform([request])
             // The biggest face is hers.
             let face = (request.results ?? []).max { $0.boundingBox.width < $1.boundingBox.width }
@@ -1665,16 +2023,21 @@ final class CameraAppModel: ObservableObject {
 
     private func processFrame(_ sampleBuffer: CMSampleBuffer, orientation: CGImagePropertyOrientation) {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-        // Hand and face reading get an ordinary 8-bit picture (HDR frames are 10-bit).
-        if let seeing = visionBuffer(pixelBuffer) {
-            gestures.process(seeing, orientation: orientation)
-            checkFace(seeing, orientation: orientation)
+        // Hand and face reading get an ordinary 8-bit picture (HDR frames are 10-bit). With
+        // nothing due, no copy is made.
+        let wantsHands = gestures.wantsFrame()
+        let wantsFace = faceCheckDue()
+        if wantsHands || wantsFace, let seeing = visionBuffer(pixelBuffer) {
+            if wantsHands { gestures.process(seeing, orientation: orientation) }
+            if wantsFace { checkFace(seeing, orientation: orientation) }
         }
         checkPicture(pixelBuffer)
         if let shot = pendingShot {
             pendingShot = nil
             let link = self.link
-            previewEncoder.encodeCloseUp(pixelBuffer, orientation: orientation, center: shot.point) { jpeg in
+            let product = shot.rect ?? foundProduct.flatMap { Date().timeIntervalSince($0.at) < 2 ? $0.rect : nil }
+            previewEncoder.encodeCloseUp(pixelBuffer, orientation: orientation, center: shot.point,
+                                         area: productArea, product: product) { jpeg in
                 link.send(.productShot(id: shot.take, at: shot.at), payload: jpeg)
             }
         }
@@ -1694,7 +2057,7 @@ final class CameraAppModel: ObservableObject {
     }
 
     func action(for gesture: HandGesture) -> GestureAction {
-        GestureAction.allCases.first { self.gesture(for: $0) == gesture } ?? .stop
+        GestureAction.allCases.first { self.gesture(for: $0) == gesture } ?? .start
     }
 
     /// Gives `action` this hand shape; the action that had it takes the one this had.
@@ -1712,7 +2075,45 @@ final class CameraAppModel: ObservableObject {
 
     var gesturesAreStandard: Bool { GestureAction.allCases.allSatisfy { gesture(for: $0) == $0.standardGesture } }
 
+    /// She's watching a take on the phone: a hand in front of the camera does nothing then.
+    @Published var watchingTake = false
+
+    /// The Mac listens for "cam next / restart / stop"; it needs her sound between takes too.
+    private var macWantsVoice = false
+    private var idleListening = false
+
+    /// Between takes, send the Mac her sound while it listens for voice commands (and only
+    /// while it's connected). During a take the take's own sound is already going.
+    private func listenBetweenTakes() {
+        guard phase != .recording else { idleListening = false; return }
+        let want = macWantsVoice && link.hasReadyPeer && heatLevel < 3
+        guard want != idleListening else { return }
+        idleListening = want
+        if want { audioFeed.start(VoiceCommand.idle) } else { audioFeed.stop() }
+    }
+
+    /// "Cam next", "cam restart", "cam stop", heard on the Mac: the same as the hand sign.
+    private func voiceCommand(_ command: String, take: UUID?, at: Double) {
+        let action: GestureAction
+        switch command {
+        case "next": action = .cut
+        case "restart": action = .start
+        case "stop": action = .keep
+        default: return
+        }
+        var seenAt = Date()
+        if let take {
+            // Said during a take: only counts if that take is still going.
+            guard phase == .recording, currentTake?.id == take, let start = recordingStart else { return }
+            seenAt = start.addingTimeInterval(at)
+        } else if phase == .recording {
+            return
+        }
+        handleGesture(gesture(for: action), seenAt: seenAt)
+    }
+
     private func handleGesture(_ gesture: HandGesture, seenAt: Date) {
+        if watchingTake && phase != .recording { return }
         // Right after a take starts her hand may still be coming down from the last gesture;
         // don't let that end the new take.
         if phase == .recording, let start = recordingStart, Date().timeIntervalSince(start) < settings.lockoutSeconds { return }
@@ -1729,22 +2130,16 @@ final class CameraAppModel: ObservableObject {
             case .countdown: action = "Already counting in"
             case .recording:
                 cut(gestureAt: seenAt)
-                action = "Cut → Segment \(segment)"
+                action = settings.peaceWaits ? "Kept → Part \(segment), waiting" : "Kept → Part \(segment)"
             case .idle:
                 cut()
-                action = "Segment \(segment)"
+                action = settings.peaceWaits ? "Part \(segment), waiting" : "Part \(segment)"
             }
         case .keep:
             switch phase {
             case .recording: action = "Kept"; stopTake(good: true, gestureAt: seenAt)
             case .idle: action = "Kept last take"; markLastGood()
             case .countdown: action = "Cancelled"; cancelCountdown()
-            }
-        case .stop:
-            switch phase {
-            case .recording: action = "Stopped"; stopTake(good: false)
-            case .countdown: action = "Cancelled"; cancelCountdown()
-            case .idle: action = "Nothing to stop"
             }
         }
         showRecognized(gesture, action: action)
@@ -1789,13 +2184,32 @@ final class CameraAppModel: ObservableObject {
                 productBox?.name = name
                 productBox?.confidence = confidence
             }
+        case let .productAt(rect):
+            macProductAt(CGRect(wire: rect))
+        case let .closeUp(rect):
+            guard let area = CGRect(wire: rect), heatLevel < 2 else { break }
+            macCloseUpAt = Date()
+            queueShot(at: CGPoint(x: area.midX, y: area.midY), rect: area)
+        case let .repeatNotice(line):
+            showRepeat(line)
+        case let .voiceCommands(on):
+            macWantsVoice = on
+            listenBetweenTakes()
+        case let .voiceAction(command, take, at):
+            voiceCommand(command, take: take, at: at)
+        case let .notes(text):
+            if text != settings.notes {
+                notesFromMac = true
+                settings.notes = text
+                notesFromMac = false
+            }
         case let .takeStatus(id, have, saved):
             if saved {
                 uploading.remove(id)
                 store.markSynced(id, deleteFile: settings.deleteAfterTransfer)
             } else if let take = store.take(id), take.info.finished, !take.fileDeleted,
-                      have < take.info.totalBytes, !uploading.contains(id) {
-                upload(id, from: have)
+                      have < take.info.totalBytes, !uploading.contains(id), !heldUploads.contains(id), !uploadGate.paused {
+                upload(id, from: resumePoint(have))
             }
         case let .command(command):
             switch command {
@@ -1826,19 +2240,95 @@ final class CameraAppModel: ObservableObject {
         sendStatus()
     }
 
-    /// Sends the rest of a finished take from its local file, 1 MB at a time.
-    private let uploadQueue = DispatchQueue(label: "autokam.upload", qos: .userInitiated)
+    private let uploadQueue = DispatchQueue(label: "autokam.upload", qos: .utility)
 
-    /// Sends the rest of a finished take from its local file: 4 MB pieces read off the main
-    /// thread, with up to four in flight so the network never sits idle.
+    // MARK: Sending while filming
+
+    private let live = LiveSend()
+    /// How often a finished upload has asked the Mac where to carry on, per take.
+    private var statusAsks: [UUID: Int] = [:]
+    private var liveTimer: DispatchSourceTimer?
+
+    /// While filming, every 2 seconds, sends the Mac what's been written to the take file since
+    /// last time, so the Mac records its own copy as it's made. The phone keeps its file, and
+    /// it's only deleted once the Mac has checked the finished movie. Skipped while the phone is
+    /// hot (uploads paused) and when turned off in Settings.
+    private func startLiveSend(_ id: UUID) {
+        stopLiveSend()
+        guard settings.sendWhileFilming else { return }
+        live.begin(id: id, url: store.fileURL(for: id))
+        let timer = DispatchSource.makeTimerSource(queue: uploadQueue)
+        timer.schedule(deadline: .now() + 2, repeating: 2)
+        let link = self.link, gate = uploadGate, live = self.live
+        timer.setEventHandler {
+            guard let current = live.current, link.hasReadyPeer, !gate.paused else { return }
+            let (id, url, from) = current
+            let size = ((try? FileManager.default.attributesOfItem(atPath: url.path)[.size]) as? NSNumber)?.int64Value ?? 0
+            guard size > from, let handle = try? FileHandle(forReadingFrom: url) else { return }
+            defer { try? handle.close() }
+            do { try handle.seek(toOffset: UInt64(from)) } catch { return }
+            var position = from
+            while position < size, live.isCurrent(id), !gate.paused {
+                let count = Int(min(Int64(1 << 20), size - position))
+                guard let data = autoreleasepool(invoking: { try? handle.read(upToCount: count) }), !data.isEmpty else { break }
+                let done = DispatchSemaphore(value: 0)
+                var ok = false
+                link.sendFileChunk(id: id, offset: position, data: data) { sent in ok = sent; done.signal() }
+                if done.wait(timeout: .now() + 20) == .timedOut || !ok { break }
+                position += Int64(data.count)
+                live.sent(position, for: id)
+            }
+        }
+        liveTimer = timer
+        timer.resume()
+    }
+
+    /// Stops sending while filming; returns how far it got.
+    @discardableResult
+    private func stopLiveSend() -> Int64 {
+        liveTimer?.cancel()
+        liveTimer = nil
+        return live.end()
+    }
+
+    /// Where to carry on sending a take the Mac has `have` bytes of: a little before that, in
+    /// case the end of the file was still changing when those bytes were sent. The Mac takes
+    /// bytes it already has and writes over them.
+    private func resumePoint(_ have: Int64) -> Int64 {
+        guard have > 0 else { return 0 }
+        let margin = max(Int64(16 << 20), Int64(bytesPerSecond * 6))
+        return max(0, have - margin)
+    }
+
+    /// Sends the rest of a finished take from its local file: 1 MB pieces read off the main
+    /// thread, with up to four in flight so the network never sits idle. Stops while the
+    /// phone is hot; the Mac's next status picks it up where it left off.
     private func upload(_ id: UUID, from offset: Int64) {
-        guard !uploading.contains(id) else { return }
+        guard !uploading.contains(id), !heldUploads.contains(id), !uploadGate.paused else { return }
         let url = store.fileURL(for: id)
         guard FileManager.default.fileExists(atPath: url.path) else { return }
         uploading.insert(id)
+        markUploading(id, true)
         let link = self.link
+        let gate = uploadGate
         uploadQueue.async { [weak self] in
-            defer { DispatchQueue.main.async { self?.uploading.remove(id) } }
+            defer {
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.uploading.remove(id)
+                    self.markUploading(id, false)
+                    // Not confirmed yet (e.g. the Mac asked for the whole take again while this
+                    // was still sending): tell the Mac about the take, and it says where to carry on.
+                    if let take = self.store.take(id), !take.synced, take.info.finished, self.link.isConnected,
+                       self.statusAsks[id, default: 0] < 3 {
+                        self.statusAsks[id, default: 0] += 1
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                            guard let self, let take = self.store.take(id), !take.synced else { return }
+                            self.link.send(.takeInfo(take.info))
+                        }
+                    }
+                }
+            }
             guard let handle = try? FileHandle(forReadingFrom: url) else { return }
             defer { try? handle.close() }
             // Start at 0 and add the four slots: libdispatch traps if a semaphore is freed while
@@ -1852,8 +2342,8 @@ final class CameraAppModel: ObservableObject {
             do { try handle.seek(toOffset: UInt64(offset)) } catch { return }
             while true {
                 failedLock.lock(); let stop = failed; failedLock.unlock()
-                if stop || !link.hasReadyPeer { break }
-                guard let data = try? handle.read(upToCount: 4 << 20), !data.isEmpty else { break }
+                if stop || !link.hasReadyPeer || gate.paused { break }
+                guard let data = autoreleasepool(invoking: { try? handle.read(upToCount: 1 << 20) }), !data.isEmpty else { break }
                 if inFlight.wait(timeout: .now() + 30) == .timedOut { break }
                 link.sendFileChunk(id: id, offset: position, data: data) { ok in
                     if !ok { failedLock.lock(); failed = true; failedLock.unlock() }
@@ -1919,7 +2409,9 @@ final class CameraAppModel: ObservableObject {
             freeBytes: storage?.freeBytes,
             bytesPerSecond: storage?.bytesPerSecond,
             gestureMeanings: gesturesAreStandard ? nil
-                : Dictionary(uniqueKeysWithValues: HandGesture.allCases.map { ($0.rawValue, action(for: $0).meaning) })
+                : Dictionary(uniqueKeysWithValues: HandGesture.allCases.map { ($0.rawValue, action(for: $0).meaning) }),
+            peaceWaits: settings.peaceWaits,
+            productZone: settings.showProductBox ? (productArea?.wire ?? [0.2, 0.2, 0.6, 0.6]) : nil
         )
         link.send(.status(status))
     }
@@ -1937,6 +2429,51 @@ final class CameraAppModel: ObservableObject {
         let work = DispatchWorkItem { [weak self] in self?.toast = nil }
         toastWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: work)
+    }
+}
+
+/// A flag the upload queue reads while the main thread sets it.
+/// The take being sent while filming, shared with the upload queue.
+final class LiveSend: @unchecked Sendable {
+    private let lock = NSLock()
+    private var id: UUID?
+    private var url: URL?
+    private var position: Int64 = 0
+
+    func begin(id: UUID, url: URL) {
+        lock.lock(); self.id = id; self.url = url; position = 0; lock.unlock()
+    }
+
+    var current: (UUID, URL, Int64)? {
+        lock.lock(); defer { lock.unlock() }
+        guard let id, let url else { return nil }
+        return (id, url, position)
+    }
+
+    func isCurrent(_ id: UUID) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return self.id == id
+    }
+
+    func sent(_ to: Int64, for id: UUID) {
+        lock.lock(); if self.id == id { position = max(position, to) }; lock.unlock()
+    }
+
+    /// Stops and returns how many bytes were sent.
+    func end() -> Int64 {
+        lock.lock(); defer { lock.unlock() }
+        let sent = position
+        id = nil; url = nil; position = 0
+        return sent
+    }
+}
+
+final class UploadGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    var paused: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return value }
+        set { lock.lock(); value = newValue; lock.unlock() }
     }
 }
 #endif

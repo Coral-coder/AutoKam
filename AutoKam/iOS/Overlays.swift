@@ -112,6 +112,71 @@ struct GestureZone: View {
     }
 }
 
+/// The product box: only things held up inside it count as products. Only its label (drag to
+/// move) and corner handle (drag to resize) take touches, so tap-to-focus still works inside
+/// it. Locked while recording.
+struct ProductZone: View {
+    let rect: CGRect
+    let locked: Bool
+    var onChange: (CGRect) -> Void
+
+    @State private var move = CGSize.zero
+    @State private var resize = CGSize.zero
+    private let tint = Color(red: 1.0, green: 0.8, blue: 0.2)
+
+    var body: some View {
+        let shown = current
+        ZStack {
+            RoundedRectangle(cornerRadius: 14)
+                .strokeBorder(tint.opacity(locked ? 0.45 : 0.9), style: StrokeStyle(lineWidth: 2, dash: [10, 6]))
+                .frame(width: shown.width, height: shown.height)
+                .position(x: shown.midX, y: shown.midY)
+                .allowsHitTesting(false)
+            Label("PRODUCTS HERE", systemImage: locked ? "shippingbox" : "arrow.up.and.down.and.arrow.left.and.right")
+                .font(.system(size: 10, weight: .heavy))
+                .foregroundStyle(.black)
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                .background(tint.opacity(locked ? 0.5 : 0.95), in: Capsule())
+                .position(x: shown.midX, y: shown.minY)
+                .allowsHitTesting(!locked)
+                .gesture(
+                    DragGesture(minimumDistance: 1)
+                        .onChanged { move = $0.translation }
+                        .onEnded { value in
+                            move = .zero
+                            onChange(rect.offsetBy(dx: value.translation.width, dy: value.translation.height))
+                        }
+                )
+            if !locked {
+                Circle()
+                    .fill(tint)
+                    .frame(width: 24, height: 24)
+                    .overlay(Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 10, weight: .bold)).foregroundStyle(.black))
+                    .shadow(radius: 2)
+                    .position(x: shown.maxX, y: shown.maxY)
+                    .gesture(
+                        DragGesture(minimumDistance: 1)
+                            .onChanged { resize = $0.translation }
+                            .onEnded { _ in
+                                let final = current
+                                resize = .zero
+                                onChange(final)
+                            }
+                    )
+            }
+        }
+        .animation(.easeOut(duration: 0.15), value: locked)
+    }
+
+    private var current: CGRect {
+        var r = rect.offsetBy(dx: move.width, dy: move.height)
+        r.size.width = max(r.size.width + resize.width, 80)
+        r.size.height = max(r.size.height + resize.height, 80)
+        return r
+    }
+}
+
 /// Four corner brackets.
 struct FocusBrackets: Shape {
     func path(in rect: CGRect) -> Path {
