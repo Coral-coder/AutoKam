@@ -98,7 +98,9 @@ Split into Parts (trial, right-click a take): divides a long take at the pauses 
 (as many parts as the notes have, when there are notes). Only the rough cut uses the split; the
 file is never cut, and Undo Split removes it.
 
-Captions: each video gets one .srt caption file next to it (the take, and the trimmed kept copy).
+Captions: every take is transcribed on the Mac (search, split, chapters). .srt files are off by
+default; with "Also save caption files (.srt) next to the videos" on, each video gets one .srt next
+to it (the take, and the trimmed kept copy).
 The rough cut no longer carries hundreds of separate caption pieces. To add a video's captions in
 Final Cut, use File > Import > Captions and pick its .srt.
 

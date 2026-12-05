@@ -89,6 +89,14 @@ final class ReceiverModel: ObservableObject {
     @Published var offerDelete: ProjectSummary?
     @Published private(set) var fcpStatus: String?
     @Published var captionTakes: Bool { didSet { UserDefaults.standard.set(captionTakes, forKey: "captionTakes") } }
+    /// Write a caption file (.srt) next to each video. Off by default: captions still drive search,
+    /// splits, chapters and repeat notices, but no .srt lands beside the videos.
+    @Published var writeCaptionFiles: Bool {
+        didSet {
+            UserDefaults.standard.set(writeCaptionFiles, forKey: "writeCaptionFiles")
+            if writeCaptionFiles && !oldValue { for take in takes { writeCaptionFiles(for: take) } }
+        }
+    }
     @Published var captionEngine: Transcriber.Engine { didSet { UserDefaults.standard.set(captionEngine.rawValue, forKey: "captionEngine") } }
     @Published private(set) var captionStatus: String?
     private var captioning = Set<UUID>()
@@ -187,6 +195,7 @@ final class ReceiverModel: ObservableObject {
         fcpCopyMedia = defaults.object(forKey: "fcpCopyMedia") as? Bool ?? true
         fcpAutoTimeline = defaults.object(forKey: "fcpRebuildOnKeep") as? Bool ?? false
         captionTakes = defaults.object(forKey: "captionTakes") as? Bool ?? true
+        writeCaptionFiles = defaults.object(forKey: "writeCaptionFiles") as? Bool ?? false
         captionEngine = Transcriber.Engine(rawValue: defaults.string(forKey: "captionEngine") ?? "") ?? .whisper
         lookUpProducts = defaults.object(forKey: "lookUpProducts") as? Bool ?? true
         shopDomains = defaults.stringArray(forKey: "shopDomains") ?? ProductFinder.defaultDomains
@@ -504,24 +513,34 @@ final class ReceiverModel: ObservableObject {
                 line.text = VoiceCommand.strip(line.text)
                 return line.text.isEmpty ? nil : line
             }
-            if let lines, !lines.isEmpty {
-                try? Transcriber.srt(lines).write(to: url.deletingPathExtension().appendingPathExtension("srt"),
-                                                  atomically: true, encoding: .utf8)
-            }
             await MainActor.run {
                 self.captioning.remove(id)
                 if let j = self.index(id) {
                     self.takes[j].captions = lines ?? []
-                    if let goodPath = self.takes[j].goodPath, let lines, !lines.isEmpty {
-                        let good = URL(fileURLWithPath: goodPath).deletingPathExtension().appendingPathExtension("srt")
-                        let end = self.takes[j].info.trimEnd ?? .infinity
-                        let kept = lines.filter { $0.start < end }.map { Transcriber.Line(start: $0.start, end: min($0.end, end), text: $0.text) }
-                        try? Transcriber.srt(kept).write(to: good, atomically: true, encoding: .utf8)
-                    }
+                    self.writeCaptionFiles(for: self.takes[j])
                     self.persist()
                 }
                 self.findProduct(id)
                 self.sendWaitingRoughCut()
+            }
+        }
+    }
+
+    /// The .srt files next to a take's video (and its trimmed copy), only when that setting is on.
+    private func writeCaptionFiles(for take: ReceivedTake) {
+        guard writeCaptionFiles, let lines = take.captions, !lines.isEmpty else { return }
+        if let path = take.finalPath {
+            let srt = URL(fileURLWithPath: path).deletingPathExtension().appendingPathExtension("srt")
+            if !FileManager.default.fileExists(atPath: srt.path) {
+                try? Transcriber.srt(lines).write(to: srt, atomically: true, encoding: .utf8)
+            }
+        }
+        if let goodPath = take.goodPath {
+            let srt = URL(fileURLWithPath: goodPath).deletingPathExtension().appendingPathExtension("srt")
+            let end = take.info.trimEnd ?? .infinity
+            let kept = lines.filter { $0.start < end }.map { Transcriber.Line(start: $0.start, end: min($0.end, end), text: $0.text) }
+            if !kept.isEmpty, !FileManager.default.fileExists(atPath: srt.path) {
+                try? Transcriber.srt(kept).write(to: srt, atomically: true, encoding: .utf8)
             }
         }
     }
@@ -1496,7 +1515,7 @@ final class ReceiverModel: ObservableObject {
                 await MainActor.run {
                     self.filingGood.remove(id)
                     guard let j = self.index(id) else { return }
-                    if filed { self.takes[j].goodPath = destination.path }
+                    if filed { self.takes[j].goodPath = destination.path; self.writeCaptionFiles(for: self.takes[j]) }
                     self.persist()
                     if filed && self.fcpAutoTimeline { self.sendRoughCut(session: self.takes[j].info.session) }
                     // It may have been un-kept while we were copying.

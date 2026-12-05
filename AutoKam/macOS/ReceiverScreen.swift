@@ -729,6 +729,11 @@ private struct FinalCutBox: View {
                     if let status = model.captionStatus {
                         Text(status).font(.caption).foregroundStyle(.secondary)
                     }
+                    Toggle("Also save caption files (.srt) next to the videos", isOn: $model.writeCaptionFiles)
+                        .disabled(!model.captionTakes)
+                    Text("Off: the captions still help with search, splitting and chapters, but no .srt files are made. Turn it on to get one .srt per video for File \u{203A} Import \u{203A} Captions in Final Cut.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                     Toggle("Voice commands: \u{201C}cam next\u{201D}, \u{201C}cam restart\u{201D}, \u{201C}cam stop\u{201D}", isOn: $model.voiceCommands)
                     Text(model.lastVoiceCommand ?? "Said to the camera instead of a hand sign: next part, redo this part, keep and stop. Works while the iPhone is connected to this Mac, and the words are left out of the captions.")
                         .font(.caption).foregroundStyle(model.lastVoiceCommand == nil ? .secondary : .primary)

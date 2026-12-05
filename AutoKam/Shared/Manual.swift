@@ -76,8 +76,8 @@ enum Manual {
             ("Split a long take into parts (trial)", "Filmed it all in one go? On the Mac, right-click the take and choose **Split into Parts**. It looks for the pauses in the captions (as many parts as your notes have, if you wrote notes) and the next rough cut puts each part in as its own section with its own chapter. The video file isn't cut. **Undo Split** puts it back the way it was."),
         ]),
         HelpTopic(id: "captions", title: "Captions", symbol: "captions.bubble", sections: [
-            ("What you get", "The Mac listens to each take and writes **one caption file (.srt)** next to each video. Nothing is uploaded anywhere."),
-            ("Adding captions in Final Cut", "Captions aren't added to the timeline by themselves. To add a video's captions: in Final Cut choose **File → Import → Captions** and pick that video's .srt file."),
+            ("What you get", "The Mac listens to each take, so you can search what you said, split long takes and name chapters. Nothing is uploaded anywhere. Caption files (.srt) are **off** unless you want them: turn on **Also save caption files (.srt) next to the videos** in the Mac's Final Cut Pro box, and each video gets one."),
+            ("Adding captions in Final Cut", "Captions aren't added to the timeline by themselves. With caption files on, to add a video's captions: in Final Cut choose **File → Import → Captions** and pick that video's .srt file."),
             ("The words in a take", "On the Mac, right-click a take and choose **Copy Transcript** to get everything that was said."),
         ]),
         HelpTopic(id: "halcyon", title: "Project Halcyon: video ideas", symbol: "lightbulb", sections: [
