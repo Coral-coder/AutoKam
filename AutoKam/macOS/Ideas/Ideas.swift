@@ -144,6 +144,10 @@ enum IdeaWords {
     static let coupon = ["coupon", "promo code", "code ", "% off sitewide", "sitewide", "points",
                          "gift with purchase", "free gift", "gwp", "stack", "bogo", "buy one", "rewards"]
 
+    static let saleEvent = ["21 days of beauty", "21+ days of beauty", "savings event", "beauty event",
+                             "semi-annual", "semiannual", "black friday", "cyber monday", "cyber week", "prime day",
+                             "big deal days", "mega sale", "anniversary sale", "friends & family", "friends and family"]
+
     static let newShop = ["launches in the us", "launch in the us", "now ships to the us", "now shipping to the us",
                           "opens first", "opening its first", "first us store", "us warehouse", "debuts in the us",
                           "arrives in the us", "new online store", "us site", "u.s. store", "u.s. site"]
@@ -198,6 +202,12 @@ enum IdeaMaker {
                 continue
             }
 
+            if lowercaseMatch(item.title, IdeaWords.saleEvent),
+               feed.kind == .news || lowercaseMatch(text, words) || lowercaseMatch(item.title, ["beauty", "ulta", "sephora", "olive young", "yesstyle"]) {
+                out.append(saleEvent(item: item, feed: feed, id: id, kBeauty: kBeauty, now: now))
+                continue
+            }
+
             switch feed.kind {
             case .deals:
                 let isSkincare = ["skin care", "skincare"].contains((item.category ?? "").lowercased())
@@ -213,7 +223,7 @@ enum IdeaMaker {
         return out
     }
 
-    private static func endsText(_ d: Date?) -> String? { d.map { "ends " + day($0) } }
+    static func endsText(_ d: Date?) -> String? { d.map { "ends " + day($0) } }
 
     static func deal(item: FeedItem, feed: IdeaFeed, id: String, kBeauty: Bool, now: Date) -> Idea {
         let shop = item.retailer
@@ -329,61 +339,25 @@ enum IdeaMaker {
         return out
     }
 
-    // MARK: Sale calendar
+    // MARK: Sale events (from the feeds)
 
-    struct SaleEvent {
-        var id: String
-        var name: String
-        var shop: String
-        /// Months it usually starts in (1–12).
-        var months: [Int]
-        var about: String
-        var source: String
-    }
-
-    /// Big sales she can plan videos around. Only events whose timing the shops or the press
-    /// state; exact dates come out shortly before each one.
-    static let saleEvents: [SaleEvent] = [
-        SaleEvent(id: "ulta21", name: "21+ Days of Beauty", shop: "Ulta", months: [3, 9],
-                  about: "Ulta's twice-a-year sale, about three weeks, with new deals every day.",
-                  source: "Ulta: \"twice a year, in March and September\""),
-        SaleEvent(id: "sephoraSavings", name: "Sephora Savings Event", shop: "Sephora", months: [4, 10],
-                  about: "Beauty Insider tiers get 10–20% off (Rouge 20, VIB 15, Insider 10). Sale discounts usually don't combine with other codes.",
-                  source: "NBC Select: Apr 10–20 and Oct 30–Nov 9 in 2026"),
-    ]
-
-    /// Sale events starting within the next 45 days, or running this month.
-    static func saleIdeas(now: Date) -> [Idea] {
-        let cal = Calendar.current
-        var out: [Idea] = []
-        for event in saleEvents {
-            for month in event.months {
-                let year = cal.component(.year, from: now)
-                for y in [year, year + 1] {
-                    guard let start = cal.date(from: DateComponents(year: y, month: month, day: 1)),
-                          let monthEnd = cal.date(byAdding: .month, value: 1, to: start) else { continue }
-                    let lead = start.timeIntervalSince(now) / 86_400
-                    guard (lead <= 45 && lead > -1) || (now >= start && now < monthEnd) else { continue }
-                    let monthName = DateFormatter().monthSymbols[month - 1]
-                    let running = now >= start
-                    out.append(Idea(
-                        id: "sale:\(event.id):\(y)-\(month)", kind: .saleEvent,
-                        title: "\(event.name) \(running ? "is this month" : "is coming in \(monthName)")",
-                        why: event.about + " Plan a 'what I'm buying' video for the first days.",
-                        meta: "\(event.shop) · \(monthName) \(y), exact dates not checked · \(event.source)",
-                        shop: event.shop, startsAt: start, ship: ShopShipping.note(for: event.shop), sourceName: event.source,
-                        outline: [
-                            "Hook: \(event.name) is \(running ? "on" : "coming"), here's my plan",
-                            "What's worth buying, skincare first",
-                            "K-beauty picks",
-                            "How to stack it: points, free gifts, and what combines",
-                            "My cart and the total",
-                        ],
-                        found: now))
-                }
-            }
-        }
-        return out
+    /// A feed item about a store-wide sale (21+ Days of Beauty, Savings Event…) becomes a
+    /// "plan it" idea. Only what a live feed says: no built-in calendar.
+    static func saleEvent(item: FeedItem, feed: IdeaFeed, id: String, kBeauty: Bool, now: Date) -> Idea {
+        let shop = item.retailer
+        return Idea(id: id, kind: .saleEvent, title: item.title,
+                    why: "A big sale to plan a 'what I'm buying' video around.",
+                    meta: [shop, endsText(item.expires), "via \(feed.name)"].compactMap { $0 }.joined(separator: " · "),
+                    shop: shop, price: item.price, endsAt: item.expires, ship: ShopShipping.note(for: shop),
+                    sourceTitle: item.title, sourceName: feed.name, link: item.link,
+                    outline: [
+                        "Hook: this sale is on, here's my plan",
+                        "What's worth buying, skincare first",
+                        "K-beauty picks",
+                        "How to stack it: points, free gifts, and what combines",
+                        "My cart and the total",
+                    ],
+                    found: now, kBeauty: kBeauty)
     }
 }
 

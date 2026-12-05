@@ -2,7 +2,7 @@
 import SwiftUI
 
 /// Keeps the Ideas list fresh while AutoKam is open on the Mac: reads the deal and news feeds
-/// every few hours, adds follow-ups from her own takes and the sale calendar, and remembers
+/// every few hours, adds follow-ups from her own takes, and remembers
 /// what she saved, filmed or said no to.
 @MainActor
 final class IdeasStore: ObservableObject {
@@ -126,12 +126,11 @@ final class IdeasStore: ObservableObject {
         rebuild()
     }
 
-    /// Puts the list together: feeds + follow-ups + sale calendar, minus what she said no to.
+    /// Puts the list together: feeds + follow-ups from her takes, minus what she said no to.
     func rebuild() {
         let now = Date()
         var all = feedIdeas.filter { $0.endsAt.map { $0 > now } ?? true }
         all += IdeaMaker.followUps(from: model?.takes ?? [], now: now)
-        all += IdeaMaker.saleIdeas(now: now)
         var unique: [String: Idea] = [:]
         for idea in all where unique[idea.id] == nil { unique[idea.id] = idea }
         ideas = unique.values

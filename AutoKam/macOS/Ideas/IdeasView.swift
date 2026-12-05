@@ -199,6 +199,9 @@ struct IdeasView: View {
                 Text("Trends and new shops come from news feeds. Add a K-beauty news feed or a YouTube channel's feed in Sources.")
                     .multilineTextAlignment(.center)
                 Button("Sources…") { showSources = true }
+            } else if filter == .saleEvent || filter == .deal || filter == .couponStack {
+                Text("Nothing in the feeds right now. These only come from live feeds, never sample data.")
+                    .multilineTextAlignment(.center)
             } else if filter == .followUp {
                 Text("Follow-ups appear a month, three months and six months after a product shows up in her takes.")
                     .multilineTextAlignment(.center)
