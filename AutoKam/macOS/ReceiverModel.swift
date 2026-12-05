@@ -150,6 +150,8 @@ final class ReceiverModel: ObservableObject {
     private var codeAnswers: [String: ProductFinder.Candidate?] = [:]
     private var codesLooking = Set<String>()
     private var roughCutWaiting: String?
+    /// The cut that waits (captions, or a library) is a first cut, not a rough cut.
+    private var waitingIsFirstCut = false
     let fcpInstalled = FinalCut.isInstalled
     private var displayAwake: NSObjectProtocol?
     private var appObservers: [NSObjectProtocol] = []
@@ -428,6 +430,61 @@ final class ReceiverModel: ObservableObject {
         return result
     }
 
+    // MARK: - First cut (feature branch only)
+
+    /// Silence longer than this between caption lines is cut out of the first cut.
+    static let firstCutGap = 1.0
+    /// Kept before the first word and after the last word of each piece, so words aren't clipped.
+    static let firstCutLead = 0.25
+    static let firstCutTail = 0.35
+
+    /// The first cut: for each part, only the take the rough cut would play (the last one kept,
+    /// otherwise the last one), with the dead air at its start and end trimmed and long pauses
+    /// cut out, using the caption timings. A take with no captions goes in whole. Nothing is
+    /// made up: every piece is a range of a real take.
+    private func firstCutSegments(for session: String) -> [[FinalCut.Clip]] {
+        var result: [[FinalCut.Clip]] = []
+        for group in roughCutSegments(for: session) {
+            guard !group.isEmpty else { continue }
+            let pick = group[group.lastIndex(where: { $0.good }) ?? group.count - 1]
+            var lo = pick.from ?? 0
+            var hi = pick.to ?? .infinity
+            if pick.uid.hasSuffix("-good"),
+               let take = takes.first(where: { pick.uid.hasPrefix($0.id.uuidString) }),
+               let trim = take.info.trimEnd, trim > 0 {
+                hi = min(hi, trim)
+            }
+            lo = max(0, lo)
+            let lines = pick.captions.filter { $0.end > lo && $0.start < hi && $0.end > $0.start }
+                .sorted { $0.start < $1.start }
+            guard !lines.isEmpty else { result.append([pick]); continue }
+            // Runs of speech with no pause longer than firstCutGap inside them.
+            var runs: [(start: Double, end: Double)] = []
+            for line in lines {
+                let start = max(lo, line.start), end = min(hi, line.end)
+                if let last = runs.last, start - last.end <= Self.firstCutGap {
+                    runs[runs.count - 1].end = max(last.end, end)
+                } else {
+                    runs.append((start: start, end: end))
+                }
+            }
+            for (k, run) in runs.enumerated() {
+                var piece = pick
+                var from = max(lo, run.start - Self.firstCutLead)
+                var to = min(hi, run.end + Self.firstCutTail)
+                // Keep the padding from overlapping the pieces either side.
+                if k > 0 { from = max(from, (runs[k - 1].end + run.start) / 2) }
+                if k + 1 < runs.count { to = min(to, (run.end + runs[k + 1].start) / 2) }
+                guard to - from > 0.1 else { continue }
+                piece.from = from
+                piece.to = to.isFinite ? to : nil
+                if k > 0 { piece.chapter = nil; piece.continues = true }
+                result.append([piece])
+            }
+        }
+        return result
+    }
+
     /// "Chapters and ad breaks.txt" in the session folder: the rough cut's chapter and ad-break
     /// markers as times, for YouTube Studio. They're rough-cut times; after editing, the same
     /// markers in Final Cut's timeline index show where they ended up.
@@ -552,7 +609,7 @@ final class ReceiverModel: ObservableObject {
         if let session = roughCutWaiting,
            !takes.contains(where: { $0.info.session == session && isBusy($0.id) }) {
             roughCutWaiting = nil
-            sendRoughCut(session: session)
+            sendRoughCut(session: session, firstCut: waitingIsFirstCut)
         }
     }
 
@@ -817,28 +874,30 @@ final class ReceiverModel: ObservableObject {
         }
         if let session = roughCutNeedsLibrary {
             roughCutNeedsLibrary = nil
-            sendRoughCut(session: session)
+            sendRoughCut(session: session, firstCut: waitingIsFirstCut)
         }
     }
 
     /// Builds the session's rough cut in Final Cut: every take and the timeline in ONE file, so
     /// Final Cut asks once. A new project version each time.
-    func sendRoughCut(session: String? = nil) {
+    func sendRoughCut(session: String? = nil, firstCut: Bool = false) {
         let session = session ?? sessionName
         guard fcpInstalled else { fcpStatus = "Final Cut Pro isn't installed on this Mac."; return }
         guard !roughCutSending else { fcpStatus = "The rough cut is already on its way to Final Cut."; return }
-        let segments = roughCutSegments(for: session)
+        let segments = firstCut ? firstCutSegments(for: session) : roughCutSegments(for: session)
         guard !segments.isEmpty else { fcpStatus = "No takes in this session yet."; return }
         // Wait for captions still being made for these takes, so the rough cut arrives captioned.
         let waiting = takes.filter { $0.info.session == session && isBusy($0.id) }
         if !waiting.isEmpty {
             if roughCutWaiting == session { return } // already waiting; one rough cut follows
             roughCutWaiting = session
+            waitingIsFirstCut = firstCut
             fcpStatus = "Captioning, then sending the rough cut…"
             return
         }
         guard fcpLibrary != nil else {
             roughCutNeedsLibrary = session
+            waitingIsFirstCut = firstCut
             fcpStatus = "Choose your Final Cut library, then the rough cut goes straight in."
             objectWillChange.send()
             return
@@ -846,7 +905,7 @@ final class ReceiverModel: ObservableObject {
         let folder = sessionDirectory(for: session).appendingPathComponent(".finalcut", isDirectory: true)
         let formatter = DateFormatter()
         formatter.dateFormat = "HH.mm.ss"
-        let name = "\(session) — Rough Cut \(formatter.string(from: Date()))"
+        let name = "\(session) — \(firstCut ? "First Cut" : "Rough Cut") \(formatter.string(from: Date()))"
         let library = fcpLibrary
         let copy = fcpCopyMedia
         // The takes are all in this file, so nothing waits to be imported separately.
@@ -865,7 +924,11 @@ final class ReceiverModel: ObservableObject {
                     self.roughCutSent.insert(session)
                     self.watchForLibraryCopies(session)
                 }
-                self.fcpStatus = ok ? "Rough cut sent to Final Cut: \(segments.count) segment\(segments.count == 1 ? "" : "s"), \(count) take\(count == 1 ? "" : "s")" : "Couldn't send the rough cut to Final Cut"
+                if firstCut {
+                    self.fcpStatus = ok ? "First cut sent to Final Cut: \(segments.count) piece\(segments.count == 1 ? "" : "s"), from the best take of each part" : "Couldn't send the first cut to Final Cut"
+                } else {
+                    self.fcpStatus = ok ? "Rough cut sent to Final Cut: \(segments.count) segment\(segments.count == 1 ? "" : "s"), \(count) take\(count == 1 ? "" : "s")" : "Couldn't send the rough cut to Final Cut"
+                }
             }
         }
     }

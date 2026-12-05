@@ -748,6 +748,9 @@ private struct FinalCutBox: View {
                         Spacer()
                         Button(model.roughCutSending ? "Sending…" : "Send rough cut now") { model.sendRoughCut() }
                             .disabled(model.roughCutSending)
+                        Button("Send first cut") { model.sendRoughCut(firstCut: true) }
+                            .disabled(model.roughCutSending)
+                            .help("The best take of each part, with the silence at the start and end trimmed and pauses over a second cut out, using the captions. A take without captions goes in whole.")
                     }
                     Toggle("Copy takes into the library (then AutoKam offers to delete its copy)", isOn: $model.fcpCopyMedia)
                     Toggle("Also import each take as it arrives (Final Cut asks every time)", isOn: $model.fcpImportTakes)

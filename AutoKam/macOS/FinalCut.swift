@@ -31,6 +31,9 @@ enum FinalCut {
         var to: Double? = nil
         /// The chapter this clip starts (a chapter marker on its first frame).
         var chapter: String? = nil
+        /// First cut: this piece carries on the same part after a cut-out pause, so the cut
+        /// before it isn't a place between parts.
+        var continues: Bool = false
     }
 
     /// Where the rough cut's chapters and suggested ad breaks fell (seconds into the rough cut).
@@ -281,7 +284,7 @@ enum FinalCut {
             for (r, row) in rows.enumerated() {
                 let pick = row.ordered[0]
                 let start = pick.from ?? 0
-                if r > 0 {
+                if r > 0, !pick.continues {
                     candidates.append((row: r, at: start, cut: seconds(row.position), score: 3, why: "Ad break? Between parts"))
                 }
                 let end = start + seconds(row.length)
