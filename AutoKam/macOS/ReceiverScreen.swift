@@ -410,6 +410,12 @@ private struct TakesPane: View {
     @State private var dropTargeted = false
     @State private var draftSession = ""
     @State private var showAll = false
+    @State private var renameProblem: String?
+
+    private func rename() {
+        renameProblem = model.renameSession(to: draftSession)
+        if renameProblem != nil { draftSession = model.sessionName }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -417,10 +423,33 @@ private struct TakesPane: View {
                 TextField("Session name", text: $draftSession)
                     .textFieldStyle(.roundedBorder)
                     .font(.title3)
-                    .onSubmit { model.setSession(draftSession) }
-                Button("Rename") { model.setSession(draftSession) }
+                    .onSubmit { rename() }
+                Button("Rename") { rename() }
                     .disabled(draftSession == model.sessionName)
+                    .help("Renames this session and its folder. Every take stays with it.")
+                Menu("Sessions") {
+                    ForEach(model.knownSessions, id: \.self) { name in
+                        Button {
+                            model.setSession(name)
+                        } label: {
+                            if name == model.sessionName {
+                                Label(name, systemImage: "checkmark")
+                            } else {
+                                Text(name)
+                            }
+                        }
+                    }
+                    Divider()
+                    Button("Open Session Folder…") { model.openSession() }
+                }
+                .fixedSize()
+                .help("Go back to an earlier session, or open a session folder from anywhere")
                 Button("New Session") { model.newSession() }
+            }
+            if let renameProblem {
+                Text(renameProblem)
+                    .font(.callout)
+                    .foregroundStyle(.orange)
             }
 
             HStack(spacing: 8) {
@@ -503,7 +532,7 @@ private struct TakesPane: View {
         }
         .padding()
         .onAppear { draftSession = model.sessionName }
-        .onChange(of: model.sessionName) { _, name in draftSession = name }
+        .onChange(of: model.sessionName) { _, name in draftSession = name; renameProblem = nil }
     }
 }
 
@@ -683,6 +712,10 @@ private struct FinalCutBox: View {
                     if let status = model.captionStatus {
                         Text(status).font(.caption).foregroundStyle(.secondary)
                     }
+                    Toggle("Voice commands: \u{201C}cam next\u{201D}, \u{201C}cam restart\u{201D}, \u{201C}cam stop\u{201D}", isOn: $model.voiceCommands)
+                    Text(model.lastVoiceCommand ?? "Said to the camera instead of a hand sign: next part, redo this part, keep and stop. Works while the iPhone is connected to this Mac, and the words are left out of the captions.")
+                        .font(.caption).foregroundStyle(model.lastVoiceCommand == nil ? .secondary : .primary)
+                        .fixedSize(horizontal: false, vertical: true)
                     Toggle("Tell her when she pauses and says a line again (suggests a new take)", isOn: $model.noticeRepeats)
                     Text("Listens on this Mac to a small copy of her voice while she films. It only suggests: the take keeps going until she gives a hand sign.")
                         .font(.caption).foregroundStyle(.secondary)

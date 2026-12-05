@@ -96,6 +96,13 @@ struct CaptureSettings: Codable, Equatable {
     var notesSize = 30.0
     /// Hand-sign cheat sheet: 0 small, 1 large, 2 extra large (readable from further away).
     var cheatSheetSize = 1
+    /// Cheat sheet as a row of coloured sign icons, no words.
+    var cheatSheetIconsOnly = false
+    /// Where she dragged the notes and the cheat sheet to (points from where they start).
+    var notesOffset: [Double] = [0, 0]
+    var cheatSheetOffset: [Double] = [0, 0]
+    /// The widest the notes get on screen (points), so her face stays clear.
+    var notesWidth = 520.0
     /// 3 = the three-sign set (✋ ✌️ 👍). Older saved settings had a ✊ and are reset once.
     var gestureSet = 3
     /// The gesture box, as a share of the picture as it appears on screen (origin top-left).
@@ -190,6 +197,10 @@ struct CaptureSettings: Codable, Equatable {
         showNotes = v(.showNotes, d.showNotes)
         notesSize = v(.notesSize, d.notesSize)
         cheatSheetSize = v(.cheatSheetSize, d.cheatSheetSize)
+        cheatSheetIconsOnly = v(.cheatSheetIconsOnly, d.cheatSheetIconsOnly)
+        notesOffset = v(.notesOffset, d.notesOffset)
+        cheatSheetOffset = v(.cheatSheetOffset, d.cheatSheetOffset)
+        notesWidth = v(.notesWidth, d.notesWidth)
         // Settings saved before the three-sign set: start from the standard signs, all on.
         if v(.gestureSet, 0) < 3 {
             gestureMap = [:]
@@ -261,7 +272,7 @@ struct CaptureSettings: Codable, Equatable {
     private enum LegacyKeys: String, CodingKey { case cornerSide }
 
     enum CodingKeys: String, CodingKey {
-        case gesturesEnabled, gestureMode, disabledGestures, gestureMap, peaceWaits, gestureSet, notes, showNotes, notesSize, cheatSheetSize, zoneX, zoneY, zoneW, zoneH, holdSeconds,
+        case gesturesEnabled, gestureMode, disabledGestures, gestureMap, peaceWaits, gestureSet, notes, showNotes, notesSize, cheatSheetSize, cheatSheetIconsOnly, notesOffset, cheatSheetOffset, notesWidth, zoneX, zoneY, zoneW, zoneH, holdSeconds,
              jointConfidence, straightAngle, bentAngle, maxTilt, stillness, minFrames, cooldownSeconds,
              lockoutSeconds, gestureDebug, countdown, minCountIn, countInBeeps, confirmBeep, beepVolume,
              trimGesture, trimOffset, deleteAfterTransfer, sendWhileFilming, frontCamera, uhd, fps, quality, hevc, hdr, exposureBias, protectHighlights, whiteFromWhitest, whiteSpot, useFlags, rainbowReference, autoHighlights,
@@ -657,6 +668,7 @@ final class CameraAppModel: ObservableObject {
             self?.checkWarnings()
             self?.refreshAutoFocusTarget()
             self?.sendStatus()
+            self?.listenBetweenTakes()
         }
         meterTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 15, repeats: true) { [weak self] _ in
             guard let self else { return }
@@ -1225,6 +1237,7 @@ final class CameraAppModel: ObservableObject {
         let trim = settings.trimGesture
         let sent = stopLiveSend()
         audioFeed.stop()
+        idleListening = false
         repeatWork?.cancel()
         repeatNotice = nil
         camera.stopTake { [weak self] result in
@@ -2062,7 +2075,45 @@ final class CameraAppModel: ObservableObject {
 
     var gesturesAreStandard: Bool { GestureAction.allCases.allSatisfy { gesture(for: $0) == $0.standardGesture } }
 
+    /// She's watching a take on the phone: a hand in front of the camera does nothing then.
+    @Published var watchingTake = false
+
+    /// The Mac listens for "cam next / restart / stop"; it needs her sound between takes too.
+    private var macWantsVoice = false
+    private var idleListening = false
+
+    /// Between takes, send the Mac her sound while it listens for voice commands (and only
+    /// while it's connected). During a take the take's own sound is already going.
+    private func listenBetweenTakes() {
+        guard phase != .recording else { idleListening = false; return }
+        let want = macWantsVoice && link.hasReadyPeer && heatLevel < 3
+        guard want != idleListening else { return }
+        idleListening = want
+        if want { audioFeed.start(VoiceCommand.idle) } else { audioFeed.stop() }
+    }
+
+    /// "Cam next", "cam restart", "cam stop", heard on the Mac: the same as the hand sign.
+    private func voiceCommand(_ command: String, take: UUID?, at: Double) {
+        let action: GestureAction
+        switch command {
+        case "next": action = .cut
+        case "restart": action = .start
+        case "stop": action = .keep
+        default: return
+        }
+        var seenAt = Date()
+        if let take {
+            // Said during a take: only counts if that take is still going.
+            guard phase == .recording, currentTake?.id == take, let start = recordingStart else { return }
+            seenAt = start.addingTimeInterval(at)
+        } else if phase == .recording {
+            return
+        }
+        handleGesture(gesture(for: action), seenAt: seenAt)
+    }
+
     private func handleGesture(_ gesture: HandGesture, seenAt: Date) {
+        if watchingTake && phase != .recording { return }
         // Right after a take starts her hand may still be coming down from the last gesture;
         // don't let that end the new take.
         if phase == .recording, let start = recordingStart, Date().timeIntervalSince(start) < settings.lockoutSeconds { return }
@@ -2141,6 +2192,11 @@ final class CameraAppModel: ObservableObject {
             queueShot(at: CGPoint(x: area.midX, y: area.midY), rect: area)
         case let .repeatNotice(line):
             showRepeat(line)
+        case let .voiceCommands(on):
+            macWantsVoice = on
+            listenBetweenTakes()
+        case let .voiceAction(command, take, at):
+            voiceCommand(command, take: take, at: at)
         case let .notes(text):
             if text != settings.notes {
                 notesFromMac = true

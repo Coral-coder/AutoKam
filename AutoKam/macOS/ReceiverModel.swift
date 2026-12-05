@@ -117,6 +117,17 @@ final class ReceiverModel: ObservableObject {
     /// Product finding on this Mac, from the iPhone's live view.
     private let watcher = LiveProductWatcher()
     private let repeats = RepeatListener()
+    private let voice = VoiceCommandListener()
+    private weak var voicePeer: PeerConnection?
+    /// "Cam next / restart / stop" instead of a hand sign.
+    @Published var voiceCommands: Bool {
+        didSet {
+            UserDefaults.standard.set(voiceCommands, forKey: "voiceCommands")
+            if !voiceCommands { voice.stop() }
+            broadcast(.voiceCommands(on: voiceCommands))
+        }
+    }
+    @Published private(set) var lastVoiceCommand: String?
     private weak var livePeer: PeerConnection?
     /// When the Mac last asked for a close-up only to look for a barcode.
     private var scanAskedAt = Date.distantPast
@@ -139,6 +150,19 @@ final class ReceiverModel: ObservableObject {
     private var filingGood = Set<UUID>()
     private var activity: NSObjectProtocol?
     private var scopedURL: URL?
+    /// Folders she chose before (older AutoKam folders, sessions opened from elsewhere): kept
+    /// open so the clips in them still play and send.
+    private var extraScopedURLs: [URL] = []
+    /// Sessions that live somewhere other than the AutoKam folder (opened with Open Session…,
+    /// or left behind in an AutoKam folder she used before). New takes for them go there too.
+    private var sessionFolders: [String: URL] = [:]
+    /// Old session name → new one, so takes the phone still has under the old name land in
+    /// the renamed folder.
+    private var renamedSessions: [String: String] = UserDefaults.standard.dictionary(forKey: "renamedSessions") as? [String: String] ?? [:]
+    private var sessionFileWork: DispatchWorkItem?
+    private let sessionFileQueue = DispatchQueue(label: "AutoKam.sessionFiles", qos: .utility)
+    /// What each session file last held (by folder), so unchanged files aren't rewritten.
+    private var lastSessionFile: [String: Data] = [:]
 
     /// The real home folder (NSHomeDirectory() points into the sandbox container).
     static let homeDirectory: String = getpwuid(getuid()).flatMap { String(validatingUTF8: $0.pointee.pw_dir) } ?? NSHomeDirectory()
@@ -164,6 +188,7 @@ final class ReceiverModel: ObservableObject {
         lookUpProducts = defaults.object(forKey: "lookUpProducts") as? Bool ?? true
         shopDomains = defaults.stringArray(forKey: "shopDomains") ?? ProductFinder.defaultDomains
         noticeRepeats = defaults.object(forKey: "noticeRepeats") as? Bool ?? true
+        voiceCommands = defaults.object(forKey: "voiceCommands") as? Bool ?? false
         notes = defaults.string(forKey: "filmingNotes") ?? ""
         if let bookmark = defaults.data(forKey: "fcpLibraryBookmark") {
             var stale = false
@@ -179,7 +204,9 @@ final class ReceiverModel: ObservableObject {
                 rootURL = url
             }
         }
+        openPastFolders()
         loadTakes()
+        mergeSessionFiles()
         activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep],
                                                          reason: "Receiving takes from iPhone")
         startListening()
@@ -206,6 +233,13 @@ final class ReceiverModel: ObservableObject {
             let take = self.filmingTake
             let at = self.phoneStatus.map { $0.recording ? $0.elapsed : -1 } ?? -1
             self.liveCode(code, take: take, at: at)
+        }
+        voice.onCommand = { [weak self] command, stream, at in
+            guard let self, self.voiceCommands else { return }
+            let take = stream == VoiceCommand.idle ? nil : stream
+            (self.voicePeer ?? self.livePeer)?.send(.voiceAction(command: command, take: take, at: at))
+            self.lastVoiceCommand = "Heard \u{201C}cam \(command)\u{201D}"
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in self?.lastVoiceCommand = nil }
         }
         repeats.onRepeat = { [weak self] _, line in
             guard let self, self.noticeRepeats else { return }
@@ -342,8 +376,14 @@ final class ReceiverModel: ObservableObject {
         let url = URL(fileURLWithPath: path)
         Task {
             let engine = await MainActor.run { self.captionEngine }
-            let lines = await Transcriber.transcribe(url, engine: engine) { message in
+            let heard = await Transcriber.transcribe(url, engine: engine) { message in
                 Task { @MainActor in self.captionStatus = message }
+            }
+            // "Cam next" and the like are for the camera, not the captions.
+            let lines = heard?.compactMap { line -> Transcriber.Line? in
+                var line = line
+                line.text = VoiceCommand.strip(line.text)
+                return line.text.isEmpty ? nil : line
             }
             if let lines, !lines.isEmpty {
                 try? Transcriber.srt(lines).write(to: url.deletingPathExtension().appendingPathExtension("srt"),
@@ -852,12 +892,20 @@ final class ReceiverModel: ObservableObject {
         panel.message = "Choose where AutoKam saves your takes."
         panel.directoryURL = rootURL
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard url.standardizedFileURL != rootURL.standardizedFileURL else { return }
+        // Keep the folder she's leaving reachable: its takes stay in the list and still play.
+        rememberFolder(rootURL, key: "pastRootBookmarks")
         if let bookmark = try? url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil) {
             UserDefaults.standard.set(bookmark, forKey: "rootBookmark")
         }
-        scopedURL?.stopAccessingSecurityScopedResource()
+        if let old = scopedURL { extraScopedURLs.append(old) }
         scopedURL = url.startAccessingSecurityScopedResource() ? url : nil
         rootURL = url
+        let found = mergeSessionFiles()
+        refreshProjects()
+        fcpStatus = found > 0
+            ? "Found \(found) take\(found == 1 ? "" : "s") in the session files in this folder."
+            : "New takes now go to \(url.lastPathComponent). Your earlier takes are still listed under Everything."
     }
 
     func openSessionFolder() {
@@ -991,6 +1039,7 @@ final class ReceiverModel: ObservableObject {
             peer.send(.session(name: sessionName, nextTake: nextTakeNumber(for: sessionName)))
             // The Mac's notes are the main copy; an empty box leaves the phone's alone.
             if !notes.isEmpty { peer.send(.notes(text: notes)) }
+            if voiceCommands { peer.send(.voiceCommands(on: true)) }
         case let .takeInfo(info):
             if info.finished {
                 if filmingTake == info.id { filmingTake = nil }
@@ -1021,6 +1070,11 @@ final class ReceiverModel: ObservableObject {
             livePeer = peer
             watcher.showing = point.flatMap { $0.count == 2 ? CGPoint(x: $0[0], y: $0[1]) : nil }
         case let .liveAudio(id, rate):
+            if voiceCommands {
+                voicePeer = peer
+                voice.audio(id, rate: rate, pcm: payload)
+            }
+            guard id != VoiceCommand.idle else { break }
             filmingTake = id
             if noticeRepeats {
                 livePeer = peer
@@ -1140,6 +1194,7 @@ final class ReceiverModel: ObservableObject {
         } else {
             var info = incoming
             if info.session.isEmpty { info.session = sessionName }
+            if let renamed = renamedSessions[info.session] { info.session = renamed }
             let incomingDir = sessionDirectory(for: info.session).appendingPathComponent(".incoming", isDirectory: true)
             try? FileManager.default.createDirectory(at: incomingDir, withIntermediateDirectories: true)
             let partial = incomingDir.appendingPathComponent(info.id.uuidString + ".mov")
@@ -1335,6 +1390,7 @@ final class ReceiverModel: ObservableObject {
     // MARK: - Files
 
     private func sessionDirectory(for session: String) -> URL {
+        if let folder = sessionFolders[session] { return folder }
         let safe = session
             .replacingOccurrences(of: "/", with: "-")
             .replacingOccurrences(of: ":", with: "-")
@@ -1373,10 +1429,11 @@ final class ReceiverModel: ObservableObject {
     }
 
     private func persist() {
-        if takes.count > 1000 { takes.removeLast(takes.count - 1000) }
+        if takes.count > 5000 { takes.removeLast(takes.count - 5000) }
         if let data = try? JSONEncoder().encode(takes) {
             try? data.write(to: storeURL, options: .atomic)
         }
+        scheduleSessionFiles()
     }
 }
 
@@ -1408,6 +1465,327 @@ enum Remux {
                 continuation.resume(returning: ok)
             }
         }
+    }
+}
+
+// MARK: - Session files
+
+/// "AutoKam Session.json" in each session folder: every take of that session with its state
+/// (kept or not, captions, product, notes) and where its files are, relative to the folder.
+/// Move or copy the folder anywhere, choose it with Open Session…, and the takes come back.
+struct SessionFile: Codable {
+    var app = "AutoKam"
+    var version = 1
+    var session: String
+    var savedAt: Date
+    var takes: [ReceivedTake]
+}
+
+extension ReceiverModel {
+    static let sessionFileName = "AutoKam Session.json"
+
+    /// Every session she has takes for, newest first.
+    var knownSessions: [String] {
+        var seen = Set<String>()
+        var names: [String] = []
+        for take in takes.sorted(by: { $0.info.createdAt > $1.info.createdAt }) where seen.insert(take.info.session).inserted {
+            names.append(take.info.session)
+        }
+        if seen.insert(sessionName).inserted { names.insert(sessionName, at: 0) }
+        return names
+    }
+
+    // MARK: Opening
+
+    /// Opens the folders she chose before, so their clips stay reachable.
+    fileprivate func openPastFolders() {
+        for key in ["pastRootBookmarks", "openedSessionBookmarks"] {
+            for bookmark in UserDefaults.standard.array(forKey: key) as? [Data] ?? [] {
+                var stale = false
+                guard let url = try? URL(resolvingBookmarkData: bookmark, options: .withSecurityScope,
+                                         relativeTo: nil, bookmarkDataIsStale: &stale) else { continue }
+                if url.startAccessingSecurityScopedResource() { extraScopedURLs.append(url) }
+            }
+        }
+    }
+
+    fileprivate func rememberFolder(_ url: URL, key: String) {
+        guard let bookmark = try? url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil,
+                                                   relativeTo: nil) else { return }
+        var list = UserDefaults.standard.array(forKey: key) as? [Data] ?? []
+        let path = url.standardizedFileURL.path
+        list.removeAll { data in
+            var stale = false
+            return (try? URL(resolvingBookmarkData: data, options: .withSecurityScope, relativeTo: nil,
+                             bookmarkDataIsStale: &stale))?.standardizedFileURL.path == path
+        }
+        list.insert(bookmark, at: 0)
+        UserDefaults.standard.set(Array(list.prefix(12)), forKey: key)
+    }
+
+    private func pastFolders(_ key: String) -> [URL] {
+        (UserDefaults.standard.array(forKey: key) as? [Data] ?? []).compactMap { data in
+            var stale = false
+            return try? URL(resolvingBookmarkData: data, options: .withSecurityScope, relativeTo: nil, bookmarkDataIsStale: &stale)
+        }
+    }
+
+    /// Lets her pick a session folder (or a folder of sessions) from anywhere and picks up
+    /// where she left off.
+    func openSession() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Open Session"
+        panel.message = "Choose a session folder (the one with \(Self.sessionFileName) in it)."
+        panel.directoryURL = rootURL
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        if url.startAccessingSecurityScopedResource() { extraScopedURLs.append(url) }
+        rememberFolder(url, key: "openedSessionBookmarks")
+        let file = url.appendingPathComponent(Self.sessionFileName)
+        let found = mergeSessionFiles()
+        if let data = try? Data(contentsOf: file), let session = try? Self.decoder.decode(SessionFile.self, from: data) {
+            let name = nameOfSession(session, in: url)
+            setSession(name)
+            fcpStatus = "Opened \(name): \(takes.filter { $0.info.session == name }.count) takes."
+        } else if found > 0 {
+            fcpStatus = "Found \(found) take\(found == 1 ? "" : "s") in the session files in \(url.lastPathComponent). Pick one with Sessions."
+        } else {
+            fcpStatus = "There's no \(Self.sessionFileName) in \(url.lastPathComponent) or the folders in it."
+        }
+        refreshProjects()
+    }
+
+    private static var decoder: JSONDecoder {
+        let d = JSONDecoder()
+        d.dateDecodingStrategy = .iso8601
+        return d
+    }
+
+    /// The session's name: the one it was saved under, unless the folder was renamed in Finder,
+    /// in which case the folder's name wins (so new takes land in the same folder).
+    private func nameOfSession(_ file: SessionFile, in folder: URL) -> String {
+        let safe = file.session.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return safe == folder.lastPathComponent ? file.session : folder.lastPathComponent
+    }
+
+    /// Reads every session file in the AutoKam folder, the folders she used before and the
+    /// sessions she opened, and brings their takes into the list. A take already listed keeps
+    /// its info, but gets its file paths fixed if the folder moved. Nothing is deleted.
+    @discardableResult
+    fileprivate func mergeSessionFiles() -> Int {
+        let fm = FileManager.default
+        var places: [URL] = []
+        for base in [rootURL] + pastFolders("pastRootBookmarks") + pastFolders("openedSessionBookmarks") {
+            places.append(base)
+            let subs = (try? fm.contentsOfDirectory(at: base, includingPropertiesForKeys: [.isDirectoryKey],
+                                                    options: [.skipsHiddenFiles])) ?? []
+            places += subs.filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true && $0.pathExtension != "fcpbundle" }
+        }
+        var seenFolders = Set<String>()
+        var changed = 0
+        let root = rootURL.standardizedFileURL.path
+        for folder in places where seenFolders.insert(folder.standardizedFileURL.path).inserted {
+            let file = folder.appendingPathComponent(Self.sessionFileName)
+            guard let data = try? Data(contentsOf: file),
+                  let session = try? Self.decoder.decode(SessionFile.self, from: data) else { continue }
+            let name = nameOfSession(session, in: folder)
+            if folder.deletingLastPathComponent().standardizedFileURL.path != root {
+                sessionFolders[name] = folder
+            }
+            for saved in session.takes {
+                var take = Self.resolved(saved, in: folder)
+                take.info.session = name
+                if let i = index(take.id) {
+                    // Already listed: only fix paths that no longer point at a file.
+                    let mine = takes[i]
+                    let lost = !fm.fileExists(atPath: mine.finalPath ?? mine.partialPath)
+                    let here = fm.fileExists(atPath: take.finalPath ?? take.partialPath)
+                    guard lost, here else { continue }
+                    takes[i].partialPath = take.partialPath
+                    takes[i].finalPath = take.finalPath
+                    takes[i].goodPath = take.goodPath
+                    takes[i].photoPath = take.photoPath
+                    takes[i].shots = take.shots
+                    takes[i].info.session = name
+                    changed += 1
+                } else {
+                    if !take.saved {
+                        take.have = (try? fm.attributesOfItem(atPath: take.partialPath)[.size] as? NSNumber)?.int64Value ?? 0
+                    }
+                    takes.append(take)
+                    changed += 1
+                }
+            }
+        }
+        if changed > 0 {
+            takes.sort { $0.info.createdAt > $1.info.createdAt }
+            persist()
+        }
+        return changed
+    }
+
+    // MARK: Writing
+
+    fileprivate func scheduleSessionFiles() {
+        sessionFileWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.writeSessionFiles() }
+        sessionFileWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: work)
+    }
+
+    /// The session folder a take's files are in (…/<session>/All Takes/Take 001.mov).
+    private func folderHolding(_ take: ReceivedTake) -> URL {
+        let path = take.finalPath ?? take.partialPath
+        let parent = URL(fileURLWithPath: path).deletingLastPathComponent()
+        return ["All Takes", "Good Takes", ".incoming"].contains(parent.lastPathComponent)
+            ? parent.deletingLastPathComponent() : sessionDirectory(for: take.info.session)
+    }
+
+    private func writeSessionFiles() {
+        var groups: [URL: (session: String, takes: [ReceivedTake])] = [:]
+        for take in takes {
+            let folder = folderHolding(take).standardizedFileURL
+            groups[folder, default: (session: take.info.session, takes: [])].takes.append(take)
+        }
+        sessionFileQueue.async { [weak self] in
+            guard let self else { return }
+            let fm = FileManager.default
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            encoder.dateEncodingStrategy = .iso8601
+            // A folder whose last take she took off the list gets an empty list, so it isn't
+            // brought back next time.
+            var groups = groups
+            for path in self.lastSessionFile.keys where !groups.keys.contains(where: { $0.path == path }) {
+                groups[URL(fileURLWithPath: path, isDirectory: true)] = (session: URL(fileURLWithPath: path).lastPathComponent, takes: [])
+            }
+            for (folder, group) in groups where fm.fileExists(atPath: folder.path) {
+                let portable = group.takes.sorted { $0.info.createdAt < $1.info.createdAt }.map { Self.portable($0, in: folder) }
+                guard let body = try? encoder.encode(portable), self.lastSessionFile[folder.path] != body else { continue }
+                let file = SessionFile(session: group.session, savedAt: Date(), takes: portable)
+                guard let data = try? encoder.encode(file) else { continue }
+                if (try? data.write(to: folder.appendingPathComponent(Self.sessionFileName), options: .atomic)) != nil {
+                    self.lastSessionFile[folder.path] = body
+                }
+            }
+        }
+    }
+
+    /// Paths inside the folder become relative ("All Takes/Take 001.mov"); others stay as they are.
+    private static func portable(_ take: ReceivedTake, in folder: URL) -> ReceivedTake {
+        let base = folder.standardizedFileURL.path + "/"
+        func rel(_ path: String) -> String {
+            let p = URL(fileURLWithPath: path).standardizedFileURL.path
+            return p.hasPrefix(base) ? String(p.dropFirst(base.count)) : p
+        }
+        var t = take
+        t.partialPath = rel(t.partialPath)
+        t.finalPath = t.finalPath.map(rel)
+        t.goodPath = t.goodPath.map(rel)
+        t.photoPath = t.photoPath.map(rel)
+        t.shots = t.shots?.map { ProductShot(path: rel($0.path), at: $0.at) }
+        return t
+    }
+
+    /// The reverse: relative paths are joined to the folder, and a full path that no longer
+    /// exists is looked for in the same place inside this folder (it was moved with it).
+    private static func resolved(_ take: ReceivedTake, in folder: URL) -> ReceivedTake {
+        let fm = FileManager.default
+        func abs(_ path: String) -> String {
+            guard path.hasPrefix("/") else { return folder.appendingPathComponent(path).path }
+            if fm.fileExists(atPath: path) { return path }
+            let url = URL(fileURLWithPath: path)
+            let moved = folder.appendingPathComponent(url.deletingLastPathComponent().lastPathComponent)
+                .appendingPathComponent(url.lastPathComponent)
+            return fm.fileExists(atPath: moved.path) ? moved.path : path
+        }
+        var t = take
+        t.partialPath = abs(t.partialPath)
+        t.finalPath = t.finalPath.map(abs)
+        t.goodPath = t.goodPath.map(abs)
+        t.photoPath = t.photoPath.map(abs)
+        t.shots = t.shots?.map { ProductShot(path: abs($0.path), at: $0.at) }
+        return t
+    }
+
+    // MARK: Renaming
+
+    /// Renames the session and its folder, and keeps every take with it. Returns a reason when
+    /// it can't, and changes nothing then.
+    @discardableResult
+    func renameSession(to newName: String) -> String? {
+        let new = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let old = sessionName
+        guard !new.isEmpty, new != old else { return nil }
+        let fm = FileManager.default
+        let inSession = takes.filter { $0.info.session == old }
+        if inSession.contains(where: { !$0.saved }) {
+            return "A take is still coming in from the phone. Rename the session once it's saved."
+        }
+        if inSession.contains(where: { isBusy($0.id) }) {
+            return "Captions or a product lookup are still running. Try again in a moment."
+        }
+        if knownSessions.contains(new) {
+            return "There's already a session called \(new). Pick it from Sessions to go back to it."
+        }
+        let from = sessionDirectory(for: old)
+        let outside = sessionFolders[old] != nil
+        let to: URL = {
+            let safe = new.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+            return from.deletingLastPathComponent().appendingPathComponent(safe, isDirectory: true)
+        }()
+        if fm.fileExists(atPath: from.path), from.standardizedFileURL != to.standardizedFileURL {
+            if fm.fileExists(atPath: to.path) {
+                return "There's already a folder called \(to.lastPathComponent) next to this one."
+            }
+            // Final Cut points at files it hasn't copied into its library yet; moving the folder
+            // would make those clips go offline in Final Cut.
+            let prefix = from.standardizedFileURL.path + "/"
+            let sent = FinalCut.sentMedia(in: from.appendingPathComponent(".finalcut", isDirectory: true))
+                .filter { $0.path.hasPrefix(prefix) && fm.fileExists(atPath: $0.path) }
+            let copied = fcpLibrary.map { FinalCut.copiesInLibrary(of: sent, library: $0) } ?? []
+            let linked = sent.subtracting(copied).count
+            if linked > 0 {
+                return "Final Cut is still using \(linked) file\(linked == 1 ? "" : "s") from this session's folder, so renaming the folder would make \(linked == 1 ? "it" : "them") go offline there. Rename it after Final Cut has copied them into its library, or start a New Session instead."
+            }
+            do {
+                try fm.moveItem(at: from, to: to)
+            } catch {
+                return "Couldn't rename the folder: \(error.localizedDescription)"
+            }
+            let oldPrefix = from.standardizedFileURL.path + "/"
+            let newPrefix = to.standardizedFileURL.path + "/"
+            func moved(_ path: String) -> String {
+                let p = URL(fileURLWithPath: path).standardizedFileURL.path
+                return p.hasPrefix(oldPrefix) ? newPrefix + p.dropFirst(oldPrefix.count) : path
+            }
+            for i in takes.indices {
+                takes[i].partialPath = moved(takes[i].partialPath)
+                takes[i].finalPath = takes[i].finalPath.map(moved)
+                takes[i].goodPath = takes[i].goodPath.map(moved)
+                takes[i].photoPath = takes[i].photoPath.map(moved)
+                takes[i].shots = takes[i].shots?.map { ProductShot(path: moved($0.path), at: $0.at) }
+            }
+            let oldKey = from.standardizedFileURL.path
+            sessionFileQueue.async { self.lastSessionFile[oldKey] = nil }
+        }
+        sessionFolders[old] = nil
+        if outside { sessionFolders[new] = to }
+        for i in takes.indices where takes[i].info.session == old { takes[i].info.session = new }
+        for (k, v) in renamedSessions where v == old { renamedSessions[k] = new }
+        renamedSessions[old] = new
+        UserDefaults.standard.set(renamedSessions, forKey: "renamedSessions")
+        if let waiting = pendingImports.removeValue(forKey: old) { pendingImports[new] = waiting }
+        if roughCutSent.remove(old) != nil { roughCutSent.insert(new) }
+        sessionName = new
+        UserDefaults.standard.set(new, forKey: "sessionName")
+        broadcast(.session(name: new, nextTake: nextTakeNumber(for: new)))
+        persist()
+        refreshProjects()
+        return nil
     }
 }
 #endif

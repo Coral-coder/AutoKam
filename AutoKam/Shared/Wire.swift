@@ -197,6 +197,25 @@ enum Message: Codable {
     /// Either way: her notes to read while filming, one part per paragraph (a blank line
     /// between parts). Whoever edits last wins; the Mac sends its copy when a phone connects.
     case notes(text: String)
+    /// Mac → iPhone: listen for "cam next / restart / stop" (true), so send sound between takes
+    /// too, as liveAudio for `VoiceCommand.idle`.
+    case voiceCommands(on: Bool)
+    /// Mac → iPhone: she said "cam <command>" ("next", "restart" or "stop"), `at` seconds into
+    /// take `take` (nil: between takes).
+    case voiceAction(command: String, take: UUID?, at: Double)
+}
+
+enum VoiceCommand {
+    /// The stream id for sound sent between takes.
+    static let idle = UUID(uuidString: "00000000-0000-0000-0000-00000000CA11")!
+
+    /// Her captions without the commands she said to the camera.
+    static func strip(_ text: String) -> String {
+        let pattern = "(?i)\\b(cam|camera|kam)[,.]?\\s+(next|restart|start|redo|stop)\\b[.,!?]?"
+        return text.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
+            .replacingOccurrences(of: "  +", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+    }
 }
 
 /// Her filming notes, split into parts: part 1 is the first paragraph, and so on.

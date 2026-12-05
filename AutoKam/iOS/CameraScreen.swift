@@ -1,6 +1,7 @@
 #if os(iOS)
 import SwiftUI
 import AVFoundation
+import AVKit
 
 final class PreviewUIView: UIView {
     override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
@@ -296,6 +297,7 @@ struct CameraScreen: View {
             if let notes = model.currentNotes {
                 VStack {
                     notesView(notes)
+                        .movable($model.settings.notesOffset)
                     Spacer(minLength: 0)
                 }
             }
@@ -474,17 +476,35 @@ struct CameraScreen: View {
                 .minimumScaleFactor(0.35)
         }
         .padding(12)
-        .frame(maxWidth: .infinity, maxHeight: 300, alignment: .topLeading)
+        .frame(maxWidth: model.settings.notesWidth, maxHeight: 300, alignment: .topLeading)
         .fixedSize(horizontal: false, vertical: true)
         .background(Color.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 14))
-        .allowsHitTesting(false)
+        .contentShape(RoundedRectangle(cornerRadius: 14))
     }
 
     /// The hand-sign cheat sheet: each sign in its own colour (the same colours as the manual
     /// and the Mac), with what it does right now. Tap to pause hand signs.
     private var gestureStrip: some View {
         Button { model.toggleGestures() } label: {
-            if model.settings.gesturesEnabled {
+            if model.settings.gesturesEnabled, model.settings.cheatSheetIconsOnly {
+                let signs = HandGesture.allCases.filter { model.isGestureOn($0) }
+                let emoji: CGFloat = [26, 40, 54][min(model.settings.cheatSheetSize, 2)]
+                HStack(spacing: 8) {
+                    ForEach(signs, id: \.self) { gesture in
+                        let active = model.gestureProgress?.gesture == gesture
+                        ZStack {
+                            Circle().fill(model.action(for: gesture).tint.opacity(active ? 1 : 0.85))
+                            Circle()
+                                .trim(from: 0, to: CGFloat(active ? (model.gestureProgress?.progress ?? 0) : 0))
+                                .stroke(Color.white, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                                .rotationEffect(.degrees(-90))
+                            Text(gesture.emoji).font(.system(size: emoji))
+                        }
+                        .frame(width: emoji * 1.6, height: emoji * 1.6)
+                        .accessibilityLabel(label(for: gesture))
+                    }
+                }
+            } else if model.settings.gesturesEnabled {
                 let signs = HandGesture.allCases.filter { model.isGestureOn($0) }
                 let big = model.settings.cheatSheetSize
                 let columns = big > 0 ? 1 : (signs.count > 2 ? 2 : max(signs.count, 1))
@@ -526,6 +546,7 @@ struct CameraScreen: View {
             }
         }
         .foregroundStyle(.white)
+        .movable($model.settings.cheatSheetOffset)
     }
 
     private func label(for gesture: HandGesture) -> String {
@@ -960,7 +981,13 @@ struct SettingsView: View {
                     Text("Large").tag(1)
                     Text("Extra large").tag(2)
                 }
+                Toggle("Icons only (no words)", isOn: st.cheatSheetIconsOnly)
             }
+            Button("Put my notes and cheat sheet back") {
+                model.settings.notesOffset = [0, 0]
+                model.settings.cheatSheetOffset = [0, 0]
+            }
+            .disabled(model.settings.notesOffset == [0, 0] && model.settings.cheatSheetOffset == [0, 0])
         }
     }
 
@@ -978,10 +1005,11 @@ struct SettingsView: View {
             }
             Toggle("Show my notes while filming", isOn: st.showNotes)
             SliderRow(title: "Notes size", value: st.notesSize, range: 18 ... 72, step: 2, format: "%.0f pt")
+            SliderRow(title: "Notes width", value: st.notesWidth, range: 240 ... 1000, step: 20, format: "%.0f pt")
         } header: {
             Text("Notes to read while filming")
         } footer: {
-            Text("One paragraph per part, with a blank line between parts. The screen shows the notes for the part you're on.")
+            Text("One paragraph per part, with a blank line between parts. The screen shows the notes for the part you're on. Drag the notes, the cheat sheet and the boxes anywhere on the screen; they stay where you put them.")
         }
     }
 
@@ -1052,11 +1080,14 @@ struct TakesView: View {
                 }
                 ForEach(store.takes.reversed()) { take in
                     HStack(spacing: 12) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(take.info.displayName).font(.headline)
-                            Text("\(take.info.session.isEmpty ? "No session" : take.info.session) · \(CameraScreen.format(take.info.duration))")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                        if playable(take) {
+                            NavigationLink {
+                                TakePlayerView(model: model, url: store.fileURL(for: take.id), title: take.info.displayName)
+                            } label: {
+                                rowText(take, playable: true)
+                            }
+                        } else {
+                            rowText(take, playable: false)
                         }
                         Spacer()
                         status(for: take)
@@ -1081,6 +1112,26 @@ struct TakesView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                 }
+            }
+        }
+    }
+
+    /// Still on this iPhone, finished, and not cut off so badly it won't open.
+    private func playable(_ take: LocalTake) -> Bool {
+        !take.fileDeleted && take.info.finished && take.info.damaged != true && !model.isRecording
+            && FileManager.default.fileExists(atPath: store.fileURL(for: take.id).path)
+    }
+
+    private func rowText(_ take: LocalTake, playable: Bool) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: playable ? "play.circle.fill" : "play.slash")
+                .font(.title2)
+                .foregroundStyle(playable ? Color.accentColor : Color.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(take.info.displayName).font(.headline)
+                Text("\(take.info.session.isEmpty ? "No session" : take.info.session) · \(CameraScreen.format(take.info.duration))\(take.fileDeleted ? " · on the Mac only" : "")")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
     }
@@ -1144,6 +1195,79 @@ struct NotesEditor: View {
         .padding()
         .navigationTitle("My notes")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+
+/// Lets her drag something on the camera screen out of the way; where she leaves it is saved.
+/// A tap still goes through (the cheat sheet's tap pauses hand signs).
+private struct Movable: ViewModifier {
+    @Binding var offset: [Double]
+    @State private var drag: CGSize = .zero
+    @State private var dragging = false
+
+    func body(content: Content) -> some View {
+        let base = CGSize(width: offset.count > 1 ? offset[0] : 0, height: offset.count > 1 ? offset[1] : 0)
+        content
+            .overlay(
+                RoundedRectangle(cornerRadius: 14)
+                    .stroke(Color.yellow, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                    .opacity(dragging ? 1 : 0)
+                    .allowsHitTesting(false)
+            )
+            .offset(x: base.width + drag.width, y: base.height + drag.height)
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 12, coordinateSpace: .global)
+                    .onChanged { value in
+                        dragging = true
+                        drag = value.translation
+                    }
+                    .onEnded { value in
+                        // Never so far that it's lost off the screen.
+                        let limit = 1400.0
+                        offset = [min(max(base.width + value.translation.width, -limit), limit),
+                                  min(max(base.height + value.translation.height, -limit), limit)]
+                        drag = .zero
+                        dragging = false
+                    }
+            )
+    }
+}
+
+extension View {
+    func movable(_ offset: Binding<[Double]>) -> some View { modifier(Movable(offset: offset)) }
+}
+
+
+/// Plays a take that's still on this iPhone. Hand signs are ignored while it's open.
+struct TakePlayerView: View {
+    @ObservedObject var model: CameraAppModel
+    let url: URL
+    let title: String
+    @State private var player: AVPlayer?
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if let player {
+                VideoPlayer(player: player)
+            } else {
+                ProgressView()
+            }
+        }
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            model.watchingTake = true
+            let p = AVPlayer(url: url)
+            player = p
+            p.play()
+        }
+        .onDisappear {
+            player?.pause()
+            player = nil
+            model.watchingTake = false
+        }
     }
 }
 

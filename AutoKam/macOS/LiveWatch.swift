@@ -372,4 +372,131 @@ final class SFSpeechRecognizerBox {
         finishTask()
     }
 }
+
+/// "Cam next", "cam restart", "cam stop": spoken instead of a hand sign. Listens to the
+/// phone's sound (during a take, and between takes while this is on) with Apple's on-device
+/// speech recognizer, and reports the command and when in the take she started saying it.
+final class VoiceCommandListener {
+    /// command ("next", "restart", "stop"), the take it was said in (nil between takes), and
+    /// seconds into that take where "cam" began.
+    var onCommand: ((String, UUID?, Double) -> Void)?
+
+    static let wakeWords: Set<String> = ["cam", "camera", "kam", "kamm"]
+    static let commands: [String: String] = [
+        "next": "next", "restart": "restart", "start": "restart", "redo": "restart", "stop": "stop",
+    ]
+
+    private var stream: UUID?
+    private var recognizer: SFSpeechRecognizer?
+    private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var task: SFSpeechRecognitionTask?
+    private var format: AVAudioFormat?
+    private var rate = 16_000.0
+    private var generation = 0
+    /// Seconds of sound given to this stream so far, and where the current task began in it.
+    private var fed = 0.0
+    private var taskStart = 0.0
+    /// A command seen once in a changing (partial) result: it must still be there next time.
+    private var pending: (key: String, at: Double)?
+    private var fired = Set<String>()
+    private var lastFired = Date.distantPast
+    private var allowed = SFSpeechRecognizer.authorizationStatus() == .authorized
+
+    init() {
+        if !allowed {
+            Task { [weak self] in
+                let ok = await Transcriber.authorize()
+                await MainActor.run { self?.allowed = ok }
+            }
+        }
+    }
+
+    /// A quarter second of sound (16-bit mono PCM). `id` is the take, or the idle stream.
+    func audio(_ id: UUID, rate: Int, pcm: Data) {
+        if stream != id || format == nil || self.rate != Double(rate) {
+            stop()
+            stream = id
+            self.rate = Double(rate)
+            format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: self.rate, channels: 1, interleaved: false)
+            fed = 0
+        }
+        let samples: [Float] = pcm.withUnsafeBytes { raw in raw.bindMemory(to: Int16.self).map { Float($0) / 32768 } }
+        guard !samples.isEmpty, let format else { return }
+        // Apple: speech tasks stop after a minute, so start a new one well before that.
+        if request == nil || fed - taskStart > 50 { begin() }
+        if let request, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)),
+           let channel = buffer.floatChannelData {
+            buffer.frameLength = AVAudioFrameCount(samples.count)
+            samples.withUnsafeBufferPointer { channel[0].update(from: $0.baseAddress!, count: samples.count) }
+            request.append(buffer)
+        }
+        fed += Double(samples.count) / self.rate
+    }
+
+    func stop() {
+        generation += 1
+        request?.endAudio()
+        task?.cancel()
+        request = nil
+        task = nil
+        stream = nil
+        pending = nil
+        fired = []
+    }
+
+    private func begin() {
+        request?.endAudio()
+        task?.finish()
+        request = nil
+        task = nil
+        guard allowed else { return }
+        if recognizer == nil { recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US")) ?? SFSpeechRecognizer() }
+        guard let recognizer, recognizer.isAvailable else { return }
+        generation += 1
+        let mine = generation
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.shouldReportPartialResults = true
+        // Apple: phrases here are "more likely" to be recognized; one or two words each.
+        request.contextualStrings = ["cam next", "cam restart", "cam stop", "cam"]
+        if recognizer.supportsOnDeviceRecognition { request.requiresOnDeviceRecognition = true }
+        self.request = request
+        taskStart = fed
+        let start = fed
+        let take = stream
+        task = recognizer.recognitionTask(with: request) { [weak self] result, _ in
+            guard let result else { return }
+            let words = result.bestTranscription.segments.map { (RepeatListener.normalize($0.substring), $0.timestamp) }
+            let final = result.isFinal
+            DispatchQueue.main.async {
+                guard let self, self.generation == mine || final else { return }
+                self.check(words, final: final, taskStart: start, take: take, task: mine)
+            }
+        }
+    }
+
+    private func check(_ words: [(String, TimeInterval)], final: Bool, taskStart: Double, take: UUID?, task: Int) {
+        guard words.count >= 2 else { return }
+        // Only the last few words: a command is acted on as soon as it's said.
+        for i in max(0, words.count - 4) ..< words.count - 1 {
+            guard Self.wakeWords.contains(words[i].0), let command = Self.commands[words[i + 1].0] else { continue }
+            let key = "\(task)-\(i)-\(command)"
+            guard !fired.contains(key) else { continue }
+            // Apple's word times can be 0 in a result that's still changing; then it's about a
+            // second before the newest sound.
+            let heard = words[i].1 > 0 || i == 0 ? taskStart + words[i].1 : max(0, fed - 1.2)
+            let confirmed = final || i + 1 < words.count - 1 || pending?.key == key
+            if !confirmed {
+                pending = (key, heard)
+                continue
+            }
+            fired.insert(key)
+            pending = nil
+            // One command at a time; the same words heard again within 2 s are the same command.
+            guard Date().timeIntervalSince(lastFired) > 2 else { continue }
+            lastFired = Date()
+            onCommand?(command, take, max(0, heard - 0.3))
+        }
+    }
+}
+
 #endif
