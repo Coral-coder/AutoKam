@@ -22,6 +22,16 @@ struct IdeasMenuItem: View {
     }
 }
 
+/// The shops' own sale and offers pages, opened in her browser (AutoKam doesn't read them).
+enum ShopDealPages {
+    static let all: [(title: String, url: URL)] = [
+        ("Sephora: on sale", URL(string: "https://www.sephora.com/sale")!),
+        ("Sephora: offers and codes", URL(string: "https://www.sephora.com/beauty/beauty-offers")!),
+        ("Ulta: on sale", URL(string: "https://www.ulta.com/promotion/sale")!),
+        ("Ulta: current offers and coupons", URL(string: "https://www.ulta.com/promotion/all")!),
+    ]
+}
+
 /// The Ideas window: pick a video idea, and its outline goes into her filming notes.
 struct IdeasView: View {
     @ObservedObject var store: IdeasStore
@@ -89,6 +99,15 @@ struct IdeasView: View {
                 }
                 Button { Task { await store.refresh() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
                     .disabled(store.checking)
+                Menu {
+                    ForEach(ShopDealPages.all, id: \.title) { page in
+                        Link(page.title, destination: page.url)
+                    }
+                } label: {
+                    Label("Shop deals", systemImage: "tag")
+                }
+                .fixedSize()
+                .help("Opens the shop's own sale page in your browser")
                 Button("Sources…") { showSources = true }
             }
             HStack(spacing: 6) {
