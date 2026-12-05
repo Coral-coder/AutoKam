@@ -8,16 +8,16 @@ struct IdeasButton: View {
 
     var body: some View {
         Button { openWindow(id: "ideas") } label: {
-            Label(store.newCount > 0 ? "Ideas (\(store.newCount) new)" : "Ideas", systemImage: "lightbulb")
+            Label(store.newCount > 0 ? "Project Halcyon (\(store.newCount) new)" : "Project Halcyon", systemImage: "lightbulb")
         }
-        .help("Video ideas: K-beauty trends, skincare deals, coupon stacks and follow-ups")
+        .help("Project Halcyon, video ideas: K-beauty trends, skincare deals, coupon stacks and follow-ups")
     }
 }
 
 struct IdeasMenuItem: View {
     @Environment(\.openWindow) private var openWindow
     var body: some View {
-        Button("Video Ideas") { openWindow(id: "ideas") }
+        Button("Project Halcyon") { openWindow(id: "ideas") }
             .keyboardShortcut("i", modifiers: [.command, .shift])
     }
 }
@@ -88,7 +88,7 @@ struct IdeasView: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
-                Text("Ideas").font(.title2.weight(.semibold))
+                Text("Project Halcyon").font(.title2.weight(.semibold))
                 Text("K-beauty, skincare deals, coupon stacks, follow-ups").foregroundStyle(.secondary)
                 Spacer()
                 if store.checking {

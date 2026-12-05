@@ -80,6 +80,12 @@ enum Manual {
             ("Adding captions in Final Cut", "Captions aren't added to the timeline by themselves. To add a video's captions: in Final Cut choose **File → Import → Captions** and pick that video's .srt file."),
             ("The words in a take", "On the Mac, right-click a take and choose **Copy Transcript** to get everything that was said."),
         ]),
+        HelpTopic(id: "halcyon", title: "Project Halcyon: video ideas", symbol: "lightbulb", sections: [
+            ("Open it", "On the Mac, press **Project Halcyon** in the toolbar, or press **Shift-Command-I**. The button shows how many ideas are new."),
+            ("What's in it", "Ideas for videos, from real sources only: skincare deals from the deal feeds it reads, coupon stacks, new shops, sale events, and follow-ups on products you showed in earlier takes. Each one names where it came from. Tap a colored filter at the top to see one kind."),
+            ("Film one", "Pick an idea and press **Film this**. Its outline goes into the notes, one part per paragraph, so it shows on the iPhone while you film. **Save for later** keeps it, and **Not for me** hides it."),
+            ("Deals and prices", "**Shop deals** opens Sephora's and Ulta's own sale and offers pages in your browser. AutoKam doesn't read those shops' sites."),
+        ]),
         HelpTopic(id: "trouble", title: "When something goes wrong", symbol: "wrench.and.screwdriver", sections: [
             ("The iPhone can't find the Mac", "Make sure AutoKam is open on the Mac and both have Wi‑Fi on. The same Wi‑Fi network is fastest. On the Mac, allow AutoKam in **System Settings → Privacy & Security → Local Network**."),
             ("The iPhone gets hot", "AutoKam slows down by itself: a note at the top says so, it films at 30 frames a second, and sending to the Mac pauses until it cools. If it says it's **too hot to film**, the take is saved; let the iPhone cool in the shade, out of its case. **4K at 30** or **1080p at 60** (Settings → Video) runs cooler than 4K at 60."),

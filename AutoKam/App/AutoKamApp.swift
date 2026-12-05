@@ -35,7 +35,7 @@ struct AutoKamApp: App {
             CommandGroup(after: .windowList) { IdeasMenuItem() }
         }
 
-        Window("Ideas", id: "ideas") {
+        Window("Project Halcyon", id: "ideas") {
             IdeasView(store: ideas, model: model)
         }
         .defaultSize(width: 1240, height: 780)

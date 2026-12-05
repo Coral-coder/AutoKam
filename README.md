@@ -132,6 +132,14 @@ Voice commands (off by default). The Mac listens to the phone's sound with Apple
 speech recognizer, during takes and, while this is on, between takes. The take is cut where
 "cam" began, and the command words are taken out of the captions.
 
+## Project Halcyon (video ideas, Mac)
+
+The **Project Halcyon** window (toolbar button, or Shift-Command-I) lists video ideas from live
+sources only: the DealNews Health & Beauty feed (deals, coupon stacks, new shops, sale events) and
+follow-ups on products shown in earlier takes. **Film this** puts an idea's outline into the filming
+notes, one part per paragraph. **Shop deals** opens Sephora's and Ulta's own sale pages in the
+browser; AutoKam doesn't read those sites.
+
 ## Repeated lines
 
 While filming, the phone sends the Mac a small copy of her voice (16 kHz mono, about 32 KB a
