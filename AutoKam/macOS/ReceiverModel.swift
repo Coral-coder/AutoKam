@@ -210,6 +210,8 @@ final class ReceiverModel: ObservableObject {
         openPastFolders()
         loadTakes()
         mergeSessionFiles()
+        // Sessions from before session files get theirs now.
+        scheduleSessionFiles()
         activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep],
                                                          reason: "Receiving takes from iPhone")
         startListening()
