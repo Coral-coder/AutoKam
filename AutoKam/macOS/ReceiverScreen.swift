@@ -567,6 +567,16 @@ private struct TakeRow: View {
                 Text(detail)
                     .font(.caption)
                     .foregroundStyle(take.problem == nil ? Color.secondary : Color.red)
+                if let splits = take.splits, !splits.isEmpty {
+                    HStack(spacing: 6) {
+                        Image(systemName: "scissors").foregroundStyle(.purple)
+                        Text("\(splits.count + 1) parts in the rough cut, at " + splits.map { String(format: "%d:%02d", Int($0) / 60, Int($0) % 60) }.joined(separator: ", "))
+                            .font(.caption)
+                        Button("Undo Split") { model.undoSplit(take) }
+                            .buttonStyle(.link)
+                            .font(.caption)
+                    }
+                }
                 if take.product != nil || take.productNote != nil {
                     HStack(spacing: 6) {
                         Image(systemName: "drop.fill").foregroundStyle(.pink)
@@ -636,6 +646,13 @@ private struct TakeRow: View {
             }
             Button(take.info.good ? "Remove from Good Takes" : "Add to Good Takes") { model.toggleGood(take) }
                 .disabled(!take.saved)
+            Divider()
+            if let splits = take.splits, !splits.isEmpty {
+                Button("Undo Split (\(splits.count + 1) parts)") { model.undoSplit(take) }
+            } else {
+                Button("Split into Parts (trial)") { model.splitIntoParts(take) }
+                    .disabled(take.captions?.isEmpty ?? true)
+            }
             Divider()
             Button("Remove from List") { model.forget(take) }
         }

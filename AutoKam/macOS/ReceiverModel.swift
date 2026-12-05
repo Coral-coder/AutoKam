@@ -21,6 +21,9 @@ struct ReceivedTake: Identifiable, Codable, Hashable {
     var photoPath: String? = nil
     /// Close-ups the phone took when she held something up (seconds into the take).
     var shots: [ProductShot]? = nil
+    /// Where this take is split into parts (seconds into the take), from Split into Parts.
+    /// Only the rough cut uses them; the file itself is never cut. nil or empty: one part.
+    var splits: [Double]? = nil
 
     var id: UUID { info.id }
     var transcript: String? { captions.map { $0.map(\.text).joined(separator: " ") } }
@@ -363,9 +366,123 @@ final class ReceiverModel: ObservableObject {
                 loose.append([take])
             }
         }
-        let groups = bySegment.keys.sorted().compactMap { bySegment[$0] } + loose
-        return groups.map { group in group.compactMap { finalCutClip($0, useGoodCopy: $0.info.good) } }
-            .filter { !$0.isEmpty }
+        let parts = FilmingNotes.parts(notes)
+        func chapter(_ n: Int) -> String {
+            guard n >= 1, n <= parts.count else { return "Part \(n)" }
+            let line = parts[n - 1].components(separatedBy: "\n").first?.trimmingCharacters(in: .whitespaces) ?? ""
+            guard !line.isEmpty else { return "Part \(n)" }
+            if line.count <= 50 { return line }
+            let cut = line.prefix(50)
+            return (cut.lastIndex(of: " ").map { String(cut[..<$0]) } ?? String(cut)) + "…"
+        }
+        var result: [[FinalCut.Clip]] = []
+        var nextPart = 1
+        for segment in bySegment.keys.sorted() {
+            let group = bySegment[segment] ?? []
+            // A take split into parts: each part is its own section (the other takes of that
+            // segment stay together as before).
+            if let split = group.last(where: { !($0.splits ?? []).isEmpty }),
+               var clip = finalCutClip(split, useGoodCopy: split.info.good) {
+                let rest = group.filter { $0.id != split.id }.compactMap { finalCutClip($0, useGoodCopy: $0.info.good) }
+                let points = split.splits ?? []
+                let bounds = [0] + points
+                for (k, from) in bounds.enumerated() {
+                    clip.from = from == 0 ? nil : from
+                    clip.to = k + 1 < bounds.count ? bounds[k + 1] : nil
+                    clip.chapter = chapter(max(segment, nextPart))
+                    nextPart = max(segment, nextPart) + 1
+                    result.append(k == 0 && !rest.isEmpty ? [clip] + rest : [clip])
+                }
+                continue
+            }
+            var clips = group.compactMap { finalCutClip($0, useGoodCopy: $0.info.good) }
+            guard !clips.isEmpty else { continue }
+            for i in clips.indices { clips[i].chapter = chapter(max(segment, nextPart)) }
+            nextPart = max(segment, nextPart) + 1
+            result.append(clips)
+        }
+        for group in loose {
+            guard let take = group.first, var clip = finalCutClip(take, useGoodCopy: take.info.good) else { continue }
+            let points = take.splits ?? []
+            guard !points.isEmpty else { result.append([clip]); continue }
+            let bounds = [0] + points
+            for (k, from) in bounds.enumerated() {
+                clip.from = from == 0 ? nil : from
+                clip.to = k + 1 < bounds.count ? bounds[k + 1] : nil
+                clip.chapter = chapter(nextPart)
+                nextPart += 1
+                result.append([clip])
+            }
+        }
+        return result
+    }
+
+    /// "Chapters and ad breaks.txt" in the session folder: the rough cut's chapter and ad-break
+    /// markers as times, for YouTube Studio. They're rough-cut times; after editing, the same
+    /// markers in Final Cut's timeline index show where they ended up.
+    private static func writeMarks(_ marks: FinalCut.TimelineMarks, cut: String, to folder: URL) {
+        func time(_ t: Double) -> String {
+            let s = Int(t.rounded(.down))
+            return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, (s / 60) % 60, s % 60) : String(format: "%d:%02d", s / 60, s % 60)
+        }
+        var text = "\(cut)\n\nThese times are for the rough cut as AutoKam sent it. After you edit, read the same markers in Final Cut (Timeline Index, Tags) for the new times.\n"
+        if !marks.chapters.isEmpty {
+            text += "\nChapters (paste into the YouTube description; the first must be 0:00):\n"
+            for c in marks.chapters { text += "\(time(c.at)) \(c.name)\n" }
+        }
+        if !marks.adBreaks.isEmpty {
+            text += "\nPossible ad breaks (YouTube Studio > Monetization > Ad breaks; mid-roll ads are for monetized videos of 8 minutes or more):\n"
+            for a in marks.adBreaks { text += "\(time(a.at))  \(a.why.replacingOccurrences(of: "Ad break? ", with: ""))\n" }
+        }
+        try? text.write(to: folder.appendingPathComponent("Chapters and ad breaks.txt"), atomically: true, encoding: .utf8)
+    }
+
+    // MARK: - Split into parts (trial)
+
+    /// Suggests where a long take divides into parts, from the pauses in its captions: as many
+    /// parts as her notes have when there are notes, otherwise at the clear pauses. Nothing is
+    /// cut; only the rough cut uses it, and Undo Split puts it back.
+    @discardableResult
+    func splitIntoParts(_ take: ReceivedTake) -> String {
+        guard let i = index(take.id) else { return "" }
+        guard let lines = takes[i].captions, lines.count >= 2 else {
+            fcpStatus = "Split into Parts needs the take's captions first (Captions on, then wait for them)."
+            return fcpStatus ?? ""
+        }
+        let end = takes[i].info.good ? (takes[i].info.trimEnd ?? takes[i].info.duration) : takes[i].info.duration
+        let sorted = lines.sorted { $0.start < $1.start }
+        // Each pause: where the next line starts (just before she speaks), and how long it was.
+        let pauses = zip(sorted, sorted.dropFirst()).compactMap { a, b -> (at: Double, gap: Double)? in
+            let gap = b.start - a.end
+            let at = max(a.end, b.start - 0.25)
+            return gap >= 1.2 && at > 10 && at < end - 10 ? (at, gap) : nil
+        }
+        let wanted = FilmingNotes.parts(notes).count
+        let byLength = pauses.sorted { $0.gap > $1.gap }
+        var chosen: [Double] = []
+        if wanted >= 2 {
+            for p in byLength where chosen.count < wanted - 1 && !chosen.contains(where: { abs($0 - p.at) < 20 }) {
+                chosen.append(p.at)
+            }
+        } else {
+            for p in byLength where p.gap >= 2.5 && !chosen.contains(where: { abs($0 - p.at) < 45 }) {
+                chosen.append(p.at)
+            }
+        }
+        guard !chosen.isEmpty else {
+            fcpStatus = "No clear pauses in \(take.info.displayName), so it stays one part."
+            return fcpStatus ?? ""
+        }
+        takes[i].splits = chosen.sorted()
+        persist()
+        fcpStatus = "\(take.info.displayName) splits into \(chosen.count + 1) parts in the rough cut. The file isn't cut, and Undo Split puts it back."
+        return fcpStatus ?? ""
+    }
+
+    func undoSplit(_ take: ReceivedTake) {
+        guard let i = index(take.id) else { return }
+        takes[i].splits = nil
+        persist()
     }
 
     /// Transcribes a take on this Mac, stores the caption lines and writes an .srt next to it.
@@ -716,7 +833,10 @@ final class ReceiverModel: ObservableObject {
         if pendingImports.isEmpty { importWork?.cancel() }
         roughCutSending = true
         Task {
-            let ok = await FinalCut.send(event: session, clips: [], timeline: (name, segments), library: library, writeTo: folder, copyMedia: copy)
+            let ok = await FinalCut.send(event: session, clips: [], timeline: (name, segments), library: library,
+                                         writeTo: folder, copyMedia: copy) { marks in
+                Self.writeMarks(marks, cut: name, to: folder.deletingLastPathComponent())
+            }
             let count = segments.reduce(0) { $0 + $1.count }
             await MainActor.run {
                 self.roughCutSending = false

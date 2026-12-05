@@ -26,6 +26,17 @@ enum FinalCut {
         var overlay: Overlay? = nil
         /// A still (e.g. a product photo) shown over the clip.
         var photo: Photo? = nil
+        /// Only this part of the file (seconds), for a take split into parts. nil: all of it.
+        var from: Double? = nil
+        var to: Double? = nil
+        /// The chapter this clip starts (a chapter marker on its first frame).
+        var chapter: String? = nil
+    }
+
+    /// Where the rough cut's chapters and suggested ad breaks fell (seconds into the rough cut).
+    struct TimelineMarks {
+        var chapters: [(at: Double, name: String)] = []
+        var adBreaks: [(at: Double, why: String)] = []
     }
 
     struct Photo {
@@ -56,6 +67,13 @@ enum FinalCut {
         var hasAudio: Bool
         /// Filmed in HDR (HLG).
         var hdr = false
+    }
+
+    /// The first frame and how many, of the part of the file the clip uses.
+    private static func frames(of clip: Clip, _ m: Media) -> (first: Int, count: Int) {
+        let first = min(m.frames - 1, max(0, Int(((clip.from ?? 0) * Double(m.fps)).rounded())))
+        let last = clip.to.map { min(m.frames, max(first + 1, Int(($0 * Double(m.fps)).rounded()))) } ?? m.frames
+        return (first, max(1, last - first))
     }
 
     private static func inspect(_ url: URL) async -> Media? {
@@ -96,7 +114,8 @@ enum FinalCut {
     /// oldest to latest. Each segment is one item: a single take, or an audition with the kept
     /// (otherwise latest) take active and the others inside it.
     static func send(event: String, clips: [Clip], timeline: (name: String, segments: [[Clip]])?,
-                     library: URL?, writeTo folder: URL, copyMedia: Bool = true) async -> Bool {
+                     library: URL?, writeTo folder: URL, copyMedia: Bool = true,
+                     marks: ((TimelineMarks) -> Void)? = nil) async -> Bool {
         guard let app = appURL else { return false }
         var all: [Clip] = clips
         for clip in (timeline?.segments ?? []).flatMap({ $0 }) where !all.contains(where: { $0.url == clip.url }) { all.append(clip) }
@@ -159,9 +178,11 @@ enum FinalCut {
             resources.append("<effect id=\"\(titleEffect)\" name=\"Basic Title\" uid=\".../Titles.localized/Bumper:Opener.localized/Basic Title.localized/Basic Title.moti\"/>")
         }
 
-        func assetClip(_ clip: Clip, offset: String? = nil, lane: Int? = nil, enabled: Bool = true, markers: Bool) -> String? {
+        func assetClip(_ clip: Clip, offset: String? = nil, lane: Int? = nil, enabled: Bool = true, markers: Bool,
+                       extraMarkers: [Double: String] = [:]) -> String? {
             guard let m = media[clip.url], let id = assetIDs[clip.url], let format = assetFormat[clip.url] else { return nil }
-            let duration = "\(m.frames)/\(m.fps)s"
+            let (first, count) = frames(of: clip, m)
+            let duration = "\(count)/\(m.fps)s"
             var inner = ""
             if markers {
                 if let segment = clip.segment {
@@ -171,8 +192,8 @@ enum FinalCut {
             }
             if !markers, let overlay = clip.overlay, let titleEffect {
                 let s = Int((overlay.start * Double(m.fps)).rounded(.down))
-                if s < m.frames {
-                    let e = min(m.frames, s + max(1, Int((overlay.duration * Double(m.fps)).rounded())))
+                if s >= first, s < first + count {
+                    let e = min(first + count, s + max(1, Int((overlay.duration * Double(m.fps)).rounded())))
                     let style = "ts\(next)"
                     next += 1
                     // Position: FCP measures from the centre, in percent of the frame height, y up.
@@ -191,8 +212,8 @@ enum FinalCut {
             }
             if !markers, let photo = clip.photo, let still = photoAssets[photo.url] {
                 let s = Int((photo.start * Double(m.fps)).rounded(.down))
-                if s < m.frames {
-                    let e = min(m.frames, s + max(1, Int((photo.duration * Double(m.fps)).rounded())))
+                if s >= first, s < first + count {
+                    let e = min(first + count, s + max(1, Int((photo.duration * Double(m.fps)).rounded())))
                     // Final Cut fits a still to the frame; scale that down to fit the box.
                     let frameW = Double(m.width), frameH = Double(m.height)
                     let aspect = Double(still.width) / Double(max(still.height, 1))
@@ -207,10 +228,22 @@ enum FinalCut {
                         + "</video>"
                 }
             }
+            // Markers come after the titles and stills (Apple's FCPXML DTD: anchored items, then
+            // markers). Their times are in the file's own time, like the clip's start.
+            if !markers {
+                if let chapter = clip.chapter {
+                    inner += "<chapter-marker start=\"\(first)/\(m.fps)s\" duration=\"1/\(m.fps)s\" value=\"\(xml(chapter))\" posterOffset=\"0s\"/>"
+                }
+                for (at, why) in extraMarkers.sorted(by: { $0.key < $1.key }) {
+                    let f = min(first + count - 1, max(first, Int((at * Double(m.fps)).rounded())))
+                    inner += "<marker start=\"\(f)/\(m.fps)s\" duration=\"1/\(m.fps)s\" value=\"\(xml(why))\" completed=\"0\"/>"
+                }
+            }
             let offsetAttr = offset.map { " offset=\"\($0)\"" } ?? ""
             let laneAttr = lane.map { " lane=\"\($0)\"" } ?? ""
             let enabledAttr = enabled ? "" : " enabled=\"0\""
-            return "<asset-clip ref=\"\(id)\"\(laneAttr) name=\"\(xml(clip.name))\"\(offsetAttr) start=\"0s\" duration=\"\(duration)\" format=\"\(format)\" tcFormat=\"NDF\" audioRole=\"dialogue\"\(enabledAttr)>\(inner)</asset-clip>"
+            let name = clip.from == nil ? clip.name : "\(clip.name) part"
+            return "<asset-clip ref=\"\(id)\"\(laneAttr) name=\"\(xml(name))\"\(offsetAttr) start=\"\(first)/\(m.fps)s\" duration=\"\(duration)\" format=\"\(format)\" tcFormat=\"NDF\" audioRole=\"dialogue\"\(enabledAttr)>\(inner)</asset-clip>"
         }
 
         var eventBody = clips.compactMap { assetClip($0, markers: true) }.joined(separator: "\n")
@@ -226,25 +259,69 @@ enum FinalCut {
             // last one) is active and is the only one that plays or takes time; the other takes
             // stay inside the audition, one click away (Clip > Audition > Open, or Y).
             let sequenceFormat = format
+            // First where each segment lands, then where ad breaks would suit (between parts,
+            // and long pauses), then the items with their markers.
+            struct Row { var ordered: [Clip]; var position: Int; var length: Int }
+            var rows: [Row] = []
             var position = 0 // in sequence frames
-            var spine: [String] = []
             for segment in timeline.segments {
                 let takes = segment.filter { media[$0.url] != nil }
                 guard !takes.isEmpty else { continue }
                 let pickIndex = takes.lastIndex(where: { $0.good }) ?? takes.count - 1
                 let ordered = [takes[pickIndex]] + takes.enumerated().filter { $0.offset != pickIndex }.map(\.element).reversed()
                 let pick = media[ordered[0].url]!
-                let length = max(1, Int((Double(pick.frames) / Double(pick.fps) * Double(fps)).rounded(.down)))
-                let offset = "\(position)/\(fps)s"
-                let items = ordered.compactMap { assetClip($0, offset: offset, markers: false) }
+                let pickFrames = frames(of: ordered[0], pick).count
+                let length = max(1, Int((Double(pickFrames) / Double(pick.fps) * Double(fps)).rounded(.down)))
+                rows.append(Row(ordered: ordered, position: position, length: length))
+                position += length
+            }
+            let seconds = { (frames: Int) in Double(frames) / Double(fps) }
+            // Candidates: (row, seconds into the pick's file, seconds into the rough cut, score, why).
+            var candidates: [(row: Int, at: Double, cut: Double, score: Double, why: String)] = []
+            for (r, row) in rows.enumerated() {
+                let pick = row.ordered[0]
+                let start = pick.from ?? 0
+                if r > 0 {
+                    candidates.append((row: r, at: start, cut: seconds(row.position), score: 3, why: "Ad break? Between parts"))
+                }
+                let end = start + seconds(row.length)
+                let lines = pick.captions.sorted { $0.start < $1.start }
+                for (a, b) in zip(lines, lines.dropFirst()) where b.start - a.end >= 2 {
+                    let at = (a.end + b.start) / 2
+                    guard at > start + 5, at < end - 5 else { continue }
+                    candidates.append((row: r, at: at, cut: seconds(row.position) + at - start, score: b.start - a.end, why: "Ad break? Pause"))
+                }
+            }
+            // The best ones, at least two and a half minutes apart, none in the first minute.
+            var chosen: [(row: Int, at: Double, cut: Double, why: String)] = []
+            for c in candidates.sorted(by: { $0.score > $1.score }) where c.cut >= 60 {
+                if chosen.contains(where: { abs($0.cut - c.cut) < 150 }) { continue }
+                chosen.append((row: c.row, at: c.at, cut: c.cut, why: c.why))
+            }
+            var result = TimelineMarks()
+            result.adBreaks = chosen.sorted { $0.cut < $1.cut }.map { (at: $0.cut, why: $0.why) }
+            var spine: [String] = []
+            for (r, row) in rows.enumerated() {
+                let offset = "\(row.position)/\(fps)s"
+                if let chapter = row.ordered[0].chapter { result.chapters.append((at: seconds(row.position), name: chapter)) }
+                var items: [String] = []
+                for (i, clip) in row.ordered.enumerated() {
+                    // The pick carries its pauses; every take in the audition keeps the
+                    // between-parts mark at its own first frame.
+                    var breaks: [Double: String] = [:]
+                    for c in chosen where c.row == r {
+                        if i == 0 { breaks[c.at] = c.why } else if c.why.hasSuffix("parts") { breaks[clip.from ?? 0] = c.why }
+                    }
+                    if let item = assetClip(clip, offset: offset, markers: false, extraMarkers: breaks) { items.append(item) }
+                }
                 guard !items.isEmpty else { continue }
                 if items.count == 1 {
                     spine.append(items[0])
                 } else {
                     spine.append("<audition offset=\"\(offset)\">\(items.joined())</audition>")
                 }
-                position += length
             }
+            marks?(result)
             eventBody += """
 
             <project name="\(xml(timeline.name))">

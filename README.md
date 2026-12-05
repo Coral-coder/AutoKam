@@ -50,7 +50,11 @@ The phone pops up the gesture it recognised and what it did. Retakes and next pa
 - **Notes** — her script for the part she's on, in big type at the top (one paragraph per part,
   blank line between parts). Typed in the Mac's "Notes to read while filming" box or Settings →
   My notes on the phone; the two stay in step. Size and on/off in Settings.
-- **Cheat sheet size** — Small, Large (default) or Extra large, for reading from a distance.
+- **Cheat sheet size** — Small, Large (default) or Extra large, for reading from a distance, or
+  icons only.
+- **Move things** — drag the notes and the cheat sheet anywhere; they stay put (Settings → On
+  screen → Put my notes and cheat sheet back). Notes width keeps the notes off her face.
+- **Takes** — takes still on the phone play right there (hand signs are ignored while one plays).
 
 ## Where takes go on the Mac
 
@@ -61,6 +65,13 @@ The phone pops up the gesture it recognised and what it did. Retakes and next pa
 
 Change the folder or start a new session from the Mac window. Files are regular `.mov`
 (HEVC or H.264, no re‑encode on the Mac).
+
+Each session folder also holds `AutoKam Session.json`: every take of that session with its state
+(kept or not, captions, product, splits) and its files' paths relative to the folder. AutoKam
+reads these at launch, after **Change…**, and with **Sessions → Open Session Folder…**, so a
+session can be moved or copied anywhere and picked up again. **Rename** renames the session and
+its folder (refused while a take is arriving or Final Cut still uses un-copied files from it).
+Folders used before stay reachable, so their takes keep playing and sending.
 
 ## Final Cut Pro
 
@@ -75,6 +86,17 @@ version.
 
 Importing each take as it arrives, and rebuilding the rough cut whenever a take is kept, are
 off by default (Final Cut asks every time). Both can be turned back on in the Mac window.
+
+Chapters: each section of the rough cut starts with a chapter marker on its clip (so it moves
+with the clip), named from the first line of that part's notes. Ad-break ideas: to-do markers
+named "Ad break?" between parts and at long pauses, at least 2.5 minutes apart. Both are listed
+with rough-cut times in `<Session>/Chapters and ad breaks.txt` for the YouTube description and
+YouTube Studio (YouTube doesn't read ad spots from the file; mid-rolls need a monetized video of
+8 minutes or more).
+
+Split into Parts (trial, right-click a take): divides a long take at the pauses in its captions
+(as many parts as the notes have, when there are notes). Only the rough cut uses the split; the
+file is never cut, and Undo Split removes it.
 
 Captions: each video gets one .srt caption file next to it (the take, and the trimmed kept copy).
 The rough cut no longer carries hundreds of separate caption pieces. To add a video's captions in
@@ -102,6 +124,13 @@ Storage > Send to the Mac while filming.
   in the iPhone's live view, tells the phone where to draw the box and focus, and asks it for a
   sharp close-up when it needs one. Every barcode kind is read; a number no product list knows
   still shows on the phone as "UPC …" and is noted on the take. The phone only reads her hand.
+
+## Voice commands
+
+"Cam next", "cam restart" and "cam stop" do what ✌️, ✋ and 👍 do. Mac → Final Cut Pro box →
+Voice commands (off by default). The Mac listens to the phone's sound with Apple's on-device
+speech recognizer, during takes and, while this is on, between takes. The take is cut where
+"cam" began, and the command words are taken out of the captions.
 
 ## Repeated lines
 
