@@ -5,7 +5,7 @@ import QuartzCore
 
 /// Turns camera frames into small JPEGs (about 15 a second) for the live view on the Mac.
 final class PreviewEncoder {
-    private let context = CIContext(options: [.cacheIntermediates: false])
+    private let context = GPU.context
     private let queue = DispatchQueue(label: "autokam.preview", qos: .utility)
     private let lock = NSLock()
     private var busy = false

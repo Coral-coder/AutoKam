@@ -1296,6 +1296,7 @@ final class CameraAppModel: ObservableObject {
     private func wire() {
         gestures.tuning = settings.tuning
         gestures.disabled = Set(settings.disabledGestures.compactMap(HandGesture.init(rawValue:)))
+        faceWarningOn = settings.warnSidewaysFace
         gestures.detectShowing = settings.focusOnShownObjects
         gestures.debug = settings.gestureDebug
         applyGestureMode()
@@ -1539,6 +1540,7 @@ final class CameraAppModel: ObservableObject {
         if settings.notes != old.notes { notesEdited() }
         gestures.tuning = settings.tuning
         gestures.disabled = Set(settings.disabledGestures.compactMap(HandGesture.init(rawValue:)))
+        faceWarningOn = settings.warnSidewaysFace
         gestures.detectShowing = settings.focusOnShownObjects
         gestures.debug = settings.gestureDebug
         applyGestureMode()
@@ -1902,19 +1904,15 @@ final class CameraAppModel: ObservableObject {
 
     // MARK: Frames for hand and face reading
 
-    private let visionContext = CIContext(options: [.cacheIntermediates: false])
-    private var lastVisionFrame = 0.0
+    private let visionContext = GPU.context
 
-    /// The frame itself when it's ordinary 8-bit video; for HDR, a smaller 8-bit copy, made at
-    /// most about 20 times a second (nil in between).
+    /// The frame itself when it's ordinary 8-bit video; for HDR, a smaller 8-bit copy, drawn on
+    /// the GPU. Only asked for when hand or face reading will use it.
     private func visionBuffer(_ pixelBuffer: CVPixelBuffer) -> CVPixelBuffer? {
         let format = CVPixelBufferGetPixelFormatType(pixelBuffer)
         if format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange || format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange {
             return pixelBuffer
         }
-        let now = CACurrentMediaTime()
-        guard now - lastVisionFrame >= 0.045 else { return nil }
-        lastVisionFrame = now
         let width = CVPixelBufferGetWidth(pixelBuffer), height = CVPixelBufferGetHeight(pixelBuffer)
         let scale = min(1, 1280 / CGFloat(max(width, 1)))
         let outW = max(2, Int(CGFloat(width) * scale)), outH = max(2, Int(CGFloat(height) * scale))
@@ -1947,13 +1945,27 @@ final class CameraAppModel: ObservableObject {
     /// Every 10 seconds, looks at how her face sits in the picture as it's recorded. When the
     /// phone is turned or moved, the shape changes, or a look finds her face on its side, it
     /// looks a few more times straight away to confirm, then says so.
-    private func checkFace(_ pixelBuffer: CVPixelBuffer, orientation: CGImagePropertyOrientation) {
+    /// Whether a face look is due (only while the sideways warning is on).
+    private func faceCheckDue() -> Bool {
+        guard faceWarningOn, !faceBusy else { return false }
         let now = CACurrentMediaTime()
-        guard now - lastFaceCheck > (now < faceLookCloselyUntil ? 0.5 : 10), !faceBusy else { return }
-        lastFaceCheck = now
+        return now - lastFaceCheck > (now < faceLookCloselyUntil ? 0.5 : 10)
+    }
+
+    /// Mirror of the setting, read on the camera queue.
+    private var faceWarningOn = true
+    private let faceRequest: VNDetectFaceRectanglesRequest = {
+        let request = VNDetectFaceRectanglesRequest()
+        GPU.preferNeuralEngine(request)
+        return request
+    }()
+
+    private func checkFace(_ pixelBuffer: CVPixelBuffer, orientation: CGImagePropertyOrientation) {
+        guard faceCheckDue() else { return }
+        lastFaceCheck = CACurrentMediaTime()
         faceBusy = true
+        let request = faceRequest
         faceQueue.async { [weak self] in
-            let request = VNDetectFaceRectanglesRequest()
             try? VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: orientation, options: [:]).perform([request])
             // The biggest face is hers.
             let face = (request.results ?? []).max { $0.boundingBox.width < $1.boundingBox.width }
@@ -1998,10 +2010,13 @@ final class CameraAppModel: ObservableObject {
 
     private func processFrame(_ sampleBuffer: CMSampleBuffer, orientation: CGImagePropertyOrientation) {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-        // Hand and face reading get an ordinary 8-bit picture (HDR frames are 10-bit).
-        if let seeing = visionBuffer(pixelBuffer) {
-            gestures.process(seeing, orientation: orientation)
-            checkFace(seeing, orientation: orientation)
+        // Hand and face reading get an ordinary 8-bit picture (HDR frames are 10-bit). With
+        // nothing due, no copy is made.
+        let wantsHands = gestures.wantsFrame()
+        let wantsFace = faceCheckDue()
+        if wantsHands || wantsFace, let seeing = visionBuffer(pixelBuffer) {
+            if wantsHands { gestures.process(seeing, orientation: orientation) }
+            if wantsFace { checkFace(seeing, orientation: orientation) }
         }
         checkPicture(pixelBuffer)
         if let shot = pendingShot {

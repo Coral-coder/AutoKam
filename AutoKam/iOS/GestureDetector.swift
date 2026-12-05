@@ -51,6 +51,7 @@ final class GestureDetector {
     private let request: VNDetectHumanHandPoseRequest = {
         let request = VNDetectHumanHandPoseRequest()
         request.maximumHandCount = 2
+        GPU.preferNeuralEngine(request)
         return request
     }()
     private let lock = NSLock()
@@ -85,6 +86,23 @@ final class GestureDetector {
     var productZone: CGRect?
     /// Seconds between hand checks. Raised while the phone is hot.
     var minInterval: Double = 0.045
+    /// Seconds between hand checks while no hand has been seen for a while: a hand coming
+    /// into view is still caught within a fraction of the one-second hold.
+    var idleInterval: Double = 0.125
+    /// When a hand was last seen (guarded by `lock`).
+    private var anyHandAt: CFTimeInterval = 0
+
+    private func interval(_ now: CFTimeInterval) -> Double {
+        now - anyHandAt > 1.5 ? max(minInterval, idleInterval) : minInterval
+    }
+
+    /// Whether the next frame would be read (so no copy is made for nothing).
+    func wantsFrame() -> Bool {
+        guard enabled else { return false }
+        let now = CACurrentMediaTime()
+        lock.lock(); defer { lock.unlock() }
+        return !busy && now - lastRun >= interval(now)
+    }
     /// Whether a hand is in the gesture corner right now. Main queue.
     var onHandInZone: ((Bool) -> Void)?
     private var lastHandInZone = false
@@ -111,7 +129,7 @@ final class GestureDetector {
         guard enabled else { return }
         let now = CACurrentMediaTime()
         lock.lock()
-        if busy || now - lastRun < minInterval {
+        if busy || now - lastRun < interval(now) {
             lock.unlock()
             return
         }
@@ -167,7 +185,10 @@ final class GestureDetector {
             updateShowing(shown, handSeen: handSeen, aspect: aspect, now: now)
             // While she's holding something up, nothing that hand does is a gesture.
             update(showingActive ? nil : found, now: now)
-            lock.lock(); busy = false; lock.unlock()
+            lock.lock()
+            busy = false
+            if handSeen || current != nil { anyHandAt = now }
+            lock.unlock()
         }
     }
 
