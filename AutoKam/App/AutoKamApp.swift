@@ -20,16 +20,25 @@ struct AutoKamApp: App {
     }
     #else
     @StateObject private var model = ReceiverModel()
+    @StateObject private var ideas = IdeasStore()
 
     var body: some Scene {
         WindowGroup("AutoKam") {
             ReceiverScreen(model: model)
                 .frame(minWidth: 900, minHeight: 580)
+                .toolbar { ToolbarItem { IdeasButton(store: ideas) } }
+                .task { ideas.start(model: model) }
         }
         .defaultSize(width: 1180, height: 720)
         .commands {
             CommandGroup(replacing: .help) { HelpMenuItem() }
+            CommandGroup(after: .windowList) { IdeasMenuItem() }
         }
+
+        Window("Ideas", id: "ideas") {
+            IdeasView(store: ideas, model: model)
+        }
+        .defaultSize(width: 1240, height: 780)
 
         Window("AutoKam Help", id: "help") {
             HelpView()
