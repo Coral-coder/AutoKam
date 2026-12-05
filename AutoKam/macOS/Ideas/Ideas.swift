@@ -231,7 +231,7 @@ enum IdeaMaker {
         var why = shop.map { "On sale at \($0)" } ?? "On sale now"
         if let p = item.price { why += " for \(money(p))" }
         why += "."
-        if kBeauty { why += " K-beauty pick, the kind that gets her the most views." }
+        if kBeauty { why += " K-beauty pick, the kind that gets you the most views." }
         let what = shortProductName(item.title)
         let meta = [shop, endsText(item.expires), "via \(feed.name)"].compactMap { $0 }.joined(separator: " · ")
         return Idea(id: id, kind: .deal, title: what, why: why, meta: meta, shop: shop, price: item.price,
@@ -265,7 +265,7 @@ enum IdeaMaker {
 
     static func trend(item: FeedItem, feed: IdeaFeed, id: String, kBeauty: Bool, now: Date) -> Idea {
         Idea(id: id, kind: .trend, title: item.title,
-             why: kBeauty ? "K-beauty in the news this week. K-beauty videos get her the most views."
+             why: kBeauty ? "K-beauty in the news this week. K-beauty videos get you the most views."
                           : "In the news this week from \(feed.name).",
              meta: [item.published.map { day($0) }, "via \(feed.name)"].compactMap { $0 }.joined(separator: " · "),
              sourceTitle: item.title, sourceName: feed.name, link: item.link,
@@ -325,8 +325,8 @@ enum IdeaMaker {
             let kBeauty = lowercaseMatch(seen.name, IdeaWords.kBeautyBrands)
             out.append(Idea(
                 id: "follow:\(key):\(step.label)", kind: .followUp, title: "\(step.label) with \(seen.name)",
-                why: "She showed this on \(when). A long-term update is due.",
-                meta: "From her takes · \(seen.session)", sourceName: "Her takes",
+                why: "You showed this on \(when). A long-term update is due.",
+                meta: "From your takes · \(seen.session)", sourceName: "Your takes",
                 outline: [
                     "Hook: I've used \(seen.name) for \(step.label). Here's what changed",
                     "Recap: what I said about it on \(when)",

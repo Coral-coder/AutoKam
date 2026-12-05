@@ -476,7 +476,7 @@ private struct TakesPane: View {
             .labelsHidden()
             .frame(maxWidth: 260)
 
-            TextField("Search takes: words she said, product, take name", text: $search)
+            TextField("Search takes: words you said, product, take name", text: $search)
                 .textFieldStyle(.roundedBorder)
             let all = showAll ? model.takes : model.sessionTakes
             let list = search.isEmpty ? all : all.filter { take in
@@ -733,8 +733,8 @@ private struct FinalCutBox: View {
                     Text(model.lastVoiceCommand ?? "Said to the camera instead of a hand sign: next part, redo this part, keep and stop. Works while the iPhone is connected to this Mac, and the words are left out of the captions.")
                         .font(.caption).foregroundStyle(model.lastVoiceCommand == nil ? .secondary : .primary)
                         .fixedSize(horizontal: false, vertical: true)
-                    Toggle("Tell her when she pauses and says a line again (suggests a new take)", isOn: $model.noticeRepeats)
-                    Text("Listens on this Mac to a small copy of her voice while she films. It only suggests: the take keeps going until she gives a hand sign.")
+                    Toggle("Point it out when you pause and say a line again (suggests a new take)", isOn: $model.noticeRepeats)
+                    Text("Listens on this Mac to a small copy of your voice while you film. It only suggests: the take keeps going until you give a hand sign.")
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     HStack {
@@ -783,7 +783,7 @@ private struct IngredientsBox: View {
         GroupBox {
             VStack(alignment: .leading, spacing: 6) {
                 Toggle("Spot the product in each take and look up its ingredients", isOn: $model.lookUpProducts)
-                Text("Only when she presents one (\u{201C}new product…\u{201D}, \u{201C}I\u{2019}ve got this…\u{201D}, or holds it up to the phone). It reads the barcode or the label and finds the product in INCIDecoder and Open Beauty Facts on its own \u{2014} no keys or accounts needed. While she films, this Mac does the looking (from the live view and sharp close-ups it asks the iPhone for), so the phone stays cool.")
+                Text("Only when you present one (\u{201C}new product…\u{201D}, \u{201C}I\u{2019}ve got this…\u{201D}, or hold it up to the phone). It reads the barcode or the label and finds the product in INCIDecoder and Open Beauty Facts on its own \u{2014} no keys or accounts needed. While you film, this Mac does the looking (from the live view and sharp close-ups it asks the iPhone for), so the phone stays cool.")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 DisclosureGroup(isExpanded: $showKeys) {

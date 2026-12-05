@@ -145,8 +145,8 @@ browser; AutoKam doesn't read those sites.
 While filming, the phone sends the Mac a small copy of her voice (16 kHz mono, about 32 KB a
 second). The Mac listens with Apple's speech recognizer and, when she pauses and then says a
 line she just said, shows "You said that again" on the phone (and on the Mac). It only
-suggests a fresh try; nothing is cut. Mac → Final Cut Pro box → "Tell her when she pauses and
-says a line again".
+suggests a fresh try; nothing is cut. Mac → Final Cut Pro box → "Point it out when you pause
+and say a line again".
 
 ## What runs where
 

@@ -73,7 +73,7 @@ struct IdeasView: View {
             store.markSeen()
         }
         .sheet(isPresented: $showSources) { IdeaSourcesView(store: store) }
-        .confirmationDialog("Her notes already have text", isPresented: Binding(get: { confirmFilm != nil }, set: { if !$0 { confirmFilm = nil } }),
+        .confirmationDialog("Your notes already have text", isPresented: Binding(get: { confirmFilm != nil }, set: { if !$0 { confirmFilm = nil } }),
                             presenting: confirmFilm) { idea in
             Button("Replace the notes") { film(idea, replace: true) }
             Button("Add after what's there") { film(idea, replace: false) }
@@ -222,7 +222,7 @@ struct IdeasView: View {
                 Text("Nothing in the feeds right now. These only come from live feeds, never sample data.")
                     .multilineTextAlignment(.center)
             } else if filter == .followUp {
-                Text("Follow-ups appear a month, three months and six months after a product shows up in her takes.")
+                Text("Follow-ups appear a month, three months and six months after a product shows up in your takes.")
                     .multilineTextAlignment(.center)
             } else {
                 Text(store.checking ? "Checking the feeds…" : "No ideas right now. Refresh, or add feeds in Sources.")
@@ -286,7 +286,7 @@ struct IdeasView: View {
                     Text(note).font(.callout).foregroundStyle(.green).frame(maxWidth: .infinity, alignment: .leading)
                 }
                 Button { startFilm(idea) } label: {
-                    Text("\(idea.kind.action): put the outline in her notes").frame(maxWidth: .infinity)
+                    Text("\(idea.kind.action): put the outline in your notes").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
@@ -321,7 +321,7 @@ struct IdeasView: View {
         model.notes = replace ? outline : model.notes.trimmingCharacters(in: .whitespacesAndNewlines) + "\n\n" + outline
         store.set(.filmed, for: idea)
         confirmFilm = nil
-        filmedNote = "In her notes: \(idea.outline.count) parts. The phone shows them while she films."
+        filmedNote = "In your notes: \(idea.outline.count) parts. The phone shows them while you film."
     }
 }
 
@@ -337,7 +337,7 @@ struct IdeaSourcesView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Idea sources").font(.title3.weight(.semibold))
-            Text("AutoKam reads feeds that sites publish for reading, about every \(Int(IdeasStore.checkEvery / 3600)) hours while it's open. It doesn't read Ulta's or Sephora's own pages to watch prices: both sites' terms forbid automated collection of their prices. Their affiliate programs (Sephora through Rakuten, Ulta through Impact or its UB Creates creator program) are the allowed way to get their deals, and can be added here once she has joined one.")
+            Text("AutoKam reads feeds that sites publish for reading, about every \(Int(IdeasStore.checkEvery / 3600)) hours while it's open. It doesn't read Ulta's or Sephora's own pages to watch prices: both sites' terms forbid automated collection of their prices. Their affiliate programs (Sephora through Rakuten, Ulta through Impact or its UB Creates creator program) are the allowed way to get their deals, and can be added here once you've joined one.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
 
             List {
