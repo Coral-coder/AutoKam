@@ -84,11 +84,11 @@ final class GestureDetector {
     /// When set, only something held up inside this part of the frame counts as a product
     /// (upright picture, 0–1, y up). Products and hands elsewhere (shelves behind her) are ignored.
     var productZone: CGRect?
-    /// Seconds between hand checks. Raised while the phone is hot.
-    var minInterval: Double = 0.045
+    /// Seconds between hand checks (10 a second, not every frame). Raised while the phone is hot.
+    var minInterval: Double = 0.1
     /// Seconds between hand checks while no hand has been seen for a while: a hand coming
     /// into view is still caught within a fraction of the one-second hold.
-    var idleInterval: Double = 0.125
+    var idleInterval: Double = 0.25
     /// When a hand was last seen (guarded by `lock`).
     private var anyHandAt: CFTimeInterval = 0
 

@@ -1103,7 +1103,7 @@ final class CameraAppModel: ObservableObject {
         let hot = heatLevel >= 2
         previewFPS = hot ? min(settings.previewFPS, 4) : heatLevel == 1 ? min(settings.previewFPS, 8) : settings.previewFPS
         previewSize = hot ? min(settings.previewSize, 480) : settings.previewSize
-        gestures.minInterval = hot ? 0.1 : 0.045
+        gestures.minInterval = hot ? 0.15 : 0.1
         camera.setFrameRateCap(hot ? 30 : nil)
         uploadGate.paused = hot
         let notice: String? = heatLevel >= 3
@@ -1662,23 +1662,10 @@ final class CameraAppModel: ObservableObject {
         camera.setExposure(bias: Float(settings.exposureBias + autoTrim), protectHighlights: settings.protectHighlights)
     }
 
-    /// What one look at the picture found.
-    private struct PictureReading {
-        var blownShare = 0.0
-        var brightest = 0
-        /// Colour (linear light) of the whitest unclipped thing, of her marked spot, and of the
-        /// ace flag's white and grey stripes.
-        var whitest: FlagFinder.RGB?
-        var spot: FlagFinder.RGB?
-        var spotProblem: String?
-        var flag: FlagFinder.RGB?
-        var flagAt: CGPoint?
-        /// The rainbow flag's five stripes after purple, each as shares of red, green, blue.
-        var rainbow: [Double]?
-    }
-
-    /// Once a second, looks at a small copy of the picture for: how much of it is blown out to
-    /// white; the colour of the whitest thing; her marked white spot; and the two flags.
+    /// Once a second, makes a small copy of the picture and has it read for: how much of it is
+    /// blown out to white; the colour of the whitest thing; her marked white spot; and the two
+    /// flags. A connected Mac does the reading (PictureCheck) and sends back what it found; with
+    /// no Mac, or one that doesn't answer, the phone reads it itself.
     private func checkPicture(_ pixelBuffer: CVPixelBuffer) {
         let now = CACurrentMediaTime()
         guard now - lastPictureCheck > 1, !pictureBusy else { return }
@@ -1686,10 +1673,11 @@ final class CameraAppModel: ObservableObject {
         pictureBusy = true
         let marked = whiteSpotForCheck
         let lookForFlags = flagsForCheck
+        let toMac = link.hasReadyPeer && macPicture.ask()
+        let phoneLink = link
         pictureQueue.async { [weak self] in
             guard let self else { return }
-            let w = 240, h = 135
-            var reading = PictureReading()
+            let w = PictureCheck.width, h = PictureCheck.height
             // An ordinary 8-bit copy, row 0 at the top like the camera's own frames.
             var small: CVPixelBuffer?
             let attributes = [kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any]()] as CFDictionary
@@ -1702,103 +1690,35 @@ final class CameraAppModel: ObservableObject {
                                                                  y: CGFloat(h) / max(image.extent.height, 1)))
             self.visionContext.render(scaled, to: small, bounds: CGRect(x: 0, y: 0, width: w, height: h),
                                       colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
-            var pixels = [UInt8](repeating: 0, count: w * h * 4) // RGBA
+            var bgra = Data(count: w * h * 4)
             CVPixelBufferLockBaseAddress(small, .readOnly)
             if let base = CVPixelBufferGetBaseAddress(small) {
                 let rowBytes = CVPixelBufferGetBytesPerRow(small)
-                let source = base.assumingMemoryBound(to: UInt8.self)
-                for y in 0 ..< h {
-                    for x in 0 ..< w {
-                        let from = y * rowBytes + x * 4, to = (y * w + x) * 4
-                        pixels[to] = source[from + 2]; pixels[to + 1] = source[from + 1]; pixels[to + 2] = source[from]
+                bgra.withUnsafeMutableBytes { (out: UnsafeMutableRawBufferPointer) in
+                    for y in 0 ..< h {
+                        memcpy(out.baseAddress! + y * w * 4, base + y * rowBytes, w * 4)
                     }
                 }
             }
             CVPixelBufferUnlockBaseAddress(small, .readOnly)
 
-            func linear(_ value: Double) -> Double { pow(value / 255, 2.2) }
-            var histogram = [Int](repeating: 0, count: 256)
-            var blown = 0
-            let total = w * h
-            for i in 0 ..< total {
-                let r = Int(pixels[i * 4]), g = Int(pixels[i * 4 + 1]), b = Int(pixels[i * 4 + 2])
-                if max(r, g, b) >= 250 { blown += 1; continue }
-                histogram[(r * 54 + g * 183 + b * 19) >> 8] += 1
+            if toMac {
+                phoneLink.send(.pictureSample(width: w, height: h, marked: marked.map { [$0.x, $0.y] }, flags: lookForFlags),
+                               payload: bgra)
+                DispatchQueue.main.async { self.pictureBusy = false }
+                return
             }
-            // The brightest 2% that still has colour information.
-            var cutoff = 255, counted = 0
-            let wanted = max(20, (total - blown) / 50)
-            while cutoff > 0, counted < wanted { counted += histogram[cutoff]; cutoff -= 1 }
-            var sumR = 0.0, sumG = 0.0, sumB = 0.0, used = 0
-            for i in 0 ..< total {
-                let r = Int(pixels[i * 4]), g = Int(pixels[i * 4 + 1]), b = Int(pixels[i * 4 + 2])
-                guard max(r, g, b) < 250, (r * 54 + g * 183 + b * 19) >> 8 > cutoff else { continue }
-                sumR += linear(Double(r)); sumG += linear(Double(g)); sumB += linear(Double(b))
-                used += 1
-            }
-            if used >= 10, cutoff >= 120 {
-                reading.whitest = FlagFinder.RGB(r: sumR / Double(used), g: sumG / Double(used), b: sumB / Double(used))
-            }
-            reading.blownShare = Double(blown) / Double(total)
-            reading.brightest = cutoff
-
-            if let marked {
-                // Her marked spot (a white or grey thing, however dimly lit): average a small
-                // patch around it, leaving out anything blown out.
-                let cx = Int(marked.x * Double(w)), cy = Int(marked.y * Double(h))
-                var r = 0.0, g = 0.0, b = 0.0, n = 0, clipped = 0
-                for y in max(0, cy - 5) ... max(0, min(h - 1, cy + 5)) {
-                    for x in max(0, cx - 5) ... max(0, min(w - 1, cx + 5)) {
-                        let i = (y * w + x) * 4
-                        let pr = Int(pixels[i]), pg = Int(pixels[i + 1]), pb = Int(pixels[i + 2])
-                        if max(pr, pg, pb) >= 250 { clipped += 1; continue }
-                        r += linear(Double(pr)); g += linear(Double(pg)); b += linear(Double(pb))
-                        n += 1
-                    }
-                }
-                if n < 20 {
-                    reading.spotProblem = clipped > n ? "The white spot is blown out" : "Can\u{2019}t read the white spot"
-                } else if g / Double(n) < 0.005 {
-                    reading.spotProblem = "The white spot is too dark to read"
-                } else {
-                    let seen = FlagFinder.RGB(r: r / Double(n), g: g / Double(n), b: b / Double(n))
-                    let red = seen.g / max(seen.r, 0.0001), blue = seen.g / max(seen.b, 0.0001)
-                    if red < 0.6 || red > 1.67 || blue < 0.6 || blue > 1.67 {
-                        reading.spotProblem = "The white spot looks coloured, not white"
-                    } else {
-                        reading.spot = seen
-                    }
-                }
-            }
-
-            if lookForFlags {
-                let found = FlagFinder.find(pixels: pixels, width: w, height: h)
-                if let ace = found.ace {
-                    // The grey stripe always counts; the white one too unless it's blown out.
-                    var r = linear(ace.grey.r), g = linear(ace.grey.g), b = linear(ace.grey.b)
-                    if max(ace.white.r, ace.white.g, ace.white.b) < 245 {
-                        // Scale white to grey's brightness so each stripe has an equal say.
-                        let k = g / max(linear(ace.white.g), 0.0001)
-                        r = (r + linear(ace.white.r) * k) / 2; b = (b + linear(ace.white.b) * k) / 2
-                        g = (g + linear(ace.white.g) * k) / 2
-                    }
-                    reading.flag = FlagFinder.RGB(r: r, g: g, b: b)
-                    reading.flagAt = ace.greyAt
-                }
-                if let rainbow = found.rainbow {
-                    reading.rainbow = rainbow.stripes.flatMap { c -> [Double] in
-                        let sum = max(c.r + c.g + c.b, 1)
-                        return [c.r / sum, c.g / sum, c.b / sum]
-                    }
-                }
-            }
-            let result = reading
+            let result = PictureCheck.read(bgra: bgra, width: w, height: h, marked: marked, lookForFlags: lookForFlags)
             DispatchQueue.main.async {
                 self.pictureBusy = false
-                self.pictureChecked(result)
+                if let result { self.pictureChecked(result) }
             }
         }
     }
+
+    /// Picture copies sent to the Mac since it last answered; at 3 the phone reads them itself
+    /// (a Mac with an older AutoKam doesn't answer). Read on the camera queue.
+    private let macPicture = MacAnswers()
 
     /// Her marked spot and whether to look for the flags, readable from the camera queue.
     private var whiteSpotForCheck: (x: Double, y: Double)?
@@ -1942,6 +1862,8 @@ final class CameraAppModel: ObservableObject {
     // MARK: Sideways face
 
     private let faceQueue = DispatchQueue(label: "autokam.face", qos: .utility)
+    /// When the Mac last said how her face sits (it looks every second while it gets the live view).
+    private var lastMacFace = 0.0
     private var lastFaceCheck = 0.0
     private var faceBusy = false
     private var sidewaysCount = 0
@@ -1962,6 +1884,8 @@ final class CameraAppModel: ObservableObject {
     private func faceCheckDue() -> Bool {
         guard faceWarningOn, !faceBusy else { return false }
         let now = CACurrentMediaTime()
+        // The Mac reads her face from the live view while it's connected.
+        if now - lastMacFace < 15 { return false }
         return now - lastFaceCheck > (now < faceLookCloselyUntil ? 0.5 : 10)
     }
 
@@ -2197,6 +2121,12 @@ final class CameraAppModel: ObservableObject {
             listenBetweenTakes()
         case let .voiceAction(command, take, at):
             voiceCommand(command, take: take, at: at)
+        case let .pictureReading(reading):
+            macPicture.answered()
+            pictureChecked(reading)
+        case let .face(sideways):
+            lastMacFace = CACurrentMediaTime()
+            faceChecked(sideways: sideways)
         case let .notes(text):
             if text != settings.notes {
                 notesFromMac = true
@@ -2233,6 +2163,7 @@ final class CameraAppModel: ObservableObject {
 
     private func didConnect() {
         guard link.isConnected else { return }
+        macPicture.answered() // a newly connected Mac gets the chance to read the picture
         for take in store.takes where !take.synced && take.info.finished && !take.fileDeleted {
             link.send(.takeInfo(take.info))
         }
@@ -2474,6 +2405,22 @@ final class UploadGate: @unchecked Sendable {
     var paused: Bool {
         get { lock.lock(); defer { lock.unlock() }; return value }
         set { lock.lock(); value = newValue; lock.unlock() }
+    }
+}
+
+/// Counts what's been sent to the Mac without an answer, from any queue.
+final class MacAnswers {
+    private let lock = NSLock()
+    private var unanswered = 0
+    /// Whether to send the next one (fewer than `limit` still unanswered); counts it if so.
+    func ask(limit: Int = 3) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard unanswered < limit else { return false }
+        unanswered += 1
+        return true
+    }
+    func answered() {
+        lock.lock(); unanswered = 0; lock.unlock()
     }
 }
 #endif

@@ -152,14 +152,16 @@ and say a line again".
 
 ## What runs where
 
-| On the iPhone (needs to be instant or works without the Mac) | On the Mac |
+| On the iPhone (only what has to be instant) | On the Mac |
 |---|---|
-| Filming and encoding the video | Barcode reading and product finding |
-| Hand signs (Vision hand pose, about 20 a second) | Product box placement |
-| Focus on her face (the camera's own face finder) | Listening for repeated lines |
-| Exposure and white balance check (once a second, tiny copy) | Captions and product lookups |
-| Sideways-face check (every 10 seconds) | Building the Final Cut files |
-| Sharp close-ups, only when the Mac asks | |
+| Filming and encoding the video | Exposure and white balance reading (from a tiny copy the phone sends once a second) |
+| Hand signs (Vision hand pose, 10 a second, 4 a second with no hand in view) | Sideways-face check (from the live view, about once a second) |
+| Focus on her face (the camera's own face finder) | Barcode reading, product finding and the product box |
+| Sharp close-ups, only when the Mac asks | Listening for repeated lines and voice commands |
+| | Captions, product lookups and the Final Cut files |
+
+With no Mac connected (or a Mac with an older AutoKam), the phone does the exposure,
+white balance and sideways-face checks itself, so filming alone still works.
 
 ## When the iPhone gets hot
 

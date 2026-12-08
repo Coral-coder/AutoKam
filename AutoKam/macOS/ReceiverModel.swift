@@ -127,6 +127,9 @@ final class ReceiverModel: ObservableObject {
     private var repeatNoteWork: DispatchWorkItem?
     /// Product finding on this Mac, from the iPhone's live view.
     private let watcher = LiveProductWatcher()
+    /// Reads the phone's picture and her face for it, so the phone only films, focuses and
+    /// reads her hand signs.
+    private let phoneWork = PhoneWork()
     private let repeats = RepeatListener()
     private let voice = VoiceCommandListener()
     private weak var voicePeer: PeerConnection?
@@ -1197,6 +1200,7 @@ final class ReceiverModel: ObservableObject {
             if !status.recording { filmingTake = nil }
         case .preview:
             if let image = NSImage(data: payload) { preview = image }
+            phoneWork.face(in: payload, for: peer)
             if lookUpProducts {
                 livePeer = peer
                 watcher.feed(payload)
@@ -1221,6 +1225,8 @@ final class ReceiverModel: ObservableObject {
                 livePeer = peer
                 repeats.audio(id, rate: rate, pcm: payload)
             }
+        case let .pictureSample(width, height, marked, flags):
+            phoneWork.picture(payload, width: width, height: height, marked: marked, flags: flags, for: peer)
         case let .productShot(id, at):
             if Date().timeIntervalSince(scanAskedAt) < 3, watcher.showing == nil {
                 // Asked for only to look for a barcode: kept only if one is read.
