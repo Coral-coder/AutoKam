@@ -100,9 +100,9 @@ jobs:
   upload:
     needs: plan
     if: needs.plan.outputs.build == 'true'
-    # App Store Connect only accepts builds made with the iOS 26 SDK (Xcode 26) or later; the
-    # macos-15 image ships Xcode 26 and gets runners far more readily than macos-26.
-    runs-on: macos-15
+    # App Store Connect only accepts builds made with the iOS 27 SDK (Xcode 27) or later; the
+    # xcode-27 image is the one that has Xcode 27 (macos-15 and macos-26 stop at Xcode 26).
+    runs-on: xcode-27
     timeout-minutes: 90
     outputs:
       version: ${{ steps.decide.outputs.version }}
@@ -187,11 +187,11 @@ jobs:
           } > Sources/Push/APNsSecrets.swift
           echo "APNs key injected (kid $KID) — direct push enabled for this build."
 
-      - name: Select Xcode 26 or later
+      - name: Select Xcode 27 or later
         run: |
-          xcode=$(ls -d /Applications/Xcode_2[6-9]*.app /Applications/Xcode_[3-9][0-9]*.app 2>/dev/null | sort -V | tail -1)
+          xcode=$(ls -d /Applications/Xcode_2[7-9]*.app /Applications/Xcode_[3-9][0-9]*.app 2>/dev/null | grep -v -i beta | sort -V | tail -1)
           if [ -z "$xcode" ]; then
-            echo "::error::No Xcode 26+ on this runner:"; ls -d /Applications/Xcode*.app; exit 1
+            echo "::error::No Xcode 27+ on this runner:"; ls -d /Applications/Xcode*.app; exit 1
           fi
           sudo xcode-select -s "$xcode/Contents/Developer"
           xcodebuild -version
@@ -444,7 +444,7 @@ jobs:
   upload-macos:
     needs: [plan, upload]
     if: needs.plan.outputs.build == 'true'
-    runs-on: macos-15
+    runs-on: xcode-27
     timeout-minutes: 60
     defaults:
       run:
@@ -475,10 +475,10 @@ jobs:
           chmod 600 "$RUNNER_TEMP/asc/AuthKey_$ASC_KEY_ID.p8"
           echo "ASC_KEY_PATH=$RUNNER_TEMP/asc/AuthKey_$ASC_KEY_ID.p8" >> "$GITHUB_ENV"
 
-      - name: Select Xcode 26 or later
+      - name: Select Xcode 27 or later
         if: env.SKIP != 'true'
         run: |
-          xcode=$(ls -d /Applications/Xcode_2[6-9]*.app /Applications/Xcode_[3-9][0-9]*.app 2>/dev/null | sort -V | tail -1)
+          xcode=$(ls -d /Applications/Xcode_2[7-9]*.app /Applications/Xcode_[3-9][0-9]*.app 2>/dev/null | grep -v -i beta | sort -V | tail -1)
           sudo xcode-select -s "$xcode/Contents/Developer"
           xcodebuild -version
 
