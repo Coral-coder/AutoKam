@@ -91,6 +91,9 @@ final class ReceiverModel: ObservableObject {
     @Published var captionTakes: Bool { didSet { UserDefaults.standard.set(captionTakes, forKey: "captionTakes") } }
     /// Write a caption file (.srt) next to each video. Off by default: captions still drive search,
     /// splits, chapters and repeat notices, but no .srt lands beside the videos.
+    /// Put a chapter marker at the start of each part in the rough cut (and list them in
+    /// "Chapters and ad breaks.txt"). Off unless she turns it on.
+    @Published var chapterMarkers: Bool { didSet { UserDefaults.standard.set(chapterMarkers, forKey: "chapterMarkers") } }
     @Published var writeCaptionFiles: Bool {
         didSet {
             UserDefaults.standard.set(writeCaptionFiles, forKey: "writeCaptionFiles")
@@ -199,6 +202,7 @@ final class ReceiverModel: ObservableObject {
         fcpAutoTimeline = defaults.object(forKey: "fcpRebuildOnKeep") as? Bool ?? false
         captionTakes = defaults.object(forKey: "captionTakes") as? Bool ?? true
         writeCaptionFiles = defaults.object(forKey: "writeCaptionFiles") as? Bool ?? false
+        chapterMarkers = defaults.object(forKey: "chapterMarkers") as? Bool ?? false
         captionEngine = Transcriber.Engine(rawValue: defaults.string(forKey: "captionEngine") ?? "") ?? .whisper
         lookUpProducts = defaults.object(forKey: "lookUpProducts") as? Bool ?? true
         shopDomains = defaults.stringArray(forKey: "shopDomains") ?? ProductFinder.defaultDomains
@@ -381,7 +385,9 @@ final class ReceiverModel: ObservableObject {
             }
         }
         let parts = FilmingNotes.parts(notes)
-        func chapter(_ n: Int) -> String {
+        let markers = chapterMarkers
+        func chapter(_ n: Int) -> String? {
+            guard markers else { return nil }
             guard n >= 1, n <= parts.count else { return "Part \(n)" }
             let line = parts[n - 1].components(separatedBy: "\n").first?.trimmingCharacters(in: .whitespaces) ?? ""
             guard !line.isEmpty else { return "Part \(n)" }

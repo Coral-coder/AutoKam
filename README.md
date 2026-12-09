@@ -87,7 +87,7 @@ version.
 Importing each take as it arrives, and rebuilding the rough cut whenever a take is kept, are
 off by default (Final Cut asks every time). Both can be turned back on in the Mac window.
 
-Chapters: each section of the rough cut starts with a chapter marker on its clip (so it moves
+Chapters (off unless "Chapter markers in the rough cut" is on in the Final Cut Pro box): each section of the rough cut starts with a chapter marker on its clip (so it moves
 with the clip), named from the first line of that part's notes. Ad-break ideas: to-do markers
 named "Ad break?" between parts and at long pauses, at least 2.5 minutes apart. Both are listed
 with rough-cut times in `<Session>/Chapters and ad breaks.txt` for the YouTube description and
@@ -214,3 +214,10 @@ build of the same version. For the Mac build, the app record in App Store Connec
 **macOS platform** added once (the app → Add Platform → macOS).
 
 `.github/workflows/build-check.yml` compiles both platforms (unsigned) on every branch push.
+
+## The Mac window
+
+Each settings group on the Mac (Gestures, Final Cut Pro, Captions, Listening while you film,
+Ingredients) folds up and starts closed, with a one-line summary beside its title. Click the
+title to open it; each group remembers how you left it. Notes start open. "Send rough cut now"
+stays on the Final Cut Pro title, and a missing library warning always shows.
