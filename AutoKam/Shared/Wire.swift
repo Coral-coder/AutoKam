@@ -167,6 +167,9 @@ struct PhoneStatus: Codable, Hashable {
     var peaceWaits: Bool? = nil
     /// Where the product box is, in the upright picture: x, y, width, height (0–1, top-left).
     var productZone: [Double]? = nil
+    /// The last take was stopped because it lost this many frames; nothing films until she
+    /// says OK (on the phone or the Mac). nil: no such notice.
+    var framesDropped: Int? = nil
 }
 
 enum RemoteCommand: String, Codable {
@@ -176,6 +179,8 @@ enum RemoteCommand: String, Codable {
     case back, playPause, forward
     /// Arrow keys: next and previous part, only while stopped.
     case partUp, partDown
+    /// The Mac's OK on the dropped-frames notice (the phone won't film again until it's seen).
+    case acknowledge
 }
 
 enum Message: Codable {

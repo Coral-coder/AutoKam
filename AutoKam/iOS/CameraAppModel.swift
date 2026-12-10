@@ -492,6 +492,16 @@ final class CameraAppModel: ObservableObject {
     @Published private(set) var heatNotice: String?
     private var thermalLevel = 0
     private var pressureLevel = 0
+    /// The hottest the phone got during the take being filmed (same scale as heatLevel).
+    private var takeHeatPeak = 0
+    /// A take lost frames and was stopped: filming waits until she taps OK (here or on the Mac).
+    @Published private(set) var dropAlert: DropAlert?
+    struct DropAlert: Equatable {
+        let take: Int
+        var frames: Int
+    }
+    /// The number of the take that last started filming (for the dropped-frames notice).
+    private var droppedTakeNumber = 0
     private var thermalObserver: NSObjectProtocol?
     /// A hand is in the gesture corner right now.
     var handInZone: Bool { hand.inZone }
@@ -809,8 +819,8 @@ final class CameraAppModel: ObservableObject {
     /// `minimumCountIn` makes sure there's time to put a hand down after a gesture.
     func startTake(useCountdown: Bool = true, minimumCountIn: Int = 0) {
         guard phase == .idle, cameraReady else { return }
-        if heatLevel >= 3 {
-            showToast("iPhone is too hot to film. Let it cool down first.", color: .red)
+        if dropAlert != nil {
+            showToast("Tap OK on the dropped-frames notice first", color: .orange)
             return
         }
         let seconds = useCountdown ? max(settings.countdown, minimumCountIn) : 0
@@ -1051,6 +1061,41 @@ final class CameraAppModel: ObservableObject {
         settings.productZoneW = Double(w); settings.productZoneH = Double(h)
     }
 
+    // MARK: Dropped frames
+
+    /// Her rule: once a take has lost 5 frames, stop it (kept, not marked good) and film
+    /// nothing more until she says OK. `count` is the take's running total of lost frames.
+    private func framesLost(_ count: Int) {
+        if var alert = dropAlert {
+            // More were lost on the way to the stop: show the full count.
+            if count > alert.frames { alert.frames = count; dropAlert = alert; sendStatus() }
+            return
+        }
+        guard count >= 5 else { return }
+        let number: Int
+        switch phase {
+        case .recording:
+            number = currentTake?.number ?? droppedTakeNumber
+            stopTake(good: false, quiet: true)
+        case .countdown:
+            // Lost at the very end of the take before (the next one is only counting in).
+            number = droppedTakeNumber
+            cancelCountdown()
+        case .idle:
+            number = droppedTakeNumber
+        }
+        dropAlert = DropAlert(take: number, frames: count)
+        beeper.play(.hot, volume: max(settings.beepVolume, 0.6))
+        sendStatus()
+    }
+
+    /// OK on the dropped-frames notice (the phone's button or the Mac's).
+    func acknowledgeDrops() {
+        guard dropAlert != nil else { return }
+        dropAlert = nil
+        sendStatus()
+    }
+
     // MARK: Heat
 
     private func thermalChanged() {
@@ -1065,20 +1110,19 @@ final class CameraAppModel: ObservableObject {
     }
 
     /// The phone got hotter or cooler. Hot (serious): keep her frame rate, read hands less often,
-    /// send a smaller, slower live view, stop product close-ups and hold transfers. Too hot
-    /// (critical): end the take and keep it, and wait for the phone to cool before the next.
+    /// send a smaller, slower live view and hold transfers. Heat never stops or blocks a take
+    /// (her call): a take that got hot ends with the alert tone instead.
     private func heatChanged() {
         let level = max(thermalLevel, pressureLevel)
         guard level != heatLevel else { return }
         let old = heatLevel
         heatLevel = level
+        if phase == .recording { takeHeatPeak = max(takeHeatPeak, level) }
         applyHeat()
-        if level >= 3 && phase == .recording {
-            stopTake(good: false, quiet: true)
-            showToast("iPhone is too hot: take stopped and saved. Let it cool down.", color: .red)
+        if phase == .recording {
+            // No toast over the take; the tone at the end says it got hot.
         } else if level >= 3 && old < 3 {
-            cancelCountdown()
-            showToast("iPhone is too hot to film. Let it cool down.", color: .red)
+            showToast("iPhone is very hot. Filming still works; it may slow down.", color: .red)
         } else if level >= 2 && old < 2 {
             showToast("iPhone is hot: transfers wait until it cools. Filming stays at your frame rate.", color: .orange)
         } else if level < 2 && old >= 2 {
@@ -1096,7 +1140,7 @@ final class CameraAppModel: ObservableObject {
         camera.setFrameRateCap(nil)
         uploadGate.paused = hot
         let notice: String? = heatLevel >= 3
-            ? "iPhone is too hot to film. Let it cool in the shade, out of its case."
+            ? "iPhone is very hot: transfers paused and live view slowed. Filming stays on."
             : hot ? "iPhone is hot: transfers paused and live view slowed. Filming stays at your frame rate." : nil
         if heatNotice != notice { heatNotice = notice }
     }
@@ -1209,6 +1253,11 @@ final class CameraAppModel: ObservableObject {
         }
         let started = recordingStart
         phase = .idle
+        // The phone got hot (iOS's "serious" or worse) at some point in this take: the alert tone.
+        if takeHeatPeak >= 2 {
+            beeper.play(.hot, volume: max(settings.beepVolume, 0.6))
+        }
+        takeHeatPeak = 0
         // Catch up if the phone was turned during the take.
         applyScreenOrientation()
         updateCaptureAngle(rawCaptureAngle)
@@ -1264,8 +1313,6 @@ final class CameraAppModel: ObservableObject {
                     self.showToast("\(take.displayName) didn't record properly", color: .red)
                 } else if result.audioBuffers == 0 {
                     self.showToast("⚠️ \(take.displayName) has no sound — check the mic", color: .yellow)
-                } else if result.droppedFrames > 5 {
-                    self.showToast("Take \(take.number) dropped \(result.droppedFrames) frames", color: .yellow)
                 }
                 finished?()
             }
@@ -1351,6 +1398,9 @@ final class CameraAppModel: ObservableObject {
         }
         camera.frameHandler = { [weak self] sampleBuffer, orientation in
             self?.processFrame(sampleBuffer, orientation: orientation)
+        }
+        camera.dropHandler = { [weak self] count in
+            DispatchQueue.main.async { self?.framesLost(count) }
         }
         link.onMessage = { [weak self] message, payload in
             self?.handle(message, payload)
@@ -1613,6 +1663,8 @@ final class CameraAppModel: ObservableObject {
     }
 
     private func beginRecording() {
+        droppedTakeNumber = nextNumber
+        takeHeatPeak = heatLevel
         var info = TakeInfo(id: UUID(), number: nextNumber, session: sessionName, createdAt: Date(),
                             finished: false, totalBytes: 0, duration: 0, good: false, trimEnd: nil,
                             segment: segment, segmentTake: segmentTake)
@@ -2218,6 +2270,8 @@ final class CameraAppModel: ObservableObject {
                 cut()
             case .back, .playPause, .forward, .partUp, .partDown:
                 mediaControl(command)
+            case .acknowledge:
+                acknowledgeDrops()
             }
         default:
             break
@@ -2421,7 +2475,8 @@ final class CameraAppModel: ObservableObject {
             gestureMeanings: gesturesAreStandard ? nil
                 : Dictionary(uniqueKeysWithValues: HandGesture.allCases.map { ($0.rawValue, action(for: $0).meaning) }),
             peaceWaits: settings.peaceWaits,
-            productZone: settings.showProductBox ? (productArea?.wire ?? [0.2, 0.2, 0.6, 0.6]) : nil
+            productZone: settings.showProductBox ? (productArea?.wire ?? [0.2, 0.2, 0.6, 0.6]) : nil,
+            framesDropped: dropAlert?.frames
         )
         // Only what changed goes out (and once every 5 seconds regardless, so the Mac knows
         // the phone is still there).

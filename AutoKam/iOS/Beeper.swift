@@ -4,13 +4,19 @@ import AVFoundation
 /// Loud, clear beeps through the speaker (system sounds are muted on silent and quiet
 /// during recording). The tones are generated, so there are no sound files.
 final class Beeper {
-    enum Sound { case tick, confirm }
+    enum Sound {
+        case tick, confirm
+        /// The alert: the phone got hot during the take, or a take lost frames.
+        case hot
+    }
 
     private var players: [Sound: AVAudioPlayer] = [:]
 
     init() {
         players[.tick] = Self.player(tones: [(880, 0.09)])
         players[.confirm] = Self.player(tones: [(1320, 0.09), (0, 0.05), (1760, 0.12)])
+        // Low and falling, three notes, so it can't be mistaken for a count-in or a sign.
+        players[.hot] = Self.player(tones: [(660, 0.16), (0, 0.06), (550, 0.16), (0, 0.06), (440, 0.32)])
     }
 
     func play(_ sound: Sound, volume: Double = 1) {

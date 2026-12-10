@@ -179,8 +179,13 @@ struct CameraScreen: View {
             if model.accessDenied {
                 permissionMessage
             }
+
+            if let alert = model.dropAlert {
+                dropAlertView(alert)
+            }
         }
         .animation(.easeInOut(duration: 0.2), value: model.phase)
+        .animation(.easeInOut(duration: 0.2), value: model.dropAlert)
         .animation(.easeInOut(duration: 0.2), value: model.toast)
         .statusBarHidden()
         .onAppear { model.start() }
@@ -365,6 +370,40 @@ struct CameraScreen: View {
         }
         .frame(maxHeight: .infinity)
         .animation(.spring(response: 0.25, dampingFraction: 0.7), value: model.recognized)
+    }
+
+    /// A take lost 5 or more frames and was stopped. Nothing films until OK (here or on the Mac).
+    private func dropAlertView(_ alert: CameraAppModel.DropAlert) -> some View {
+        ZStack {
+            Color.black.opacity(0.55).ignoresSafeArea()
+            VStack(spacing: 14) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 44))
+                    .foregroundStyle(.yellow)
+                Text("Take \(alert.take) lost \(alert.frames) frames")
+                    .font(.title2.weight(.bold))
+                Text("It was stopped and saved. Nothing films until you tap OK.")
+                    .font(.body)
+                    .multilineTextAlignment(.center)
+                Button {
+                    model.acknowledgeDrops()
+                } label: {
+                    Text("OK")
+                        .font(.title3.weight(.bold))
+                        .frame(minWidth: 140)
+                        .padding(.vertical, 6)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.yellow)
+                .foregroundStyle(.black)
+            }
+            .foregroundStyle(.white)
+            .padding(28)
+            .frame(maxWidth: 420)
+            .background(Color(white: 0.12), in: RoundedRectangle(cornerRadius: 20))
+            .padding()
+        }
+        .transition(.opacity)
     }
 
     @ViewBuilder

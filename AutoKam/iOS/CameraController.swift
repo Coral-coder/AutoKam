@@ -505,6 +505,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         captureQueue.async { [self] in
             let fresh = TakeWriter(fileURL: fileURL, config: config)
             fresh.notBefore = lastStop
+            takeDrops = 0
+            fresh.onDrop = { [weak self] in self?.frameLost() }
             writer = fresh
         }
     }
@@ -531,6 +533,25 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             }
             finishing.removeAll { $0.isClosed }
         }
+    }
+
+    // MARK: - Frames lost during a take
+
+    /// Frames this take lost: the camera dropped them before they reached the app, or the file
+    /// writer wasn't ready for them. Capture queue only.
+    private var takeDrops = 0
+    /// Called on the capture queue with the take's running count each time a frame is lost.
+    var dropHandler: ((Int) -> Void)?
+
+    private func frameLost() {
+        takeDrops += 1
+        dropHandler?(takeDrops)
+    }
+
+    func captureOutput(_ output: AVCaptureOutput, didDrop sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        // Only picture frames lost while a take is being written count.
+        guard output === videoOutput, writer != nil else { return }
+        frameLost()
     }
 
     // MARK: - Sample buffer delegate (video and audio share this method)

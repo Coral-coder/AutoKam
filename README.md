@@ -183,8 +183,19 @@ AutoKam watches iOS's thermal state and the camera's own pressure level.
 - **Warm:** the live view on the Mac drops to 8 frames a second.
 - **Hot:** filming stays at the frame rate you chose. Hands are read less often, the live view
   is small and slow, and transfers wait. A notice says so.
-- **Too hot:** the take is stopped and saved, and a new take can't start until it cools.
+- **Very hot (critical):** the same as hot. Heat never stops or blocks a take.
+- **Alert tone:** if the phone reached hot (iOS's "serious" level) or worse at any point during a
+  take, the phone plays a low three-note tone when that take ends.
 - When it cools down everything goes back to normal and waiting takes are sent.
+- iOS can still shut the camera down by itself past critical (Apple's "shutdown" pressure
+  level); AutoKam can't prevent that.
+
+## Dropped frames
+
+When a take loses 5 frames (the camera dropped them before they reached AutoKam, or the file
+couldn't take them in time), the take is stopped and saved (not marked as a keeper), the phone
+plays the alert tone, and a notice shows on the phone and on the Mac. Nothing films until you
+tap **OK** on either one. The remote's Return doesn't clear it.
 
 ## If the app closes while filming or sending
 

@@ -41,6 +41,8 @@ final class TakeWriter {
     private var lastPTS = CMTime.invalid
     private var audioBuffers = 0
     private var droppedFrames = 0
+    /// A frame couldn't be written (capture queue).
+    var onDrop: (() -> Void)?
     private var failed = false
     /// Set by `finish(at:)`: the moment on the camera's clock the take ends. Frames still on
     /// their way in (the capture queue can run behind) keep being written up to it, and
@@ -79,6 +81,7 @@ final class TakeWriter {
               expected.width == dims.width, expected.height == dims.height else { return }
         guard videoInput.isReadyForMoreMediaData else {
             droppedFrames += 1
+            onDrop?()
             return
         }
         if videoInput.append(sampleBuffer) {

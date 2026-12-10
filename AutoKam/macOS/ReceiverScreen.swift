@@ -256,6 +256,21 @@ private struct PhonePane: View {
                     .frame(width: 10, height: 10)
             }
 
+            if let frames = model.phoneStatus?.framesDropped {
+                HStack {
+                    Label("The last take lost \(frames) frames and was stopped. Nothing films until you OK it.",
+                          systemImage: "exclamationmark.triangle.fill")
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    // A click, on purpose: the remote's Return still means start/stop.
+                    Button("OK") { model.send(.acknowledge) }
+                }
+                .font(.callout.weight(.semibold))
+                .padding(10)
+                .background(Color.yellow.opacity(0.85), in: RoundedRectangle(cornerRadius: 8))
+                .foregroundStyle(.black)
+            }
+
             if let warning = model.phoneStatus?.warning {
                 Label(warning, systemImage: "exclamationmark.triangle.fill")
                     .font(.callout.weight(.semibold))
