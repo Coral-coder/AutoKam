@@ -60,11 +60,19 @@ struct CameraScreen: View {
             .onLongPressGesture(minimumDuration: 0.6) {
                 model.resetFocus()
             }
+            if model.screenPreviewHidden {
+                Color.black
+                    .ignoresSafeArea()
+                    .overlay(Text("Picture off while filming. The take is recording.")
+                        .font(.headline)
+                        .foregroundStyle(Color(white: 0.6)))
+                    .allowsHitTesting(false)
+            }
 
             if model.settings.showProductBox, let box = model.productBox, box.rect.width > 0 {
                 let color: Color = box.known ? Color(red: 0.25, green: 0.6, blue: 1.0) : Color(red: 1.0, green: 0.35, blue: 0.7)
                 ZStack(alignment: .topLeading) {
-                    RoundedRectangle(cornerRadius: 12)
+                    Rectangle()
                         .stroke(color, lineWidth: 3)
                         .frame(width: box.rect.width, height: box.rect.height)
                         .position(x: box.rect.midX, y: box.rect.midY)
@@ -74,7 +82,7 @@ struct CameraScreen: View {
                             .lineLimit(2)
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 10).padding(.vertical, 5)
-                            .background(color.opacity(0.9), in: Capsule())
+                            .background(color)
                             .foregroundStyle(.white)
                             .frame(maxWidth: max(box.rect.width * 1.6, 220))
                             .position(x: box.rect.midX, y: box.rect.maxY + 24)
@@ -82,15 +90,13 @@ struct CameraScreen: View {
                 }
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
-                .animation(.easeInOut(duration: 0.2), value: box)
             }
 
             if let spot = model.whiteSpotOnScreen {
                 ZStack {
-                    Circle().stroke(Color.black.opacity(0.6), lineWidth: 4)
+                    Circle().stroke(Color.black, lineWidth: 4)
                     Circle().stroke(model.whiteSpotProblem == nil ? Color.white : Color.orange, lineWidth: 2)
                     Text("W").font(.system(size: 10, weight: .bold)).foregroundStyle(.white)
-                        .shadow(color: .black, radius: 1)
                 }
                 .frame(width: 26, height: 26)
                 .position(spot)
@@ -102,7 +108,7 @@ struct CameraScreen: View {
                     Text("Tap something white or grey in the picture")
                         .font(.subheadline.weight(.semibold))
                         .padding(.horizontal, 14).padding(.vertical, 9)
-                        .background(Color.black.opacity(0.75), in: Capsule())
+                        .background(Color.black)
                         .foregroundStyle(.white)
                         .padding(.top, 70)
                     Spacer()
@@ -143,7 +149,11 @@ struct CameraScreen: View {
                     .allowsHitTesting(false)
             }
             if let flash = model.flashColor {
-                flash.opacity(0.35).ignoresSafeArea().allowsHitTesting(false)
+                // A flat frame round the edge, not a see-through wash over the whole picture.
+                Rectangle()
+                    .strokeBorder(flash, lineWidth: 18)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
             }
 
             GeometryReader { geo in
@@ -184,9 +194,6 @@ struct CameraScreen: View {
                 dropAlertView(alert)
             }
         }
-        .animation(.easeInOut(duration: 0.2), value: model.phase)
-        .animation(.easeInOut(duration: 0.2), value: model.dropAlert)
-        .animation(.easeInOut(duration: 0.2), value: model.toast)
         .statusBarHidden()
         .onAppear { model.start() }
         .sheet(isPresented: $showSettings) {
@@ -212,7 +219,7 @@ struct CameraScreen: View {
                     .font(.system(size: 11, weight: .semibold, design: .monospaced))
                     .multilineTextAlignment(.leading)
                     .padding(.horizontal, 10).padding(.vertical, 6)
-                    .background(Color.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
+                    .background(Color.black)
                     .foregroundStyle(.white)
             }
             HStack(spacing: 6) {
@@ -222,15 +229,15 @@ struct CameraScreen: View {
                         .font(.caption.weight(.semibold).monospacedDigit())
                         .lineLimit(1)
                         .padding(.horizontal, 10).padding(.vertical, 5)
-                        .background(storage.secondsLeft < 180 ? Color.red.opacity(0.9)
-                                    : storage.secondsLeft < 600 ? Color.orange.opacity(0.9) : Color.black.opacity(0.5), in: Capsule())
+                        .background(storage.secondsLeft < 180 ? Color.red
+                                    : storage.secondsLeft < 600 ? Color.orange : Color.black)
                         .foregroundStyle(.white)
                 }
                 if let mode = model.activeMode {
                     Text(mode.label)
                         .font(.caption.weight(.bold).monospacedDigit())
                         .padding(.horizontal, 10).padding(.vertical, 5)
-                        .background(Color.black.opacity(0.5), in: Capsule())
+                        .background(Color.black)
                         .foregroundStyle(.white)
                 }
             }
@@ -239,10 +246,9 @@ struct CameraScreen: View {
                     Label(warning, systemImage: "mic.badge.xmark")
                         .font(.footnote.weight(.semibold))
                         .padding(.horizontal, 12).padding(.vertical, 7)
-                        .background(Color.yellow.opacity(0.9), in: Capsule())
+                        .background(Color.yellow)
                         .foregroundStyle(.black)
                 }
-                .transition(.opacity)
             }
             if let notice = model.versionNotice {
                 Button { model.openTestFlight() } label: {
@@ -250,7 +256,7 @@ struct CameraScreen: View {
                         .font(.footnote.weight(.semibold))
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 12).padding(.vertical, 8)
-                        .background(Color.red.opacity(0.85), in: RoundedRectangle(cornerRadius: 14))
+                        .background(Color.red)
                         .foregroundStyle(.white)
                 }
             } else if model.updateAvailable, model.phase != .recording {
@@ -258,7 +264,7 @@ struct CameraScreen: View {
                     Label("A newer AutoKam is ready \u{2014} tap to update in TestFlight", systemImage: "arrow.down.circle.fill")
                         .font(.footnote.weight(.semibold))
                         .padding(.horizontal, 12).padding(.vertical, 7)
-                        .background(Color.blue.opacity(0.85), in: Capsule())
+                        .background(Color.blue)
                         .foregroundStyle(.white)
                 }
             }
@@ -268,7 +274,7 @@ struct CameraScreen: View {
                         .font(.footnote.weight(.semibold))
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 12).padding(.vertical, 8)
-                        .background(Color.orange.opacity(0.9), in: RoundedRectangle(cornerRadius: 14))
+                        .background(Color.orange)
                         .foregroundStyle(.white)
                 }
             }
@@ -277,7 +283,7 @@ struct CameraScreen: View {
                     .font(.footnote.weight(.semibold))
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 12).padding(.vertical, 8)
-                    .background(Color.purple.opacity(0.85), in: RoundedRectangle(cornerRadius: 14))
+                    .background(Color.purple)
                     .foregroundStyle(.white)
             }
             if let line = model.repeatNotice {
@@ -290,24 +296,19 @@ struct CameraScreen: View {
                 }
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 14).padding(.vertical, 10)
-                .background(GestureAction.start.tint.opacity(0.95), in: RoundedRectangle(cornerRadius: 14))
+                .background(GestureAction.start.tint)
                 .foregroundStyle(.white)
-                .transition(.opacity)
             }
             if let notice = model.sidewaysNotice {
                 Label(notice, systemImage: "rectangle.portrait.rotate")
                     .font(.footnote.weight(.semibold))
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 12).padding(.vertical, 8)
-                    .background(Color.orange.opacity(0.9), in: RoundedRectangle(cornerRadius: 14))
+                    .background(Color.orange)
                     .foregroundStyle(.white)
-                    .transition(.opacity)
             }
             cameraNoticeView
         }
-        .animation(.easeInOut(duration: 0.2), value: model.audioWarning)
-        .animation(.easeInOut(duration: 0.2), value: model.sidewaysNotice)
-        .animation(.easeInOut(duration: 0.2), value: model.repeatNotice)
     }
 
     /// Countdown, the big "gesture recognised" pop-up, and the VU meter on the right.
@@ -331,7 +332,7 @@ struct CameraScreen: View {
                         // Seen — hold it a beat. Appears the instant the phone spots the hand.
                         ZStack {
                             Circle()
-                                .stroke(Color.white.opacity(0.25), lineWidth: 8)
+                                .stroke(Color(white: 0.3), lineWidth: 8)
                             Circle()
                                 .trim(from: 0, to: CGFloat(seen.progress))
                                 .stroke(Color.green, style: StrokeStyle(lineWidth: 8, lineCap: .round))
@@ -340,8 +341,7 @@ struct CameraScreen: View {
                                 .font(.system(size: model.settings.gestureMode == .bothHands ? 44 : 64))
                         }
                         .frame(width: 130, height: 130)
-                        .background(Color.black.opacity(0.55), in: Circle())
-                        .transition(.opacity)
+                        .background(Color.black, in: Circle())
                     }
                 }
             }
@@ -359,8 +359,7 @@ struct CameraScreen: View {
                         .foregroundStyle(.white)
                 }
                 .padding(.horizontal, 28).padding(.vertical, 16)
-                .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 28))
-                .transition(.scale(scale: 0.6).combined(with: .opacity))
+                .background(Color.black)
                 .id(recognized.id)
             }
             HStack {
@@ -369,13 +368,12 @@ struct CameraScreen: View {
             }
         }
         .frame(maxHeight: .infinity)
-        .animation(.spring(response: 0.25, dampingFraction: 0.7), value: model.recognized)
     }
 
     /// A take lost 5 or more frames and was stopped. Nothing films until OK (here or on the Mac).
     private func dropAlertView(_ alert: CameraAppModel.DropAlert) -> some View {
         ZStack {
-            Color.black.opacity(0.55).ignoresSafeArea()
+            Color.black.ignoresSafeArea()
             VStack(spacing: 14) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.system(size: 44))
@@ -400,10 +398,9 @@ struct CameraScreen: View {
             .foregroundStyle(.white)
             .padding(28)
             .frame(maxWidth: 420)
-            .background(Color(white: 0.12), in: RoundedRectangle(cornerRadius: 20))
+            .background(Color(white: 0.12))
             .padding()
         }
-        .transition(.opacity)
     }
 
     @ViewBuilder
@@ -414,7 +411,7 @@ struct CameraScreen: View {
                       : notice.hasPrefix("iPhone is") ? "thermometer.high" : "exclamationmark.triangle.fill")
                     .font(.footnote.weight(.semibold))
                     .padding(.horizontal, 12).padding(.vertical, 8)
-                    .background(Color.orange.opacity(0.85), in: Capsule())
+                    .background(Color.orange)
                     .foregroundStyle(.white)
             }
         }
@@ -426,8 +423,8 @@ struct CameraScreen: View {
             Text("\(n)")
                 .font(.system(size: 160, weight: .heavy, design: .rounded))
                 .foregroundStyle(.white)
-                .shadow(radius: 12)
-                .transition(.scale)
+                .padding(.horizontal, 24)
+                .background(Color.black)
                 .id(n)
         }
     }
@@ -438,9 +435,8 @@ struct CameraScreen: View {
             Text(toast.text)
                 .font(.headline)
                 .padding(.horizontal, 16).padding(.vertical, 10)
-                .background(Color.black.opacity(0.55), in: Capsule())
+                .background(Color.black)
                 .foregroundStyle(toast.color)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
         }
     }
 
@@ -456,7 +452,7 @@ struct CameraScreen: View {
             }
             .font(.footnote.weight(.semibold))
             .padding(.horizontal, 12).padding(.vertical, 8)
-            .background(Color.black.opacity(0.55), in: Capsule())
+            .background(Color.black)
         }
         .foregroundStyle(.white)
         .disabled(model.phase != .idle)
@@ -474,7 +470,7 @@ struct CameraScreen: View {
                 }
                 .font(.footnote.weight(.semibold))
                 .padding(.horizontal, 12).padding(.vertical, 8)
-                .background(Color.black.opacity(0.55), in: Capsule())
+                .background(Color.black)
             }
             .foregroundStyle(.white)
 
@@ -484,7 +480,7 @@ struct CameraScreen: View {
                 Image(systemName: "questionmark.circle")
                     .font(.title3)
                     .padding(6)
-                    .background(Color.black.opacity(0.55), in: Circle())
+                    .background(Color.black, in: Circle())
             }
             .foregroundStyle(.white)
 
@@ -503,7 +499,7 @@ struct CameraScreen: View {
                     }
                 }
                 if model.isRecording, let start = model.recordingStart {
-                    TimelineView(.periodic(from: start, by: 0.5)) { context in
+                    TimelineView(.periodic(from: start, by: 1)) { context in
                         Text(Self.format(context.date.timeIntervalSince(start)))
                             .font(.subheadline.monospacedDigit().weight(.bold))
                             .foregroundStyle(.red)
@@ -516,7 +512,7 @@ struct CameraScreen: View {
             }
             .foregroundStyle(.white)
             .padding(.horizontal, 12).padding(.vertical, 8)
-            .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 12))
+            .background(Color.black)
         }
     }
 
@@ -526,7 +522,7 @@ struct CameraScreen: View {
         return VStack(alignment: .leading, spacing: 4) {
             Text("Part \(notes.part) of \(notes.of)")
                 .font(.system(size: max(13, size * 0.45), weight: .semibold))
-                .foregroundStyle(.white.opacity(0.75))
+                .foregroundStyle(Color(white: 0.75))
             Text(notes.text)
                 .font(.system(size: size, weight: .semibold))
                 .foregroundStyle(.white)
@@ -535,8 +531,8 @@ struct CameraScreen: View {
         .padding(12)
         .frame(maxWidth: model.settings.notesWidth, maxHeight: 300, alignment: .topLeading)
         .fixedSize(horizontal: false, vertical: true)
-        .background(Color.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 14))
-        .contentShape(RoundedRectangle(cornerRadius: 14))
+        .background(Color.black)
+        .contentShape(Rectangle())
     }
 
     /// The hand-sign cheat sheet: each sign in its own colour (the same colours as the manual
@@ -552,7 +548,7 @@ struct CameraScreen: View {
                         ForEach(signs, id: \.self) { gesture in
                             let active = hand.progress?.gesture == gesture
                             ZStack {
-                                Circle().fill(model.action(for: gesture).tint.opacity(active ? 1 : 0.85))
+                                Circle().fill(model.action(for: gesture).tint)
                                 Circle()
                                     .trim(from: 0, to: CGFloat(active ? (hand.progress?.progress ?? 0) : 0))
                                     .stroke(Color.white, style: StrokeStyle(lineWidth: 4, lineCap: .round))
@@ -591,8 +587,8 @@ struct CameraScreen: View {
                                 Spacer(minLength: 0)
                             }
                             .padding(.horizontal, big > 0 ? 12 : 8).padding(.vertical, big > 0 ? 5 : 3)
-                            .background(action.tint.opacity(active ? 1 : 0.85), in: Capsule())
-                            .overlay(Capsule().stroke(Color.white.opacity(active ? 0.9 : 0), lineWidth: 2))
+                            .background(action.tint)
+                            .overlay { if active { Rectangle().stroke(Color.white, lineWidth: 2) } }
                         }
                     }
                     .frame(maxWidth: model.settings.cheatSheetSize > 0 ? 560 : 380)
@@ -601,7 +597,7 @@ struct CameraScreen: View {
                         .font(.caption.weight(.semibold))
                         .padding(.vertical, 6)
                         .padding(.horizontal, 12)
-                        .background(Color.black.opacity(0.55), in: Capsule())
+                        .background(Color.black)
                 }
             }
         }
@@ -624,7 +620,7 @@ struct CameraScreen: View {
                     Image(systemName: "film.stack")
                         .font(.title2)
                         .frame(width: 56, height: 56)
-                        .background(Color.black.opacity(0.55), in: Circle())
+                        .background(Color.black, in: Circle())
                     if store.pendingCount > 0 {
                         Text("\(store.pendingCount)")
                             .font(.caption2.bold())
@@ -642,7 +638,7 @@ struct CameraScreen: View {
                         .labelStyle(.iconOnly)
                         .font(.title2)
                         .frame(width: 56, height: 56)
-                        .background(Color.black.opacity(0.55), in: Circle())
+                        .background(Color.black, in: Circle())
                 }
                 Spacer()
             }
@@ -667,7 +663,7 @@ struct CameraScreen: View {
                 Image(systemName: "hand.thumbsup.fill")
                     .font(.title2)
                     .frame(width: 56, height: 56)
-                    .background(Color.black.opacity(0.55), in: Circle())
+                    .background(Color.black, in: Circle())
             }
 
             if !model.isRecording {
@@ -676,7 +672,7 @@ struct CameraScreen: View {
                     Image(systemName: "arrow.triangle.2.circlepath.camera")
                         .font(.title2)
                         .frame(width: 56, height: 56)
-                        .background(Color.black.opacity(0.55), in: Circle())
+                        .background(Color.black, in: Circle())
                 }
                 .disabled(model.phase != .idle)
             }
@@ -698,7 +694,7 @@ struct CameraScreen: View {
         }
         .padding(24)
         .foregroundStyle(.white)
-        .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 20))
+        .background(Color.black)
     }
 
     static func format(_ seconds: TimeInterval) -> String {
@@ -1035,6 +1031,7 @@ struct SettingsView: View {
             Toggle("Sound meter", isOn: st.showVUMeter)
             Toggle("Mic name", isOn: st.showMicChip)
             Toggle("Free space and filming time left", isOn: st.showStorage)
+            Toggle("Hide the picture while filming", isOn: st.hidePreviewWhileFilming)
             Toggle("Hand-sign cheat sheet (color-coded)", isOn: st.showGestureBar)
             if model.settings.showGestureBar {
                 Picker("Cheat sheet size", selection: st.cheatSheetSize) {
@@ -1270,12 +1267,13 @@ private struct Movable: ViewModifier {
     func body(content: Content) -> some View {
         let base = CGSize(width: offset.count > 1 ? offset[0] : 0, height: offset.count > 1 ? offset[1] : 0)
         content
-            .overlay(
-                RoundedRectangle(cornerRadius: 14)
-                    .stroke(Color.yellow, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
-                    .opacity(dragging ? 1 : 0)
-                    .allowsHitTesting(false)
-            )
+            .overlay {
+                if dragging {
+                    Rectangle()
+                        .stroke(Color.yellow, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                        .allowsHitTesting(false)
+                }
+            }
             .offset(x: base.width + drag.width, y: base.height + drag.height)
             .simultaneousGesture(
                 DragGesture(minimumDistance: 12, coordinateSpace: .global)

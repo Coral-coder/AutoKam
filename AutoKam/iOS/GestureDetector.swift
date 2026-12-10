@@ -87,9 +87,9 @@ final class GestureDetector {
     /// Seconds between hand checks while a hand is in view (4 a second). A sign is held for a
     /// second or more, so this sees it several times. Raised while the phone is hot.
     var minInterval: Double = 0.25
-    /// Seconds between hand checks while no hand has been seen for a while (2 a second): a hand
-    /// coming into view is caught within half a second, well inside the hold.
-    var idleInterval: Double = 0.5
+    /// Seconds between hand checks while no hand has been seen for a while (once a second): a
+    /// hand coming into view is caught within a second, inside the couple of seconds a sign is held.
+    var idleInterval: Double = 1.0
     /// Hand checks run since the last `takeChecks()` (guarded by `lock`).
     private var checks = 0
     func takeChecks() -> Int {

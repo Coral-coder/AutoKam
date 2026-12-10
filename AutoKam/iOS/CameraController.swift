@@ -36,6 +36,19 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     /// Guards `rotation` and `frameSize`, which the capture queue and the main thread share.
     private let stateLock = NSLock()
     private let videoOutput = AVCaptureVideoDataOutput()
+
+    /// The stabilization the camera chose for the recorded frames (activeVideoStabilizationMode).
+    var activeStabilization: String {
+        guard let connection = videoOutput.connection(with: .video) else { return "none" }
+        switch connection.activeVideoStabilizationMode {
+        case .off: return "off"
+        case .standard: return "standard"
+        case .cinematic: return "cinematic"
+        case .cinematicExtended: return "cinematic extended"
+        case .auto: return "auto"
+        default: return "mode \(connection.activeVideoStabilizationMode.rawValue)"
+        }
+    }
     private let audioOutput = AVCaptureAudioDataOutput()
     private var videoInput: AVCaptureDeviceInput?
     private var configured = false

@@ -136,6 +136,9 @@ struct PhoneLoad: Codable, Hashable {
     /// Hand checks and live view pictures per second.
     var handChecks: Double
     var liveViews: Double
+    /// The stabilization the camera is actually using for the recorded picture (the app asks
+    /// for "auto"; Apple: auto picks a mode "based on the format and frame rate in use").
+    var stabilization: String? = nil
 }
 
 struct PhoneStatus: Codable, Hashable {

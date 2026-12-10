@@ -15,7 +15,6 @@ struct FocusReticle: View {
                 ZStack(alignment: .topLeading) {
                     FocusBrackets()
                         .stroke(color, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                        .shadow(color: .black.opacity(0.5), radius: 2)
                     if focus.mode == .object {
                         Text("OBJECT")
                             .font(.system(size: 10, weight: .heavy))
@@ -29,10 +28,7 @@ struct FocusReticle: View {
                     }
                 }
                 .frame(width: rect.width, height: rect.height)
-                .scaleEffect(focus.adjusting ? 1.1 : 1)
                 .position(x: rect.midX, y: rect.midY)
-                .animation(.easeOut(duration: 0.2), value: rect)
-                .animation(.easeInOut(duration: 0.25), value: focus.adjusting)
             }
         }
     }
@@ -53,15 +49,14 @@ struct GestureZone: View {
             let handleOnLeft = rect.midX > geo.size.width / 2
             let shown = current(handleOnLeft: handleOnLeft)
             ZStack(alignment: .top) {
-                RoundedRectangle(cornerRadius: 14)
-                    .fill(active ? Color.green.opacity(0.18) : Color.white.opacity(0.001))
-                RoundedRectangle(cornerRadius: 14)
-                    .strokeBorder(active ? Color.green : Color.white.opacity(0.7),
+                Rectangle()
+                    .strokeBorder(active ? Color.green : Color.white,
                                   style: StrokeStyle(lineWidth: active ? 3 : 2, dash: active ? [] : [8, 6]))
                 Text(active ? "HAND SEEN" : "GESTURES HERE")
                     .font(.system(size: 10, weight: .heavy))
                     .foregroundStyle(active ? Color.green : Color.white)
-                    .shadow(color: .black.opacity(0.6), radius: 1)
+                    .padding(.horizontal, 4)
+                    .background(Color.black)
                     .padding(.top, 6)
             }
             .frame(width: shown.width, height: shown.height)
@@ -80,7 +75,6 @@ struct GestureZone: View {
                     .frame(width: 22, height: 22)
                     .overlay(Image(systemName: "arrow.up.left.and.arrow.down.right")
                         .font(.system(size: 10, weight: .bold)).foregroundStyle(.black))
-                    .shadow(radius: 2)
                     .offset(x: handleOnLeft ? -8 : 8, y: 8)
                     .gesture(
                         DragGesture(minimumDistance: 1)
@@ -93,7 +87,6 @@ struct GestureZone: View {
                     )
             }
             .position(x: shown.midX, y: shown.midY)
-            .animation(.easeOut(duration: 0.15), value: active)
         }
     }
 
@@ -127,8 +120,8 @@ struct ProductZone: View {
     var body: some View {
         let shown = current
         ZStack {
-            RoundedRectangle(cornerRadius: 14)
-                .strokeBorder(tint.opacity(locked ? 0.45 : 0.9), style: StrokeStyle(lineWidth: 2, dash: [10, 6]))
+            Rectangle()
+                .strokeBorder(tint, style: StrokeStyle(lineWidth: 2, dash: [10, 6]))
                 .frame(width: shown.width, height: shown.height)
                 .position(x: shown.midX, y: shown.midY)
                 .allowsHitTesting(false)
@@ -136,7 +129,7 @@ struct ProductZone: View {
                 .font(.system(size: 10, weight: .heavy))
                 .foregroundStyle(.black)
                 .padding(.horizontal, 8).padding(.vertical, 4)
-                .background(tint.opacity(locked ? 0.5 : 0.95), in: Capsule())
+                .background(tint)
                 .position(x: shown.midX, y: shown.minY)
                 .allowsHitTesting(!locked)
                 .gesture(
@@ -153,7 +146,6 @@ struct ProductZone: View {
                     .frame(width: 24, height: 24)
                     .overlay(Image(systemName: "arrow.up.left.and.arrow.down.right")
                         .font(.system(size: 10, weight: .bold)).foregroundStyle(.black))
-                    .shadow(radius: 2)
                     .position(x: shown.maxX, y: shown.maxY)
                     .gesture(
                         DragGesture(minimumDistance: 1)
@@ -166,7 +158,6 @@ struct ProductZone: View {
                     )
             }
         }
-        .animation(.easeOut(duration: 0.15), value: locked)
     }
 
     private var current: CGRect {
@@ -213,7 +204,7 @@ struct VUMeter: View {
                 .foregroundStyle(.white)
         }
         .padding(6)
-        .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 10))
+        .background(Color.black)
         .allowsHitTesting(false)
     }
 }
@@ -229,23 +220,18 @@ private struct VUBar: View {
         GeometryReader { geo in
             let h = geo.size.height
             ZStack(alignment: .bottom) {
-                RoundedRectangle(cornerRadius: 3).fill(Color.white.opacity(0.15))
-                LinearGradient(stops: [
-                    .init(color: .green, location: 0),
-                    .init(color: .green, location: 0.7),
-                    .init(color: .yellow, location: 0.85),
-                    .init(color: .red, location: 1),
-                ], startPoint: .bottom, endPoint: .top)
-                .mask(alignment: .bottom) {
-                    Rectangle().frame(height: h * fraction(level.average))
-                }
+                Rectangle().fill(Color(white: 0.2))
+                // One flat colour for the whole bar: green, yellow from -9 dB, red from -3 dB.
                 Rectangle()
-                    .fill(level.peak > -3 ? Color.red : Color.white)
-                    .frame(height: 2)
-                    .offset(y: -h * fraction(level.peak))
-                    .opacity(level.peak > -60 ? 1 : 0)
+                    .fill(level.average > -3 ? Color.red : level.average > -9 ? Color.yellow : Color.green)
+                    .frame(height: h * fraction(level.average))
+                if level.peak > -60 {
+                    Rectangle()
+                        .fill(level.peak > -3 ? Color.red : Color.white)
+                        .frame(height: 2)
+                        .offset(y: -h * fraction(level.peak))
+                }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 3))
         }
         // No animation: each reading is drawn as it comes (4 to 10 a second).
     }
@@ -262,7 +248,7 @@ struct MicChip: View {
             .font(.caption.weight(.semibold))
             .lineLimit(1)
             .padding(.horizontal, 10).padding(.vertical, 5)
-            .background(mic.isExternal ? Color.green.opacity(0.8) : Color.black.opacity(0.5), in: Capsule())
+            .background(mic.isExternal ? Color.green : Color.black)
             .foregroundStyle(.white)
     }
 }
@@ -365,21 +351,21 @@ struct LevelIndicator: View {
             ZStack {
                 // Fixed marks: where level is.
                 HStack {
-                    Capsule().fill(color.opacity(0.9)).frame(width: 26, height: 3)
+                    Rectangle().fill(color).frame(width: 26, height: 3)
                     Spacer()
-                    Capsule().fill(color.opacity(0.9)).frame(width: 26, height: 3)
+                    Rectangle().fill(color).frame(width: 26, height: 3)
                 }
                 .frame(width: 260)
                 // The real horizon.
-                Capsule()
+                Rectangle()
                     .fill(color)
                     .frame(width: 180, height: isLevel ? 3 : 2)
                     .rotationEffect(.degrees(isLevel ? 0 : -degrees))
-                    .shadow(color: .black.opacity(0.5), radius: 1)
                 Text(isLevel ? "LEVEL" : String(format: "%.1f°", abs(degrees)))
                     .font(.system(size: 11, weight: .bold, design: .rounded))
                     .foregroundStyle(color)
-                    .shadow(color: .black.opacity(0.6), radius: 1)
+                    .padding(.horizontal, 3)
+                    .background(Color.black)
                     .offset(y: 16)
             }
             .allowsHitTesting(false)

@@ -160,7 +160,7 @@ suggests a fresh try; nothing is cut. Mac → Final Cut Pro box → Repeated lin
 | On the iPhone (only what has to be instant) | On the Mac |
 |---|---|
 | Filming and encoding the video | Exposure and white balance reading (from a tiny copy the phone sends every 2 seconds) |
-| Hand signs (Vision hand pose, 4 a second with a hand in view, 2 a second without) | Sideways-face check (from the live view, about once a second) |
+| Hand signs (Vision hand pose, 4 a second with a hand in view, once a second without) | Sideways-face check (from the live view, about once a second) |
 | Focus on her face (the camera's own face finder) | Captions, repeated lines, product finding and lookups, from the take's file |
 | | The Final Cut files |
 
@@ -189,6 +189,19 @@ AutoKam watches iOS's thermal state and the camera's own pressure level.
 - When it cools down everything goes back to normal and waiting takes are sent.
 - iOS can still shut the camera down by itself past critical (Apple's "shutdown" pressure
   level); AutoKam can't prevent that.
+
+## A plain phone screen
+
+The phone's camera screen is drawn flat to keep its drawing work low: solid backgrounds, no
+shadows, no see-through panels, no gradients and no animations. The sound meter is one solid
+colour (green, yellow from -9 dB, red from -3 dB). The recording timer updates once a second.
+
+**Settings → On screen → Hide the picture while filming** turns the camera picture on the phone's
+screen off during each take (its preview connection is switched off; the recording has its own).
+The take keeps recording, and the picture comes back when the take stops.
+
+The Mac's status line shows which stabilization the camera is actually using (AutoKam asks for
+"auto", and Apple says auto picks a mode based on the format and frame rate).
 
 ## Dropped frames
 

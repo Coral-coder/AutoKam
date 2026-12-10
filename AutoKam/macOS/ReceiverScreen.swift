@@ -389,6 +389,7 @@ private struct PhonePane: View {
             let heat = ["normal", "warm", "hot", "too hot"][min(max(load.heat, 0), 3)]
             parts.append(String(format: "App CPU %.0f%% · Heat %@ · Hand checks %.1f/s · Live view %.1f/s",
                                 load.cpu, heat, load.handChecks, load.liveViews))
+            if let stabilization = load.stabilization { parts.append("Stabilization \(stabilization)") }
         }
         if status.pendingUploads > 0 { parts.append("\(status.pendingUploads) waiting to send") }
         if let free = status.freeBytes, let rate = status.bytesPerSecond, rate > 0 {

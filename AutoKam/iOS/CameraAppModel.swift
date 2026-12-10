@@ -173,6 +173,8 @@ struct CaptureSettings: Codable, Equatable {
     var showGestureBar = true
     var showMicChip = true
     var showStorage = true
+    /// Turn the camera picture on the phone's screen off during takes (filming carries on).
+    var hidePreviewWhileFilming = false
     // Live view on the Mac
     var sendPreview = true
     var previewFPS = 15.0
@@ -263,6 +265,7 @@ struct CaptureSettings: Codable, Equatable {
         showGestureBar = v(.showGestureBar, d.showGestureBar)
         showMicChip = v(.showMicChip, d.showMicChip)
         showStorage = v(.showStorage, d.showStorage)
+        hidePreviewWhileFilming = v(.hidePreviewWhileFilming, d.hidePreviewWhileFilming)
         sendPreview = v(.sendPreview, d.sendPreview)
         previewFPS = v(.previewFPS, d.previewFPS)
         previewSize = v(.previewSize, d.previewSize)
@@ -278,7 +281,7 @@ struct CaptureSettings: Codable, Equatable {
              trimGesture, trimOffset, deleteAfterTransfer, sendWhileFilming, frontCamera, uhd, fps, quality, hevc, hdr, exposureBias, protectHighlights, whiteFromWhitest, whiteSpot, useFlags, rainbowReference, autoHighlights,
              mirrorPreview, focusOnShownObjects, objectHoldSeconds, objectReleaseSeconds, showFocusTarget,
              warnNoExternalMic, silenceThreshold, silenceSeconds, showLevel, warnSidewaysFace, showProductBox, showVUMeter, showGestureBar,
-             showMicChip, showStorage, sendPreview, previewFPS, previewSize, gestureSpeed,
+             showMicChip, showStorage, hidePreviewWhileFilming, sendPreview, previewFPS, previewSize, gestureSpeed,
              useProductZone, productZoneX, productZoneY, productZoneW, productZoneH
     }
 
@@ -468,8 +471,10 @@ final class CameraAppModel: ObservableObject {
     }
 
     @Published private(set) var phase: Phase = .idle {
-        didSet { if phase != oldValue { sendStatus() } }
+        didSet { if phase != oldValue { sendStatus(); updateScreenPreview() } }
     }
+    /// The phone's own picture is off for this take (Settings: hide the preview while filming).
+    @Published private(set) var screenPreviewHidden = false
     @Published private(set) var recordingStart: Date?
     @Published private(set) var currentNumber = 1
     @Published private(set) var sessionName: String
@@ -802,6 +807,18 @@ final class CameraAppModel: ObservableObject {
     func attachPreview(_ layer: AVCaptureVideoPreviewLayer) {
         previewLayer = layer
         setUpRotation(camera.currentDevice)
+        updateScreenPreview()
+    }
+
+    /// With "Hide the preview while filming" on, the screen's camera picture is switched off for
+    /// each take: its connection is turned off (Apple: isEnabled "turns the connection on and
+    /// off"), so the screen gets no frames to draw. The recording has its own connection.
+    private func updateScreenPreview() {
+        let hide = phase == .recording && settings.hidePreviewWhileFilming
+        if screenPreviewHidden != hide { screenPreviewHidden = hide }
+        if let connection = previewLayer?.connection, connection.isEnabled == hide {
+            connection.isEnabled = !hide
+        }
     }
 
     // MARK: - Recording
@@ -1618,6 +1635,7 @@ final class CameraAppModel: ObservableObject {
         if !settings.gesturesEnabled, hand.progress != nil { hand.progress = nil }
         previewEnabled = settings.sendPreview
         meter.visible = settings.showVUMeter
+        if old.hidePreviewWhileFilming != settings.hidePreviewWhileFilming { updateScreenPreview() }
         if old.showLevel != settings.showLevel {
             // The level line is off during takes either way (it starts again after).
             if !settings.showLevel { level.stop() } else if phase == .recording { level.hideUntilMoved() } else { level.start() }
@@ -2512,7 +2530,8 @@ final class CameraAppModel: ObservableObject {
         }
         load = PhoneLoad(cpu: ((cpu - mark.cpu) / span * 1000).rounded() / 10, heat: heat,
                          handChecks: (Double(hands) / span * 10).rounded() / 10,
-                         liveViews: (Double(views) / span * 10).rounded() / 10)
+                         liveViews: (Double(views) / span * 10).rounded() / 10,
+                         stabilization: camera.activeStabilization)
     }
     private var lastStatusSentAt = 0.0
 
