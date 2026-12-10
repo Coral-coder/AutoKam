@@ -150,6 +150,67 @@ private struct ProjectsView: View {
     }
 }
 
+/// A settings group that folds up: the title (and a one-line summary) stays visible, the
+/// settings show when it's opened. Closed at first; each group remembers how she left it.
+private struct FoldingBox<Accessory: View, Content: View>: View {
+    let title: String
+    var summary: String? = nil
+    @AppStorage private var open: Bool
+    private let accessory: Accessory
+    private let content: Content
+
+    init(_ title: String, id: String, summary: String? = nil, openAtFirst: Bool = false,
+         @ViewBuilder accessory: () -> Accessory, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.summary = summary
+        _open = AppStorage(wrappedValue: openAtFirst, "fold.\(id)")
+        self.accessory = accessory()
+        self.content = content()
+    }
+
+    var body: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.15)) { open.toggle() }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "chevron.right")
+                                .rotationEffect(.degrees(open ? 90 : 0))
+                                .font(.caption.weight(.bold))
+                                .frame(width: 12)
+                            Text(title).font(.headline)
+                            if !open, let summary {
+                                Text(summary)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(open ? "Fold up" : "Show these settings")
+                    accessory
+                }
+                if open {
+                    content
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+extension FoldingBox where Accessory == EmptyView {
+    init(_ title: String, id: String, summary: String? = nil, openAtFirst: Bool = false,
+         @ViewBuilder content: () -> Content) {
+        self.init(title, id: id, summary: summary, openAtFirst: openAtFirst, accessory: { EmptyView() }, content: content)
+    }
+}
+
 private struct PhonePane: View {
     @ObservedObject var model: ReceiverModel
 
@@ -217,31 +278,71 @@ private struct PhonePane: View {
                     .foregroundStyle(.secondary)
                 }
                 overlay
+                if let note = model.repeatNote {
+                    VStack {
+                        Label(note, systemImage: "arrow.uturn.backward.circle.fill")
+                            .font(.callout.weight(.semibold))
+                            .lineLimit(2)
+                            .padding(.horizontal, 12).padding(.vertical, 6)
+                            .background(Color.orange.opacity(0.9), in: Capsule())
+                            .foregroundStyle(.black)
+                            .padding(.top, 12)
+                        Spacer()
+                    }
+                }
             }
             .frame(maxHeight: .infinity)
 
             controls
 
-            GroupBox {
+            FoldingBox("Gestures", id: "gestures", summary: HandGesture.allCases.map(\.emoji).joined(separator: " ")) {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(HandGesture.allCases, id: \.self) { gesture in
+                        let said = model.phoneStatus?.gestureMeanings?[gesture.rawValue] ?? gesture.meaning
+                        let action = GestureAction.allCases.first { $0.meaning == said }
+                            ?? GestureAction.allCases.first { $0.standardGesture == gesture } ?? .start
+                        let meaning = action == .cut && model.phoneStatus?.peaceWaits == true
+                            ? said + ", then wait for \(GestureAction.start.standardGesture.emoji)" : said
                         HStack {
-                            Text(gesture.emoji).frame(width: 26)
-                            Text(model.phoneStatus?.gestureMeanings?[gesture.rawValue] ?? gesture.meaning)
+                            Text(gesture.emoji)
+                                .frame(width: 30, height: 24)
+                                .background(action.tint.opacity(0.85), in: Capsule())
+                            Text(meaning)
+                                .foregroundStyle(action.tint)
+                                .fontWeight(.semibold)
                         }
                     }
-                    Text("One hand inside the corner box on the phone screen, held for a moment. Every take lands in All Takes; kept takes (✊ and 👍) are also copied to Good Takes with the gesture trimmed off — import that folder into your editor.")
+                    Text("One hand inside the corner box on the phone screen, held for a moment. To stop without keeping, use Stop here or the record button on the phone. Every take lands in All Takes; kept takes (✌️ and 👍) are also copied to Good Takes with the gesture trimmed off — import that folder into your editor.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.top, 4)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-            } label: {
-                Text("Gestures")
+            }
+
+            FoldingBox("Notes to read while filming", id: "notes", summary: notesSummary, openAtFirst: true) {
+                VStack(alignment: .leading, spacing: 6) {
+                    TextEditor(text: $model.notes)
+                        .font(.body)
+                        .frame(minHeight: 90, maxHeight: 160)
+                    let parts = FilmingNotes.parts(model.notes).count
+                    Text(parts == 0
+                         ? "Type what you want to say, one paragraph per part, with a blank line between parts. The phone shows the notes for the part you're on."
+                         : "\(parts) part\(parts == 1 ? "" : "s"). The phone shows the notes for the part you're on.\(model.hasPhone ? "" : " They go to the phone when it connects.")")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .padding()
+    }
+
+    private var notesSummary: String {
+        let parts = FilmingNotes.parts(model.notes).count
+        return parts == 0 ? "None yet" : "\(parts) part\(parts == 1 ? "" : "s")"
     }
 
     private var subtitle: String {
@@ -252,6 +353,11 @@ private struct PhonePane: View {
         var parts = ["\(status.camera) camera", status.resolution]
         if let mic = status.micName { parts.append("🎙 \(mic)") }
         if let battery = status.battery { parts.append("Battery \(Int(battery * 100))%") }
+        if let load = status.load {
+            let heat = ["normal", "warm", "hot", "too hot"][min(max(load.heat, 0), 3)]
+            parts.append(String(format: "App CPU %.0f%% · Heat %@ · Hand checks %.1f/s · Live view %.1f/s",
+                                load.cpu, heat, load.handChecks, load.liveViews))
+        }
         if status.pendingUploads > 0 { parts.append("\(status.pendingUploads) waiting to send") }
         if let free = status.freeBytes, let rate = status.bytesPerSecond, rate > 0 {
             parts.append("iPhone \(StorageText.size(free)) free (\(StorageText.time(StorageText.secondsLeft(free: free, bytesPerSecond: rate))) of filming)")
@@ -371,6 +477,12 @@ private struct TakesPane: View {
     @State private var dropTargeted = false
     @State private var draftSession = ""
     @State private var showAll = false
+    @State private var renameProblem: String?
+
+    private func rename() {
+        renameProblem = model.renameSession(to: draftSession)
+        if renameProblem != nil { draftSession = model.sessionName }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -378,10 +490,33 @@ private struct TakesPane: View {
                 TextField("Session name", text: $draftSession)
                     .textFieldStyle(.roundedBorder)
                     .font(.title3)
-                    .onSubmit { model.setSession(draftSession) }
-                Button("Rename") { model.setSession(draftSession) }
+                    .onSubmit { rename() }
+                Button("Rename") { rename() }
                     .disabled(draftSession == model.sessionName)
+                    .help("Renames this session and its folder. Every take stays with it.")
+                Menu("Sessions") {
+                    ForEach(model.knownSessions, id: \.self) { name in
+                        Button {
+                            model.setSession(name)
+                        } label: {
+                            if name == model.sessionName {
+                                Label(name, systemImage: "checkmark")
+                            } else {
+                                Text(name)
+                            }
+                        }
+                    }
+                    Divider()
+                    Button("Open Session Folder…") { model.openSession() }
+                }
+                .fixedSize()
+                .help("Go back to an earlier session, or open a session folder from anywhere")
                 Button("New Session") { model.newSession() }
+            }
+            if let renameProblem {
+                Text(renameProblem)
+                    .font(.callout)
+                    .foregroundStyle(.orange)
             }
 
             HStack(spacing: 8) {
@@ -408,7 +543,7 @@ private struct TakesPane: View {
             .labelsHidden()
             .frame(maxWidth: 260)
 
-            TextField("Search takes: words she said, product, take name", text: $search)
+            TextField("Search takes: words you said, product, take name", text: $search)
                 .textFieldStyle(.roundedBorder)
             let all = showAll ? model.takes : model.sessionTakes
             let list = search.isEmpty ? all : all.filter { take in
@@ -464,7 +599,7 @@ private struct TakesPane: View {
         }
         .padding()
         .onAppear { draftSession = model.sessionName }
-        .onChange(of: model.sessionName) { _, name in draftSession = name }
+        .onChange(of: model.sessionName) { _, name in draftSession = name; renameProblem = nil }
     }
 }
 
@@ -499,6 +634,16 @@ private struct TakeRow: View {
                 Text(detail)
                     .font(.caption)
                     .foregroundStyle(take.problem == nil ? Color.secondary : Color.red)
+                if let splits = take.splits, !splits.isEmpty {
+                    HStack(spacing: 6) {
+                        Image(systemName: "scissors").foregroundStyle(.purple)
+                        Text("\(splits.count + 1) parts in the rough cut, at " + splits.map { String(format: "%d:%02d", Int($0) / 60, Int($0) % 60) }.joined(separator: ", "))
+                            .font(.caption)
+                        Button("Undo Split") { model.undoSplit(take) }
+                            .buttonStyle(.link)
+                            .font(.caption)
+                    }
+                }
                 if take.product != nil || take.productNote != nil {
                     HStack(spacing: 6) {
                         Image(systemName: "drop.fill").foregroundStyle(.pink)
@@ -569,6 +714,13 @@ private struct TakeRow: View {
             Button(take.info.good ? "Remove from Good Takes" : "Add to Good Takes") { model.toggleGood(take) }
                 .disabled(!take.saved)
             Divider()
+            if let splits = take.splits, !splits.isEmpty {
+                Button("Undo Split (\(splits.count + 1) parts)") { model.undoSplit(take) }
+            } else {
+                Button("Split into Parts (trial)") { model.splitIntoParts(take) }
+                    .disabled(take.captions?.isEmpty ?? true)
+            }
+            Divider()
             Button("Remove from List") { model.forget(take) }
         }
     }
@@ -609,19 +761,24 @@ private struct FinalCutBox: View {
     @ObservedObject var model: ReceiverModel
 
     var body: some View {
-        GroupBox {
-            if model.fcpInstalled {
-                VStack(alignment: .leading, spacing: 8) {
-                    if model.fcpLibrary == nil {
-                        HStack {
-                            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                            Text(model.fcpNeedsLibrary ? "Takes are waiting — choose the Final Cut library to import into."
-                                                       : "Choose the Final Cut library to import into, so Final Cut never has to ask.")
-                            Spacer()
-                            Button("Choose Library…") { model.chooseFinalCutLibrary() }
-                                .buttonStyle(.borderedProminent)
-                        }
+        if model.fcpInstalled {
+            VStack(alignment: .leading, spacing: 8) {
+                // Needs her: stays out where she can see it, whatever is folded.
+                if model.fcpLibrary == nil {
+                    HStack {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        Text(model.fcpNeedsLibrary ? "Takes are waiting — choose the Final Cut library to import into."
+                                                   : "Choose the Final Cut library to import into, so Final Cut never has to ask.")
+                        Spacer()
+                        Button("Choose Library…") { model.chooseFinalCutLibrary() }
+                            .buttonStyle(.borderedProminent)
                     }
+                }
+                FoldingBox("Final Cut Pro", id: "finalcut", summary: librarySummary) {
+                    Button(model.roughCutSending ? "Sending…" : "Send rough cut now") { model.sendRoughCut() }
+                        .disabled(model.roughCutSending)
+                        .help("Puts every take and the timeline into Final Cut as one file, so it asks you once.")
+                } content: {
                     HStack {
                         Image(systemName: "film")
                         Text(model.fcpLibrary.map { "Library: \($0.deletingPathExtension().lastPathComponent)" }
@@ -629,8 +786,26 @@ private struct FinalCutBox: View {
                             .lineLimit(1)
                         Spacer()
                         Button("Choose…") { model.chooseFinalCutLibrary() }
-
                     }
+                    Text("Send rough cut now puts every take and the timeline into Final Cut as one file, so it asks you once.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Toggle("Chapter markers in the rough cut (one at the start of each part)", isOn: $model.chapterMarkers)
+                    Text("Off: no chapter markers on the timeline and no chapter list in \u{201C}Chapters and ad breaks.txt\u{201D}. On: each part starts with a chapter marker named from your notes, for YouTube chapters.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Toggle("Copy takes into the library (then AutoKam offers to delete its copy)", isOn: $model.fcpCopyMedia)
+                    Toggle("Also import each take as it arrives (Final Cut asks every time)", isOn: $model.fcpImportTakes)
+                    Toggle("Also rebuild the rough cut whenever a take is kept (Final Cut asks every time)", isOn: $model.fcpAutoTimeline)
+                }
+                if let status = model.fcpStatus {
+                    HStack {
+                        Text(status).font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        HelpLink(topic: "finalcut", title: "What next?")
+                    }
+                }
+                FoldingBox("Captions", id: "captions", summary: captionSummary) {
                     HStack {
                         Toggle("Caption every take on this Mac", isOn: $model.captionTakes)
                         Spacer()
@@ -644,31 +819,50 @@ private struct FinalCutBox: View {
                     if let status = model.captionStatus {
                         Text(status).font(.caption).foregroundStyle(.secondary)
                     }
-                    Toggle("Import every take into Final Cut as it arrives", isOn: $model.fcpImportTakes)
-                    Toggle("Copy takes into the library (then AutoKam offers to delete its copy)", isOn: $model.fcpCopyMedia)
-                    HStack {
-                        Toggle("Rebuild the rough-cut timeline when a take is kept", isOn: $model.fcpAutoTimeline)
-                        Spacer()
-                        Button("Send rough cut now") { model.sendRoughCut() }
-                    }
-                    if let status = model.fcpStatus {
-                        HStack {
-                            Text(status).font(.caption).foregroundStyle(.secondary)
-                            Spacer()
-                            HelpLink(topic: "finalcut", title: "What next?")
-                        }
-                    }
+                    Toggle("Also save caption files (.srt) next to the videos", isOn: $model.writeCaptionFiles)
+                        .disabled(!model.captionTakes)
+                    Text("Off: the captions still help with search, splitting and chapters, but no .srt files are made. Turn it on to get one .srt per video for File \u{203A} Import \u{203A} Captions in Final Cut.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
+                FoldingBox("Listening while you film", id: "listening", summary: listeningSummary) {
+                    Toggle("Voice commands: \u{201C}cam next\u{201D}, \u{201C}cam restart\u{201D}, \u{201C}cam stop\u{201D}", isOn: $model.voiceCommands)
+                    Text(model.lastVoiceCommand ?? "Said to the camera instead of a hand sign: next part, redo this part, keep and stop. Works while the iPhone is connected to this Mac, and the words are left out of the captions.")
+                        .font(.caption).foregroundStyle(model.lastVoiceCommand == nil ? .secondary : .primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Toggle("Point it out when you pause and say a line again (suggests a new take)", isOn: $model.noticeRepeats)
+                    Text("Listens on this Mac to a small copy of your voice while you film. It only suggests: the take keeps going until you give a hand sign.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .help("Each take is imported into an event named after the session (keyword per segment, kept takes marked Favorite). The rough cut has one clip per segment, in order, with no gaps. A segment with several takes is an audition: the kept (otherwise latest) take plays, the others wait inside it (select it and press Y to swap). Final Cut can't change an existing project from outside, so each rebuild is a new project version.")
+        } else {
+            GroupBox {
                 Text("Install Final Cut Pro to have takes imported automatically.")
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
+            } label: {
+                Text("Final Cut Pro")
             }
-        } label: {
-            Text("Final Cut Pro")
         }
-        .help("Each take is imported into an event named after the session (keyword per segment, kept takes marked Favorite). The rough cut has one block per segment, in order, with every take of that segment stacked in it — the latest on top and switched on, older ones switched off underneath (select one and press V to swap) — each carrying its own captions. Final Cut can't change an existing project from outside, so each rebuild is a new project version.")
+    }
+
+    private var librarySummary: String {
+        let library = model.fcpLibrary.map { $0.deletingPathExtension().lastPathComponent } ?? "no library"
+        return model.chapterMarkers ? "\(library) · chapter markers on" : library
+    }
+
+    private var captionSummary: String {
+        guard model.captionTakes else { return "Off" }
+        return model.writeCaptionFiles ? "On · .srt files on" : "On"
+    }
+
+    private var listeningSummary: String {
+        var on: [String] = []
+        if model.voiceCommands { on.append("voice commands") }
+        if model.noticeRepeats { on.append("repeated lines") }
+        return on.isEmpty ? "Off" : on.joined(separator: ", ")
     }
 }
 #endif
@@ -684,10 +878,10 @@ private struct IngredientsBox: View {
     @State private var braveKey = Keychain.get("brave") ?? ""
 
     var body: some View {
-        GroupBox {
+        FoldingBox("Ingredients", id: "ingredients", summary: model.lookUpProducts ? "On · \(model.shopDomains.count) sites" : "Off") {
             VStack(alignment: .leading, spacing: 6) {
                 Toggle("Spot the product in each take and look up its ingredients", isOn: $model.lookUpProducts)
-                Text("Only when she presents one (\u{201C}new product…\u{201D}, \u{201C}I\u{2019}ve got this…\u{201D}, or holds it up to the phone). It reads the label and finds the product in INCIDecoder and Open Beauty Facts on its own \u{2014} no keys or accounts needed.")
+                Text("Only when you present one (\u{201C}new product…\u{201D}, \u{201C}I\u{2019}ve got this…\u{201D}, or hold it up to the phone). It reads the barcode or the label and finds the product in INCIDecoder and Open Beauty Facts on its own \u{2014} no keys or accounts needed. While you film, this Mac does the looking (from the live view and sharp close-ups it asks the iPhone for), so the phone stays cool.")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 DisclosureGroup(isExpanded: $showKeys) {
@@ -737,8 +931,6 @@ private struct IngredientsBox: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-        } label: {
-            Text("Ingredients")
         }
     }
 

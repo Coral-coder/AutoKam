@@ -1,4 +1,3 @@
-#if os(iOS)
 import Foundation
 import CoreGraphics
 
@@ -8,7 +7,7 @@ import CoreGraphics
 ///  - the rainbow flag — its colours make a check that the picture's colour hasn't drifted.
 /// Both are found by starting on a purple stripe and walking across the stripes.
 enum FlagFinder {
-    struct RGB { var r: Double, g: Double, b: Double }
+    struct RGB: Codable, Equatable { var r: Double, g: Double, b: Double }
 
     struct Ace {
         /// Stripe colours (0–255).
@@ -135,4 +134,3 @@ enum FlagFinder {
         return (bestAce?.ace, bestRainbow?.rainbow)
     }
 }
-#endif

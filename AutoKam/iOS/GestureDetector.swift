@@ -34,7 +34,7 @@ struct GestureProgress: Equatable {
     var progress: Double
 }
 
-/// Looks for ✋ / ✊ / 👍 / ✌️ held for `holdDuration` seconds, checking about 20 times a second
+/// Looks for ✋ / ✌️ / 👍 held for `holdDuration` seconds, checking 2 to 4 times a second
 /// on the phone itself. Callbacks arrive on the main queue.
 final class GestureDetector {
     var enabled = true
@@ -51,6 +51,7 @@ final class GestureDetector {
     private let request: VNDetectHumanHandPoseRequest = {
         let request = VNDetectHumanHandPoseRequest()
         request.maximumHandCount = 2
+        GPU.preferNeuralEngine(request)
         return request
     }()
     private let lock = NSLock()
@@ -80,6 +81,37 @@ final class GestureDetector {
     /// When set, a one-hand gesture only counts inside this part of the frame (upright picture,
     /// 0–1, y up). Hands anywhere else are ignored.
     var zone: CGRect?
+    /// When set, only something held up inside this part of the frame counts as a product
+    /// (upright picture, 0–1, y up). Products and hands elsewhere (shelves behind her) are ignored.
+    var productZone: CGRect?
+    /// Seconds between hand checks while a hand is in view (4 a second). A sign is held for a
+    /// second or more, so this sees it several times. Raised while the phone is hot.
+    var minInterval: Double = 0.25
+    /// Seconds between hand checks while no hand has been seen for a while (2 a second): a hand
+    /// coming into view is caught within half a second, well inside the hold.
+    var idleInterval: Double = 0.5
+    /// Hand checks run since the last `takeChecks()` (guarded by `lock`).
+    private var checks = 0
+    func takeChecks() -> Int {
+        lock.lock(); defer { lock.unlock() }
+        let n = checks
+        checks = 0
+        return n
+    }
+    /// When a hand was last seen (guarded by `lock`).
+    private var anyHandAt: CFTimeInterval = 0
+
+    private func interval(_ now: CFTimeInterval) -> Double {
+        now - anyHandAt > 1.5 ? max(minInterval, idleInterval) : minInterval
+    }
+
+    /// Whether the next frame would be read (so no copy is made for nothing).
+    func wantsFrame() -> Bool {
+        guard enabled else { return false }
+        let now = CACurrentMediaTime()
+        lock.lock(); defer { lock.unlock() }
+        return !busy && now - lastRun >= interval(now)
+    }
     /// Whether a hand is in the gesture corner right now. Main queue.
     var onHandInZone: ((Bool) -> Void)?
     private var lastHandInZone = false
@@ -106,12 +138,13 @@ final class GestureDetector {
         guard enabled else { return }
         let now = CACurrentMediaTime()
         lock.lock()
-        if busy || now - lastRun < 0.045 {
+        if busy || now - lastRun < interval(now) {
             lock.unlock()
             return
         }
         busy = true
         lastRun = now
+        checks += 1
         lock.unlock()
 
         // Vision reports points in the upright picture, so use its proportions.
@@ -140,7 +173,8 @@ final class GestureDetector {
                     }
                     if inZone, let sighting = Self.classify(hand, aspect: aspect, t: t) {
                         if !disabled.contains(sighting.gesture) { sightings.append(sighting) }
-                    } else if shown == nil, let object = Self.showingObject(hand, aspect: aspect) {
+                    } else if shown == nil, let object = Self.showingObject(hand, aspect: aspect),
+                              Self.inProductZone(object.point, aspect: aspect, zone: productZone) {
                         shown = object
                     }
                 }
@@ -161,12 +195,14 @@ final class GestureDetector {
             updateShowing(shown, handSeen: handSeen, aspect: aspect, now: now)
             // While she's holding something up, nothing that hand does is a gesture.
             update(showingActive ? nil : found, now: now)
-            lock.lock(); busy = false; lock.unlock()
+            lock.lock()
+            busy = false
+            if handSeen || current != nil { anyHandAt = now }
+            lock.unlock()
         }
     }
 
     private func hold(for gesture: HandGesture) -> Double {
-        // A hand passes through a fist on its way to a thumbs-up, so a fist needs a bit longer.
         tuning.hold
     }
 
@@ -183,8 +219,8 @@ final class GestureDetector {
             return
         }
         guard let sighting else {
-            // A couple of dropped frames are forgiven; more and the hold starts over.
-            if current != nil, misses < 2 {
+            // One missed check (a quarter second) is forgiven; more and the hold starts over.
+            if current != nil, misses < 1 {
                 misses += 1
                 return
             }
@@ -204,7 +240,7 @@ final class GestureDetector {
         }
         frames += 1
         let progress = min(1, (now - since) / hold(for: sighting.gesture))
-        if progress >= 1 && frames >= tuning.minFrames {
+        if progress >= 1 && frames >= framesNeeded {
             let seenAt = firstSeen
             let gesture = sighting.gesture
             reset()
@@ -259,7 +295,21 @@ final class GestureDetector {
         DispatchQueue.main.async { self.onShowing?(framePoint) }
     }
 
+    /// The frames setting, but never more than the checks that fit in the hold (so a slower
+    /// check rate doesn't make her hold longer), and at least two.
+    private var framesNeeded: Int {
+        let fit = Int((tuning.hold / max(minInterval, 0.01)).rounded(.down)) + 1
+        return max(2, min(tuning.minFrames, fit))
+    }
+
+    private var lastReported: GestureProgress?
+    private var reportedOnce = false
+
+    /// Only changes go to the main queue.
     private func report(_ progress: GestureProgress?) {
+        if reportedOnce && progress == lastReported { return }
+        reportedOnce = true
+        lastReported = progress
         DispatchQueue.main.async { self.onProgress?(progress) }
     }
 
@@ -307,7 +357,7 @@ final class GestureDetector {
         func finger(_ mcp: VNHumanHandPoseObservation.JointName, _ pip: VNHumanHandPoseObservation.JointName,
                     _ dip: VNHumanHandPoseObservation.JointName, _ tip: VNHumanHandPoseObservation.JointName) -> Finger {
             guard let wrist, let m = p(mcp), let pi = p(pip) else { return .unseen }
-            // In a fist the fingertips are hidden; their rough positions are still useful.
+            // With the fingers folded the tips are hidden; their rough positions are still useful.
             guard let di = p(dip, 0.05), let ti = p(tip, 0.05) else { return .unseen }
             let atPIP = Self.angle(m, pi, di)
             let atDIP = Self.angle(pi, di, ti)
@@ -364,17 +414,7 @@ final class GestureDetector {
            let a = h.p(.indexTip), let b = h.p(.middleTip), Hand.d(a, b) > scale * 0.25 {
             return Sighting(gesture: .peace, wrist: wrist, scale: scale)
         }
-        // ✊ all four fingers folded tight (tips near their knuckles — a hand wrapped around
-        // something you're holding up is wider than that) and the thumb not sticking up.
-        let pairs: [(VNHumanHandPoseObservation.JointName, VNHumanHandPoseObservation.JointName)] =
-            [(.indexTip, .indexMCP), (.middleTip, .middleMCP), (.ringTip, .ringMCP), (.littleTip, .littleMCP)]
-        let tight = pairs.filter { tip, mcp in
-            guard let a = h.p(tip, 0.05), let b = h.p(mcp, 0.05) else { return false }
-            return Hand.d(a, b) < scale * 0.75
-        }.count >= 3
-        if folded && tight && !h.thumbPointsUp {
-            return Sighting(gesture: .fist, wrist: wrist, scale: scale)
-        }
+        // A plain fist is no sign any more (a hand holding a product looks like one).
         return nil
     }
 
@@ -422,6 +462,14 @@ final class GestureDetector {
         return "I \(mark(h.index))  M \(mark(h.middle))  R \(mark(h.ring))  L \(mark(h.little))  "
             + "thumb \(h.thumbOut ? (h.thumbPointsUp ? "up" : "out") : "in")  tilt \(tilt)  "
             + String(format: "conf %.2f", observation.confidence) + "  → \(result)"
+    }
+
+    /// A shown object's point (square coordinates, y up) is inside the product box, with a little
+    /// slack at the edges. No box means anywhere counts.
+    private static func inProductZone(_ point: CGPoint, aspect: CGFloat, zone: CGRect?) -> Bool {
+        guard let zone else { return true }
+        let raw = CGPoint(x: point.x / max(aspect, 0.01), y: point.y)
+        return zone.insetBy(dx: -0.03, dy: -0.03).contains(raw)
     }
 
     private static func showingObject(_ observation: VNHumanHandPoseObservation, aspect: CGFloat) -> (point: CGPoint, scale: CGFloat)? {

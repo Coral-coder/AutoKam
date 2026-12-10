@@ -9,16 +9,30 @@ One app, two jobs:
 
 Bundle ID `com.lightwave.autokam` (one universal app: iOS + macOS).
 
+## Manual
+
+A manual for whoever is filming is built in: the ? button on the iPhone (or Settings > Manual),
+and the Help window on the Mac. It covers setting up, filming, showing a product, getting it into
+Final Cut, captions, and what to do when something goes wrong.
+
 ## Hand gestures (hold it up and still for a moment; Settings → Gestures → Sensitivity)
+
+The cheat sheet at the top of the phone screen shows each sign in its color: orange start or
+redo, green next part, blue keep and stop. The Mac and the manual use the same colors.
+
 
 | Gesture | Not recording | Recording |
 |---|---|---|
 | ✋ open hand | start (counts in) | goofed — toss this take, count in the same segment again |
-| ✊ fist | start the next segment (counts in) | **cut** — keep this take, count in the next segment |
+| ✌️ peace sign | start the next segment (counts in) | **next part**: keep this take, count in the next segment |
 | 👍 thumbs up | keep the last take | stop and **keep** this take |
-| ✌️ peace sign | — | stop (not kept) |
 
-The phone pops up the gesture it recognised and what it did. Retakes and cuts always count in
+There's no sign for "stop without keeping" (a plain fist looked too much like a hand holding a
+product); use the record button or the Mac's Stop. **Settings → Gestures → "✌️ waits for ✋ before
+the next part"** makes the peace sign keep the part and then stop, waiting for an open hand,
+instead of counting straight into the next part.
+
+The phone pops up the gesture it recognised and what it did. Retakes and next parts count in
 (at least 2 s, with beeps) so there's time to drop the hand. Kept takes are copied to
 **Good Takes** with the gesture cut off the end; files are named `Seg 02 - Take 03`.
 
@@ -33,6 +47,14 @@ The phone pops up the gesture it recognised and what it did. Retakes and cuts al
 - **Focus target** — follows autofocus: green on a face, white on the centre/tapped point,
   yellow while adjusting. Tap to focus somewhere; long‑press to go back to automatic.
 - **?** — the walkthrough (also on the Mac: toolbar → How it works).
+- **Notes** — her script for the part she's on, in big type at the top (one paragraph per part,
+  blank line between parts). Typed in the Mac's "Notes to read while filming" box or Settings →
+  My notes on the phone; the two stay in step. Size and on/off in Settings.
+- **Cheat sheet size** — Small, Large (default) or Extra large, for reading from a distance, or
+  icons only.
+- **Move things** — drag the notes and the cheat sheet anywhere; they stay put (Settings → On
+  screen → Put my notes and cheat sheet back). Notes width keeps the notes off her face.
+- **Takes** — takes still on the phone play right there (hand signs are ignored while one plays).
 
 ## Where takes go on the Mac
 
@@ -44,13 +66,126 @@ The phone pops up the gesture it recognised and what it did. Retakes and cuts al
 Change the folder or start a new session from the Mac window. Files are regular `.mov`
 (HEVC or H.264, no re‑encode on the Mac).
 
+Each session folder also holds `AutoKam Session.json`: every take of that session with its state
+(kept or not, captions, product, splits) and its files' paths relative to the folder. AutoKam
+reads these at launch, after **Change…**, and with **Sessions → Open Session Folder…**, so a
+session can be moved or copied anywhere and picked up again. **Rename** renames the session and
+its folder (refused while a take is arriving or Final Cut still uses un-copied files from it).
+Folders used before stay reachable, so their takes keep playing and sending.
+
 ## Final Cut Pro
 
-The Mac app imports each take into Final Cut Pro as it arrives (an event named after the
-session, keyword per segment, kept takes marked Favorite) and rebuilds a rough-cut project —
-the latest kept take of each segment, in order — whenever a take is kept. Pick the library in
-the Mac app. Final Cut can't edit an existing project from outside, so each rebuild arrives as
-a new project version.
+**Send rough cut now** on the Mac puts the whole session into Final Cut Pro as one file: every
+take (an event named after the session, keyword per segment, kept takes marked Favorite) and a
+rough-cut project with one clip per segment, in order, running straight into each other. A
+segment with several takes is an audition: the take you kept (otherwise the latest) plays, and
+the others stay inside it. Select the clip and press Y to swap one in. Final Cut asks you to
+confirm once. Extra clicks while it's sending are ignored. Pick the library in the Mac app.
+Final Cut can't edit an existing project from outside, so each send arrives as a new project
+version.
+
+Importing each take as it arrives, and rebuilding the rough cut whenever a take is kept, are
+off by default (Final Cut asks every time). Both can be turned back on in the Mac window.
+
+Chapters (off unless "Chapter markers in the rough cut" is on in the Final Cut Pro box): each section of the rough cut starts with a chapter marker on its clip (so it moves
+with the clip), named from the first line of that part's notes. Ad-break ideas: to-do markers
+named "Ad break?" between parts and at long pauses, at least 2.5 minutes apart. Both are listed
+with rough-cut times in `<Session>/Chapters and ad breaks.txt` for the YouTube description and
+YouTube Studio (YouTube doesn't read ad spots from the file; mid-rolls need a monetized video of
+8 minutes or more).
+
+Split into Parts (trial, right-click a take): divides a long take at the pauses in its captions
+(as many parts as the notes have, when there are notes). Only the rough cut uses the split; the
+file is never cut, and Undo Split removes it.
+
+Captions: every take is transcribed on the Mac (search, split, chapters). .srt files are off by
+default; with "Also save caption files (.srt) next to the videos" on, each video gets one .srt next
+to it (the take, and the trimmed kept copy).
+The rough cut no longer carries hundreds of separate caption pieces. To add a video's captions in
+Final Cut, use File > Import > Captions and pick its .srt.
+
+## Recording on both
+
+While filming, the iPhone sends the take to the Mac every couple of seconds, so the Mac records
+its own copy as it's made (the same full-quality file, not the small preview). The iPhone keeps
+its own copy too, and only deletes it once the Mac has checked the finished take plays to its full
+length. If the iPhone app closes mid-take, the Mac already has everything up to a few seconds
+before. Sending pauses while the iPhone is hot and catches up after. Turn it off in Settings >
+Storage > Send to the Mac while filming.
+
+## Products
+
+- **Product box** (yellow, dashed): only things held up inside it count as products, so
+  products in the background are ignored. Drag its label to move it and its corner to resize
+  it. Settings → Focus → Only products inside the product box; the same section puts it back
+  in the middle. It's locked while recording.
+- **Box and name**: while you hold a product up, a box is drawn around the product itself, pink
+  until the Mac knows what it is, then blue with its name. Settings → On screen.
+- The Mac only looks inside the product box when it works out the product from the movie.
+- **The Mac does the looking.** While she films, the Mac reads barcodes and finds the product
+  in the iPhone's live view, tells the phone where to draw the box and focus, and asks it for a
+  sharp close-up when it needs one. Every barcode kind is read; a number no product list knows
+  still shows on the phone as "UPC …" and is noted on the take. The phone only reads her hand.
+
+## Voice commands
+
+"Cam next", "cam restart" and "cam stop" do what ✌️, ✋ and 👍 do. Mac → Final Cut Pro box →
+Voice commands (off by default). The Mac listens to the phone's sound with Apple's on-device
+speech recognizer, during takes and, while this is on, between takes. The take is cut where
+"cam" began, and the command words are taken out of the captions.
+
+## Project Halcyon (video ideas, Mac)
+
+The **Project Halcyon** window (toolbar button, or Shift-Command-I) lists video ideas from live
+sources only: the DealNews Health & Beauty feed (deals, coupon stacks, new shops, sale events) and
+follow-ups on products shown in earlier takes. **Film this** puts an idea's outline into the filming
+notes, one part per paragraph. **Shop deals** opens Sephora's and Ulta's own sale pages in the
+browser; AutoKam doesn't read those sites.
+
+## Repeated lines
+
+While filming, the phone sends the Mac a small copy of her voice (16 kHz mono, about 32 KB a
+second). The Mac listens with Apple's speech recognizer and, when she pauses and then says a
+line she just said, shows "You said that again" on the phone (and on the Mac). It only
+suggests a fresh try; nothing is cut. Mac → Final Cut Pro box → "Point it out when you pause
+and say a line again".
+
+## What runs where
+
+| On the iPhone (only what has to be instant) | On the Mac |
+|---|---|
+| Filming and encoding the video | Exposure and white balance reading (from a tiny copy the phone sends every 2 seconds) |
+| Hand signs (Vision hand pose, 4 a second with a hand in view, 2 a second without) | Sideways-face check (from the live view, about once a second) |
+| Focus on her face (the camera's own face finder) | Barcode reading, product finding and the product box |
+| Sharp close-ups, only when the Mac asks | Listening for repeated lines and voice commands |
+| | Captions, product lookups and the Final Cut files |
+
+The phone only sends the live view while the Mac window is on screen. With the window hidden
+it sends 2 pictures a second for barcodes (4 while you hold something up), or none when
+product lookups are off.
+
+With no Mac connected (or a Mac with an older AutoKam), the phone does the exposure,
+white balance and sideways-face checks itself, so filming alone still works.
+
+## When the iPhone gets hot
+
+AutoKam watches iOS's thermal state and the camera's own pressure level.
+
+- **Warm:** the live view on the Mac drops to 8 frames a second.
+- **Hot:** filming stays at the frame rate you chose. Hands are read less often, the live view
+  is small and slow, product close-ups stop and transfers wait. A notice says so.
+- **Too hot:** the take is stopped and saved, and a new take can't start until it cools.
+- When it cools down everything goes back to normal and waiting takes are sent.
+
+## If the app closes while filming or sending
+
+- Takes are written in 2-second fragments, so a take cut off by the app closing still plays up
+  to that point. It's marked cut off and sent to the Mac as usual.
+- A take that can't be played (cut off by an older build) is kept on the iPhone, never deleted
+  after sending, and left out of Final Cut on the Mac. It's in Files → On My iPhone → AutoKam →
+  Takes.
+- If the app closes twice while sending the same take, that take waits until you tap
+  Settings → Send waiting takes now, so the app doesn't keep closing on launch.
 
 ## How it works
 
@@ -82,3 +217,10 @@ build of the same version. For the Mac build, the app record in App Store Connec
 **macOS platform** added once (the app → Add Platform → macOS).
 
 `.github/workflows/build-check.yml` compiles both platforms (unsigned) on every branch push.
+
+## The Mac window
+
+Each settings group on the Mac (Gestures, Final Cut Pro, Captions, Listening while you film,
+Ingredients) folds up and starts closed, with a one-line summary beside its title. Click the
+title to open it; each group remembers how you left it. Notes start open. "Send rough cut now"
+stays on the Final Cut Pro title, and a missing library warning always shows.
