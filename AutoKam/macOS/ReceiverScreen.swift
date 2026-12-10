@@ -353,6 +353,11 @@ private struct PhonePane: View {
         var parts = ["\(status.camera) camera", status.resolution]
         if let mic = status.micName { parts.append("🎙 \(mic)") }
         if let battery = status.battery { parts.append("Battery \(Int(battery * 100))%") }
+        if let load = status.load {
+            let heat = ["normal", "warm", "hot", "too hot"][min(max(load.heat, 0), 3)]
+            parts.append(String(format: "App CPU %.0f%% · Heat %@ · Hand checks %.1f/s · Live view %.1f/s",
+                                load.cpu, heat, load.handChecks, load.liveViews))
+        }
         if status.pendingUploads > 0 { parts.append("\(status.pendingUploads) waiting to send") }
         if let free = status.freeBytes, let rate = status.bytesPerSecond, rate > 0 {
             parts.append("iPhone \(StorageText.size(free)) free (\(StorageText.time(StorageText.secondsLeft(free: free, bytesPerSecond: rate))) of filming)")

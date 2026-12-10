@@ -90,6 +90,14 @@ final class GestureDetector {
     /// Seconds between hand checks while no hand has been seen for a while (2 a second): a hand
     /// coming into view is caught within half a second, well inside the hold.
     var idleInterval: Double = 0.5
+    /// Hand checks run since the last `takeChecks()` (guarded by `lock`).
+    private var checks = 0
+    func takeChecks() -> Int {
+        lock.lock(); defer { lock.unlock() }
+        let n = checks
+        checks = 0
+        return n
+    }
     /// When a hand was last seen (guarded by `lock`).
     private var anyHandAt: CFTimeInterval = 0
 
@@ -136,6 +144,7 @@ final class GestureDetector {
         }
         busy = true
         lastRun = now
+        checks += 1
         lock.unlock()
 
         // Vision reports points in the upright picture, so use its proportions.

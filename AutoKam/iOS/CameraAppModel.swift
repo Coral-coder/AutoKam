@@ -2341,8 +2341,11 @@ final class CameraAppModel: ObservableObject {
     }
 
     private func sendStatus() {
-        // Free space changes slowly: look every 5 seconds.
-        if storageTick % 10 == 0 { refreshStorage() }
+        // Free space changes slowly: look every 5 seconds. The load is measured over the same 5.
+        if storageTick % 10 == 0 {
+            refreshStorage()
+            measureLoad()
+        }
         storageTick += 1
         guard link.isConnected else { return }
         var countdown: Int?
@@ -2350,6 +2353,7 @@ final class CameraAppModel: ObservableObject {
         let elapsed = recordingStart.map { Date().timeIntervalSince($0) } ?? 0
         let level = UIDevice.current.batteryLevel
         let status = PhoneStatus(
+            load: load,
             recording: phase == .recording,
             takeNumber: currentNumber,
             elapsed: elapsed,
@@ -2383,6 +2387,33 @@ final class CameraAppModel: ObservableObject {
         link.send(.status(status))
     }
     private var lastSentStatus: PhoneStatus?
+    private var load: PhoneLoad?
+    private var loadMark: (wall: Double, cpu: Double)?
+
+    /// The app's own CPU time (all threads) per second of wall time since the last look, from
+    /// getrusage, plus how many hand checks and live view pictures ran.
+    private func measureLoad() {
+        var usage = rusage()
+        guard getrusage(RUSAGE_SELF, &usage) == 0 else { return }
+        func seconds(_ t: timeval) -> Double { Double(t.tv_sec) + Double(t.tv_usec) / 1_000_000 }
+        let cpu = seconds(usage.ru_utime) + seconds(usage.ru_stime)
+        let wall = CACurrentMediaTime()
+        let hands = gestures.takeChecks(), views = previewEncoder.takeMade()
+        defer { loadMark = (wall, cpu) }
+        guard let mark = loadMark, wall - mark.wall > 1 else { return }
+        let span = wall - mark.wall
+        let heat: Int
+        switch ProcessInfo.processInfo.thermalState {
+        case .nominal: heat = 0
+        case .fair: heat = 1
+        case .serious: heat = 2
+        case .critical: heat = 3
+        @unknown default: heat = 0
+        }
+        load = PhoneLoad(cpu: ((cpu - mark.cpu) / span * 1000).rounded() / 10, heat: heat,
+                         handChecks: (Double(hands) / span * 10).rounded() / 10,
+                         liveViews: (Double(views) / span * 10).rounded() / 10)
+    }
     private var lastStatusSentAt = 0.0
 
     private func flash(_ color: Color) {

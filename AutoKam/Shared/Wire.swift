@@ -126,7 +126,20 @@ struct TakeInfo: Codable, Identifiable, Hashable {
     }
 }
 
+/// What the phone is actually doing, measured on the phone over the last 5 seconds.
+struct PhoneLoad: Codable, Hashable {
+    /// CPU time AutoKam itself used, as a percentage of one core (can pass 100 with several
+    /// cores busy). Work iOS does for the camera outside the app isn't in it.
+    var cpu: Double
+    /// iOS's thermal state: 0 normal, 1 fair, 2 serious, 3 critical.
+    var heat: Int
+    /// Hand checks and live view pictures per second.
+    var handChecks: Double
+    var liveViews: Double
+}
+
 struct PhoneStatus: Codable, Hashable {
+    var load: PhoneLoad? = nil
     var recording: Bool
     var takeNumber: Int
     var elapsed: Double

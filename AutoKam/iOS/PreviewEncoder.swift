@@ -8,6 +8,14 @@ final class PreviewEncoder {
     private let context = GPU.context
     private let queue = DispatchQueue(label: "autokam.preview", qos: .utility)
     private let lock = NSLock()
+    /// Live view pictures made since the last `takeMade()` (guarded by `lock`).
+    private var made = 0
+    func takeMade() -> Int {
+        lock.lock(); defer { lock.unlock() }
+        let n = made
+        made = 0
+        return n
+    }
     private var busy = false
     private var lastRun: CFTimeInterval = 0
 
@@ -66,6 +74,7 @@ final class PreviewEncoder {
         }
         busy = true
         lastRun = now
+        made += 1
         lock.unlock()
 
         queue.async { [self] in
