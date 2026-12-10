@@ -745,6 +745,20 @@ private struct TakeRow: View {
             }
             Button(take.info.good ? "Remove from Good Takes" : "Add to Good Takes") { model.toggleGood(take) }
                 .disabled(!take.saved)
+            Menu("Set Segment") {
+                ForEach(model.segmentChoices(for: take), id: \.self) { n in
+                    Button {
+                        model.setSegment(take, to: n)
+                    } label: {
+                        if take.info.segment == n {
+                            Label("Segment \(n)", systemImage: "checkmark")
+                        } else {
+                            Text("Segment \(n)")
+                        }
+                    }
+                    .disabled(take.info.segment == n)
+                }
+            }
             Divider()
             if let splits = take.splits, !splits.isEmpty {
                 Button("Undo Split (\(splits.count + 1) parts)") { model.undoSplit(take) }
@@ -807,7 +821,7 @@ private struct FinalCutBox: View {
                     }
                 }
                 FoldingBox("Final Cut Pro", id: "finalcut", summary: librarySummary) {
-                    Button(model.roughCutSending ? "Sending…" : "Send rough cut now") { model.sendRoughCut() }
+                    Button(model.roughCutSending ? "Sending…" : model.roughCutWasSent() ? "Resend rough cut" : "Send rough cut now") { model.sendRoughCut() }
                         .disabled(model.roughCutSending)
                         .help("Puts every take and the timeline into Final Cut as one file, so it asks you once.")
                 } content: {

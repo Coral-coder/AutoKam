@@ -27,6 +27,9 @@ struct ReceivedTake: Identifiable, Codable, Hashable {
     /// How long the picture runs, measured on this Mac from the filed movie. Kept when the
     /// phone sends the take's details again.
     var measuredDuration: Double? = nil
+    /// She set this take's segment on the Mac (right-click > Set Segment). Its segment and try
+    /// number stay as she set them when the phone sends the take's details again.
+    var segmentSetOnMac: Bool? = nil
 
     var id: UUID { info.id }
     var transcript: String? { captions.map { $0.map(\.text).joined(separator: " ") } }
@@ -346,8 +349,10 @@ final class ReceiverModel: ObservableObject {
 
     /// Every saved take of a session grouped by segment (segments in order, takes oldest to
     /// latest). Kept takes use their trimmed copy.
-    private func roughCutSegments(for session: String) -> [[FinalCut.Clip]] {
-        let saved = takes.filter { $0.info.session == session && $0.saved && $0.finalPath != nil && $0.info.damaged != true }
+    /// `only`: just these takes (Append from last send).
+    private func roughCutSegments(for session: String, only: Set<UUID>? = nil) -> [[FinalCut.Clip]] {
+        let saved = takes.filter { $0.info.session == session && $0.saved && $0.finalPath != nil && $0.info.damaged != true
+            && (only?.contains($0.id) ?? true) }
             .sorted { $0.info.createdAt < $1.info.createdAt }
         var bySegment: [Int: [ReceivedTake]] = [:]
         var loose: [[ReceivedTake]] = []
@@ -826,9 +831,13 @@ final class ReceiverModel: ObservableObject {
     }
 
     /// Builds the session's rough cut in Final Cut: every take and the timeline in ONE file, so
-    /// Final Cut asks once. A new project version each time.
-    func sendRoughCut(session: String? = nil) {
+    /// Final Cut asks once. A new project version each time; an earlier one, and her edits in it,
+    /// are never touched. `append`: only the takes that are new or changed since the last send,
+    /// as a small project of their own ("Added"), for her to paste onto her edited one. Final
+    /// Cut's XML import can't add to a project that's already in the library.
+    func sendRoughCut(session: String? = nil, append: Bool = false) {
         let session = session ?? sessionName
+        if append, roughCutSending { fcpStatus = "The rough cut is still on its way to Final Cut. Try again in a moment."; return }
         guard fcpInstalled else { fcpStatus = "Final Cut Pro isn't installed on this Mac."; return }
         guard !roughCutSending else {
             // Don't lose what just changed: a fresh rough cut follows the one on its way.
@@ -836,11 +845,14 @@ final class ReceiverModel: ObservableObject {
             fcpStatus = "The rough cut is on its way to Final Cut. A new one with the latest takes follows."
             return
         }
-        let segments = roughCutSegments(for: session)
-        guard !segments.isEmpty else { fcpStatus = "No takes in this session yet."; return }
+        let changed = append ? changedSinceLastSend(session) : nil
+        if let changed, changed.isEmpty { fcpStatus = "Nothing new or changed since the last send."; return }
+        let segments = roughCutSegments(for: session, only: changed)
+        guard !segments.isEmpty else { fcpStatus = append ? "Nothing new or changed since the last send." : "No takes in this session yet."; return }
         // Wait for captions still being made for these takes, so the rough cut arrives captioned.
         let waiting = takes.filter { $0.info.session == session && isBusy($0.id) }
         if !waiting.isEmpty {
+            if append { fcpStatus = "Captions are still being made. Try Append again once they're done."; return }
             if roughCutWaiting == session { return } // already waiting; one rough cut follows
             roughCutWaiting = session
             fcpStatus = "Captioning, then sending the rough cut…"
@@ -855,32 +867,108 @@ final class ReceiverModel: ObservableObject {
         let folder = sessionDirectory(for: session).appendingPathComponent(".finalcut", isDirectory: true)
         let formatter = DateFormatter()
         formatter.dateFormat = "HH.mm.ss"
-        let name = "\(session) — Rough Cut \(formatter.string(from: Date()))"
+        let name = "\(session) — \(append ? "Added" : "Rough Cut") \(formatter.string(from: Date()))"
         let library = fcpLibrary
         let copy = fcpCopyMedia
         // The takes are all in this file, so nothing waits to be imported separately.
         pendingImports[session] = nil
         if pendingImports.isEmpty { importWork?.cancel() }
         roughCutSending = true
+        // What goes in, as it is now: remembered once Final Cut has it.
+        let sending = Dictionary(uniqueKeysWithValues: takes.filter { $0.info.session == session && $0.saved && $0.finalPath != nil
+            && $0.info.damaged != true && (changed?.contains($0.id) ?? true) }.map { ($0.id.uuidString, sentState($0)) })
         Task {
+            // The chapter and ad-break list is for the whole rough cut, so an append leaves it alone.
             let ok = await FinalCut.send(event: session, clips: [], timeline: (name, segments), library: library,
                                          writeTo: folder, copyMedia: copy) { marks in
-                Self.writeMarks(marks, cut: name, to: folder.deletingLastPathComponent())
+                if !append { Self.writeMarks(marks, cut: name, to: folder.deletingLastPathComponent()) }
             }
             let count = segments.reduce(0) { $0 + $1.count }
             await MainActor.run {
                 self.roughCutSending = false
                 if ok {
                     self.roughCutSent.insert(session)
+                    self.recordSend(session, sending, append: append)
                     self.watchForLibraryCopies(session)
                 }
-                self.fcpStatus = ok ? "Rough cut sent to Final Cut: \(segments.count) segment\(segments.count == 1 ? "" : "s"), \(count) take\(count == 1 ? "" : "s")" : "Couldn't send the rough cut to Final Cut"
+                if ok && append {
+                    self.fcpStatus = "Added to Final Cut as \u{201C}\(name)\u{201D}: \(count) take\(count == 1 ? "" : "s"). Paste it onto the end of your edited project."
+                } else {
+                    self.fcpStatus = ok ? "Rough cut sent to Final Cut: \(segments.count) segment\(segments.count == 1 ? "" : "s"), \(count) take\(count == 1 ? "" : "s")" : "Couldn't send the rough cut to Final Cut"
+                }
                 if let again = self.roughCutAgain {
                     self.roughCutAgain = nil
                     self.sendRoughCut(session: again)
                 }
             }
         }
+    }
+
+    // MARK: - What the last send had
+
+    /// One take as it went to Final Cut. A take counts as changed when any of this differs.
+    struct SentTake: Codable, Equatable {
+        var segment: Int?
+        var segmentTake: Int?
+        var good: Bool
+        var trimEnd: Double?
+        var splits: [Double]?
+        var file: String?
+        var photo: String?
+        var product: String?
+    }
+
+    private func sentState(_ take: ReceivedTake) -> SentTake {
+        SentTake(segment: take.info.segment, segmentTake: take.info.segmentTake, good: take.info.good,
+                 trimEnd: take.info.trimEnd, splits: take.splits,
+                 file: take.info.good ? (take.goodPath ?? take.finalPath) : take.finalPath,
+                 photo: take.photoPath, product: take.productNote)
+    }
+
+    /// Per session: each take that has gone to Final Cut, as it was then (take id → state).
+    /// Kept on disk, so Resend and Append still know after the Mac app restarts.
+    @Published private(set) var lastSends: [String: [String: SentTake]] = {
+        guard let data = UserDefaults.standard.data(forKey: "roughCutLastSends"),
+              let saved = try? JSONDecoder().decode([String: [String: SentTake]].self, from: data) else { return [:] }
+        return saved
+    }()
+
+    private func recordSend(_ session: String, _ sent: [String: SentTake], append: Bool) {
+        lastSends[session] = append ? (lastSends[session] ?? [:]).merging(sent) { _, new in new } : sent
+        if let data = try? JSONEncoder().encode(lastSends) { UserDefaults.standard.set(data, forKey: "roughCutLastSends") }
+    }
+
+    /// The session already went to Final Cut at least once (the button then reads Resend).
+    func roughCutWasSent(_ session: String? = nil) -> Bool { !(lastSends[session ?? sessionName] ?? [:]).isEmpty }
+
+    /// Saved takes that are new or changed since what went to Final Cut. nil: nothing was sent yet.
+    func changedSinceLastSend(_ session: String? = nil) -> Set<UUID>? {
+        let session = session ?? sessionName
+        guard let sent = lastSends[session], !sent.isEmpty else { return nil }
+        let ready = takes.filter { $0.info.session == session && $0.saved && $0.finalPath != nil && $0.info.damaged != true }
+        return Set(ready.filter { sent[$0.id.uuidString] != sentState($0) }.map(\.id))
+    }
+
+    // MARK: - Set a take's segment
+
+    /// Segments she can move a take to: 1 up to one past the highest in the session.
+    func segmentChoices(for take: ReceivedTake) -> [Int] {
+        let highest = takes.filter { $0.info.session == take.info.session }.compactMap(\.info.segment).max() ?? 1
+        return Array(1...max(highest + 1, (take.info.segment ?? 0) + 1))
+    }
+
+    /// Moves a take to another segment (e.g. a take filmed as another try that was really the
+    /// next part). It becomes the last try of that segment. Keeper marks and splits stay with the
+    /// take, and the rough cut groups by the new segment. The file on disk keeps its name.
+    func setSegment(_ take: ReceivedTake, to segment: Int) {
+        guard let i = index(take.id), segment >= 1, takes[i].info.segment != segment else { return }
+        let tries = takes.filter { $0.id != take.id && $0.info.session == take.info.session && $0.info.segment == segment }
+        let next = (tries.compactMap(\.info.segmentTake).max() ?? 0) + 1
+        takes[i].info.segment = segment
+        takes[i].info.segmentTake = next
+        takes[i].segmentSetOnMac = true
+        persist()
+        fcpStatus = "\(takes[i].info.displayName) is now in segment \(segment). The rough cut follows it on the next send."
     }
 
     // MARK: - User actions
@@ -1258,6 +1346,10 @@ final class ReceiverModel: ObservableObject {
             // and the length it measured beats the phone's.
             if takes[i].info.damaged == true { info.damaged = true }
             if let measured = takes[i].measuredDuration { info.duration = measured }
+            if takes[i].segmentSetOnMac == true {
+                info.segment = takes[i].info.segment
+                info.segmentTake = takes[i].info.segmentTake
+            }
             let goodChanged = takes[i].info.good != info.good || takes[i].info.trimEnd != info.trimEnd
             takes[i].info = info
             if takes[i].saved {
@@ -1885,6 +1977,7 @@ extension ReceiverModel {
         UserDefaults.standard.set(renamedSessions, forKey: "renamedSessions")
         if let waiting = pendingImports.removeValue(forKey: old) { pendingImports[new] = waiting }
         if roughCutSent.remove(old) != nil { roughCutSent.insert(new) }
+        if let sent = lastSends.removeValue(forKey: old) { recordSend(new, sent, append: false) }
         sessionName = new
         UserDefaults.standard.set(new, forKey: "sessionName")
         broadcast(.session(name: new, nextTake: nextTakeNumber(for: new)))
