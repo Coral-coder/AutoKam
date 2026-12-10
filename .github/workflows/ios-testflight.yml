@@ -48,6 +48,10 @@ on:
       build:
         description: "Build number (leave empty for the next one)"
         required: false
+      platforms:
+        description: "both, ios or macos (macos with a build number re-sends the Mac app for that build)"
+        required: false
+        default: both
 
 permissions:
   contents: write
@@ -119,6 +123,9 @@ jobs:
       ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
       ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
       ASC: ${{ github.workspace }}/.github/scripts/asc.py
+      # The iPhone and Mac apps are built and uploaded here, one after the other, on this one
+      # machine (one runner, one setup, same version and build for both).
+      PLATFORMS: ${{ inputs.platforms || 'both' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -339,6 +346,7 @@ jobs:
       # ENABLE_DEBUG_DYLIB / ENABLE_PREVIEWS off: a device build that links the debug dylib
       # crashes at launch.
       - name: Archive
+        if: env.PLATFORMS != 'macos'
         run: |
           mkdir -p build
           archive() {
@@ -376,7 +384,8 @@ jobs:
           tail -60 build/xcodebuild.log
 
       - name: Upload to TestFlight
-        if: env.UPLOAD == 'true'
+        id: ios_upload
+        if: env.UPLOAD == 'true' && env.PLATFORMS != 'macos'
         run: |
           cat > build/ExportOptions.plist <<PLIST
           <?xml version="1.0" encoding="UTF-8"?>
@@ -401,7 +410,7 @@ jobs:
 
       # TestFlight crash reports need the symbols, and the archive is gone with the runner.
       - name: Keep dSYMs
-        if: env.UPLOAD == 'true'
+        if: env.UPLOAD == 'true' && env.PLATFORMS != 'macos'
         uses: actions/upload-artifact@v4
         with:
           name: ios-dSYMs-${{ env.VERSION }}-${{ env.BUILD_NUMBER }}
@@ -409,114 +418,20 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-      - name: Record the version and build
-        if: env.UPLOAD == 'true'
-        run: |
-          # On the branch that was built; a tag records on main.
-          branch="$GITHUB_REF_NAME"
-          if [ "$GITHUB_REF_TYPE" != "branch" ]; then branch=main; fi
-          git fetch origin "$branch"
-          git checkout -B "$branch" "origin/$branch"
-          if [ -z "$(git ls-files -- "$PROJECT/project.pbxproj" project.yml)" ]; then echo "No tracked project file to record the version in"; exit 0; fi
-          if [ -f "$PROJECT/project.pbxproj" ]; then
-            sed -i '' -E "s/^([[:space:]]*MARKETING_VERSION = )[^;]*;/\1$VERSION;/" "$PROJECT/project.pbxproj"
-            sed -i '' -E "s/^([[:space:]]*CURRENT_PROJECT_VERSION = )[^;]*;/\1$BUILD_NUMBER;/" "$PROJECT/project.pbxproj"
-          fi
-          if [ -f project.yml ]; then
-            sed -i '' -E "s/^([[:space:]]*MARKETING_VERSION: ).*/\1\"$VERSION\"/" project.yml
-            sed -i '' -E "s/^([[:space:]]*CURRENT_PROJECT_VERSION: ).*/\1\"$BUILD_NUMBER\"/" project.yml
-          fi
-          git ls-files -z -- "$PROJECT/project.pbxproj" project.yml | xargs -0 git add --
-          if git diff --cached --quiet; then exit 0; fi
-          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-            commit -m "TestFlight: $VERSION ($BUILD_NUMBER)"
-          git push origin "$branch"
-
-      - name: Remove keys
-        if: always()
-        run: |
-          rm -rf "$RUNNER_TEMP/asc" "$RUNNER_TEMP/signing.p12"
-          if [ -f "$RUNNER_TEMP/signing.keychain-db" ]; then security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true; fi
-
-  # The same app's macOS side (the receiver). It's one universal app record in App Store
-  # Connect, so the Mac build needs the macOS platform added to the app there once
-  # (App Store Connect → the app → Add Platform → macOS). Uses the iOS job's version and build.
-  upload-macos:
-    needs: [plan, upload]
-    if: needs.plan.outputs.build == 'true'
-    runs-on: macos-15
-    timeout-minutes: 60
-    defaults:
-      run:
-        working-directory: ${{ needs.plan.outputs.dir }}
-    env:
-      UPLOAD: ${{ needs.plan.outputs.upload }}
-      TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-      VERSION: ${{ needs.upload.outputs.version }}
-      BUILD_NUMBER: ${{ needs.upload.outputs.build }}
-    steps:
-      - uses: actions/checkout@v4
-
+      # The same app's macOS side (the receiver), on this same machine. It's one universal app
+      # record in App Store Connect, so the macOS platform must be added to the app there once
+      # (App Store Connect → the app → Add Platform → macOS).
       - name: Check for a macOS target
+        if: env.PLATFORMS != 'ios'
         run: |
-          if [ ! -f project.yml ] || ! grep -q macOS project.yml; then
-            echo "No macOS destination in project.yml; nothing to do."; echo "SKIP=true" >> "$GITHUB_ENV"
+          if [ -f project.yml ] && grep -q macOS project.yml; then
+            echo "MAC=true" >> "$GITHUB_ENV"
+          else
+            echo "No macOS destination in project.yml; nothing to do."
           fi
-
-      - name: Install the App Store Connect API key
-        if: env.SKIP != 'true'
-        env:
-          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
-        run: |
-          mkdir -p "$RUNNER_TEMP/asc"
-          printf '%s\n' "$ASC_KEY_P8" > "$RUNNER_TEMP/asc/AuthKey_$ASC_KEY_ID.p8"
-          chmod 600 "$RUNNER_TEMP/asc/AuthKey_$ASC_KEY_ID.p8"
-          echo "ASC_KEY_PATH=$RUNNER_TEMP/asc/AuthKey_$ASC_KEY_ID.p8" >> "$GITHUB_ENV"
-
-      - name: Select Xcode 26 or later
-        if: env.SKIP != 'true'
-        run: |
-          xcode=$(ls -d /Applications/Xcode_2[6-9]*.app /Applications/Xcode_[3-9][0-9]*.app 2>/dev/null | sort -V | tail -1)
-          sudo xcode-select -s "$xcode/Contents/Developer"
-          xcodebuild -version
-
-      - name: Generate the project
-        if: env.SKIP != 'true'
-        run: |
-          brew install --quiet xcodegen
-          xcodegen generate
-          project=$(ls -d *.xcodeproj | head -1)
-          echo "PROJECT=$project" >> "$GITHUB_ENV"
-          echo "SCHEME=${project%.xcodeproj}" >> "$GITHUB_ENV"
-
-      # Same as the iOS job: reuse the one development certificate from DEV_CERT_P12, so this
-      # job doesn't ask Apple for a new certificate every run (accounts have a small limit).
-      - name: Signing certificate
-        if: env.SKIP != 'true'
-        env:
-          DEV_CERT_P12: ${{ secrets.DEV_CERT_P12 }}
-          DEV_CERT_PASSWORD: ${{ secrets.DEV_CERT_PASSWORD }}
-        run: |
-          if [ -z "$DEV_CERT_P12" ]; then
-            echo "::warning::No DEV_CERT_P12 secret: Xcode will try to create a new development certificate"
-            exit 0
-          fi
-          keychain="$RUNNER_TEMP/signing.keychain-db"
-          keychain_password=$(openssl rand -hex 16)
-          printf '%s' "$DEV_CERT_P12" | base64 --decode > "$RUNNER_TEMP/signing.p12"
-          security create-keychain -p "$keychain_password" "$keychain"
-          security set-keychain-settings -lut 3600 "$keychain"
-          security unlock-keychain -p "$keychain_password" "$keychain"
-          security import "$RUNNER_TEMP/signing.p12" -k "$keychain" -P "$DEV_CERT_PASSWORD" \
-            -T /usr/bin/codesign -T /usr/bin/security
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" > /dev/null
-          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
-          rm -f "$RUNNER_TEMP/signing.p12"
 
       - name: Archive (macOS)
-        if: env.SKIP != 'true'
+        if: env.MAC == 'true'
         run: |
           mkdir -p build
           if ! xcodebuild -project "$PROJECT" -scheme "$SCHEME" -configuration Release \
@@ -539,7 +454,7 @@ jobs:
           tail -30 build/xcodebuild-macos.log
 
       - name: Upload to TestFlight (macOS)
-        if: env.SKIP != 'true' && env.UPLOAD == 'true'
+        if: env.MAC == 'true' && env.UPLOAD == 'true'
         run: |
           set -o pipefail
           cat > build/ExportOptions.plist <<PLIST
@@ -567,6 +482,30 @@ jobs:
             echo "::error::macOS export reported an error; see the log"; exit 1
           fi
           echo "### TestFlight (macOS): uploaded $VERSION ($BUILD_NUMBER)" >> "$GITHUB_STEP_SUMMARY"
+
+      # Recorded once the iPhone upload went through, even if the Mac side then failed.
+      - name: Record the version and build
+        if: ${{ !cancelled() && steps.ios_upload.outcome == 'success' }}
+        run: |
+          # On the branch that was built; a tag records on main.
+          branch="$GITHUB_REF_NAME"
+          if [ "$GITHUB_REF_TYPE" != "branch" ]; then branch=main; fi
+          git fetch origin "$branch"
+          git checkout -B "$branch" "origin/$branch"
+          if [ -z "$(git ls-files -- "$PROJECT/project.pbxproj" project.yml)" ]; then echo "No tracked project file to record the version in"; exit 0; fi
+          if [ -f "$PROJECT/project.pbxproj" ]; then
+            sed -i '' -E "s/^([[:space:]]*MARKETING_VERSION = )[^;]*;/\1$VERSION;/" "$PROJECT/project.pbxproj"
+            sed -i '' -E "s/^([[:space:]]*CURRENT_PROJECT_VERSION = )[^;]*;/\1$BUILD_NUMBER;/" "$PROJECT/project.pbxproj"
+          fi
+          if [ -f project.yml ]; then
+            sed -i '' -E "s/^([[:space:]]*MARKETING_VERSION: ).*/\1\"$VERSION\"/" project.yml
+            sed -i '' -E "s/^([[:space:]]*CURRENT_PROJECT_VERSION: ).*/\1\"$BUILD_NUMBER\"/" project.yml
+          fi
+          git ls-files -z -- "$PROJECT/project.pbxproj" project.yml | xargs -0 git add --
+          if git diff --cached --quiet; then exit 0; fi
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -m "TestFlight: $VERSION ($BUILD_NUMBER)"
+          git push origin "$branch"
 
       - name: Remove keys
         if: always()
