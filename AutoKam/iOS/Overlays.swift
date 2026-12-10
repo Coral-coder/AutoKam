@@ -278,14 +278,40 @@ enum PhoneMotion {
 
 /// How far the phone is tilted off level (roll), whichever way it's held.
 final class LevelMeter: ObservableObject {
-    /// Degrees off level; nil when the phone is lying flat and roll means nothing.
+    /// Degrees off level; nil when the phone is lying flat and roll means nothing, or while the
+    /// line is hidden during a take.
     @Published private(set) var degrees: Double?
     private let motion = PhoneMotion.shared
     private var smoothed: Double?
+    /// During a take: the line isn't drawn, the tilt is read 5 times a second, and the line
+    /// comes back only if the phone is turned to another side or tilts more than 3 degrees
+    /// from where it was when filming started.
+    private var hidden = false
+    private var reference: (side: Int, off: Double)?
 
+    /// Shows the line, reading the tilt 30 times a second.
     func start() {
-        guard motion.isDeviceMotionAvailable, !motion.isDeviceMotionActive else { return }
-        motion.deviceMotionUpdateInterval = 1.0 / 30
+        hidden = false
+        reference = nil
+        run(every: 1.0 / 30)
+    }
+
+    /// For takes: hides the line but keeps watching (5 a second) for the phone being moved.
+    func hideUntilMoved() {
+        hidden = true
+        reference = nil
+        smoothed = nil
+        if degrees != nil { degrees = nil }
+        run(every: 1.0 / 5)
+    }
+
+    private func run(every interval: TimeInterval) {
+        guard motion.isDeviceMotionAvailable else { return }
+        if motion.isDeviceMotionActive {
+            if abs(motion.deviceMotionUpdateInterval - interval) < 0.001 { return }
+            motion.stopDeviceMotionUpdates()
+        }
+        motion.deviceMotionUpdateInterval = interval
         motion.startDeviceMotionUpdates(to: .main) { [weak self] data, _ in
             // A reading already queued when the updates were stopped is dropped.
             guard let self, self.motion.isDeviceMotionActive, let g = data?.gravity else { return }
@@ -298,6 +324,17 @@ final class LevelMeter: ObservableObject {
             let angle = atan2(g.y, g.x) * 180 / .pi
             var off = angle.truncatingRemainder(dividingBy: 90)
             if off > 45 { off -= 90 } else if off < -45 { off += 90 }
+            if self.hidden {
+                let side = Int(((angle - off) / 90).rounded())
+                guard let reference = self.reference else {
+                    self.reference = (side, off)
+                    return
+                }
+                // Still where it was: keep the line off the screen.
+                guard side != reference.side || abs(off - reference.off) > 3 else { return }
+                self.start()
+                return
+            }
             let value = self.smoothed.map { $0 * 0.75 + off * 0.25 } ?? off
             self.smoothed = value
             if let current = self.degrees, abs(current - value) < 0.1 { return }
@@ -305,10 +342,12 @@ final class LevelMeter: ObservableObject {
         }
     }
 
-    /// Stops reading the tilt and takes the line off the screen (it would only show an old
-    /// reading). Used during takes and when the line is switched off.
+    /// Stops reading the tilt and takes the line off the screen. Used when the line is
+    /// switched off.
     func stop() {
         motion.stopDeviceMotionUpdates()
+        hidden = false
+        reference = nil
         smoothed = nil
         if degrees != nil { degrees = nil }
     }

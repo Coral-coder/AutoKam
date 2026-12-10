@@ -1681,7 +1681,7 @@ final class CameraAppModel: ObservableObject {
         meter.visible = settings.showVUMeter
         if old.showLevel != settings.showLevel {
             // The level line is off during takes either way (it starts again after).
-            if settings.showLevel && phase != .recording { level.start() } else if !settings.showLevel { level.stop() }
+            if !settings.showLevel { level.stop() } else if phase == .recording { level.hideUntilMoved() } else { level.start() }
         }
         if old.sendWhileFilming != settings.sendWhileFilming, phase == .recording, let take = currentTake {
             // Changed mid-take: send this take now, or hold everything until it stops.
@@ -1756,7 +1756,8 @@ final class CameraAppModel: ObservableObject {
         // Less for the phone to do while filming: live view at 5 a second, no level line,
         // and the sound meter 4 times a second.
         liveViewDuringTake.value = true
-        level.stop()
+        // The level line goes away while filming and comes back if the phone is moved.
+        if settings.showLevel { level.hideUntilMoved() }
         startMeter(every: 0.25)
         recordingStart = Date()
         meter.resetSilenceTimer()
