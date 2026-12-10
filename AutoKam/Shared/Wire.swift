@@ -242,6 +242,9 @@ enum Message: Codable {
     /// Mac → iPhone: whether the Mac wants her sound while filming (liveAudio). It does only
     /// while repeat-notice listening or voice commands are on. Older phones ignore it.
     case liveAudioWanted(on: Bool)
+    /// Mac → iPhone: Mac View on (true) or off (false). Off: the phone sends the Mac no pictures
+    /// at all (no live view, no picture copies, no close-ups). Older phones ignore it.
+    case macView(on: Bool)
 }
 
 enum VoiceCommand {

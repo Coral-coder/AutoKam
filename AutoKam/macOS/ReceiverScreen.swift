@@ -247,6 +247,10 @@ private struct PhonePane: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
+                Toggle("Mac View", isOn: $model.macView)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .help("Off: the iPhone sends this Mac no pictures at all, and no live picture shows here.")
                 Circle()
                     .fill(model.hasPhone ? Color.green : (model.listening ? Color.orange : Color.red))
                     .frame(width: 10, height: 10)
@@ -260,6 +264,7 @@ private struct PhonePane: View {
                     .foregroundStyle(.black)
             }
 
+            if model.macView {
             ZStack {
                 RoundedRectangle(cornerRadius: 14)
                     .fill(Color.black)
@@ -292,6 +297,17 @@ private struct PhonePane: View {
                 }
             }
             .frame(maxHeight: .infinity)
+            } else {
+                if let note = model.repeatNote {
+                    Label(note, systemImage: "arrow.uturn.backward.circle.fill")
+                        .font(.callout.weight(.semibold))
+                        .lineLimit(2)
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(Color.orange.opacity(0.9), in: Capsule())
+                        .foregroundStyle(.black)
+                }
+                Spacer(minLength: 0)
+            }
 
             controls
             MediaControlButtons(model: model)
@@ -826,13 +842,9 @@ private struct FinalCutBox: View {
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                FoldingBox("Listening while you film", id: "listening", summary: listeningSummary) {
-                    Toggle("Voice commands: \u{201C}cam next\u{201D}, \u{201C}cam restart\u{201D}, \u{201C}cam stop\u{201D}", isOn: $model.voiceCommands)
-                    Text(model.lastVoiceCommand ?? "Said to the camera instead of a hand sign: next part, redo this part, keep and stop. Works while the iPhone is connected to this Mac, and the words are left out of the captions.")
-                        .font(.caption).foregroundStyle(model.lastVoiceCommand == nil ? .secondary : .primary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Toggle("Point it out when you pause and say a line again (suggests a new take)", isOn: $model.noticeRepeats)
-                    Text("Listens on this Mac to a small copy of your voice while you film. It only suggests: the take keeps going until you give a hand sign.")
+                FoldingBox("Repeated lines", id: "listening", summary: listeningSummary) {
+                    Toggle("Point it out when a take has a line said twice after a pause", isOn: $model.noticeRepeats)
+                    Text("Read from the take's own captions once its file arrives on this Mac. Nothing listens while you film, and the phone sends no separate sound.")
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -860,10 +872,7 @@ private struct FinalCutBox: View {
     }
 
     private var listeningSummary: String {
-        var on: [String] = []
-        if model.voiceCommands { on.append("voice commands") }
-        if model.noticeRepeats { on.append("repeated lines") }
-        return on.isEmpty ? "Off" : on.joined(separator: ", ")
+        model.noticeRepeats ? "On" : "Off"
     }
 }
 #endif
@@ -882,7 +891,7 @@ private struct IngredientsBox: View {
         FoldingBox("Ingredients", id: "ingredients", summary: model.lookUpProducts ? "On · \(model.shopDomains.count) sites" : "Off") {
             VStack(alignment: .leading, spacing: 6) {
                 Toggle("Spot the product in each take and look up its ingredients", isOn: $model.lookUpProducts)
-                Text("Only when you present one (\u{201C}new product…\u{201D}, \u{201C}I\u{2019}ve got this…\u{201D}, or hold it up to the phone). It reads the barcode or the label and finds the product in INCIDecoder and Open Beauty Facts on its own \u{2014} no keys or accounts needed. While you film, this Mac does the looking (from the live view and sharp close-ups it asks the iPhone for), so the phone stays cool.")
+                Text("Only when you present one (\u{201C}new product…\u{201D}, \u{201C}I\u{2019}ve got this…\u{201D}, or hold it up to the phone). It reads the barcode or the label and finds the product in INCIDecoder and Open Beauty Facts on its own \u{2014} no keys or accounts needed. Nothing is looked for while you film: once a take's file arrives, this Mac reads frames from it (where you held something up or named it), so the phone sends no pictures for this.")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 DisclosureGroup(isExpanded: $showKeys) {

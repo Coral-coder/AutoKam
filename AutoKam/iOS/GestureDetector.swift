@@ -126,6 +126,28 @@ final class GestureDetector {
     private var lastHandSeen: CFTimeInterval = 0
     private var lastShownPoint: CGPoint?
 
+    /// A hand joint in the whole picture (Vision coordinates: 0–1, origin bottom-left).
+    private struct Joint {
+        var location: CGPoint
+        var confidence: Float
+    }
+    private typealias Joints = [VNHumanHandPoseObservation.JointName: Joint]
+
+    /// The part of the picture hands need to be read in: the gesture corner (with some room),
+    /// joined with the product box when showing something is looked for there. nil: the whole
+    /// picture (both-hands mode, no corner, or no product box). Vision coordinates.
+    var cropArea: CGRect? {
+        guard !requireBothHands, let zone else { return nil }
+        var area = zone.insetBy(dx: -0.06, dy: -0.06)
+        if detectShowing {
+            guard let productZone else { return nil }
+            area = area.union(productZone.insetBy(dx: -0.04, dy: -0.04))
+        }
+        area = area.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+        guard !area.isNull, area.width > 0.05, area.height > 0.05, area.width * area.height < 0.8 else { return nil }
+        return area
+    }
+
     private struct Sighting {
         var gesture: HandGesture
         var wrist: CGPoint
@@ -134,7 +156,10 @@ final class GestureDetector {
     private var anchor: CGPoint?       // where the hand was when this hold began
     private var frames = 0             // detections in this hold
 
-    func process(_ pixelBuffer: CVPixelBuffer, orientation: CGImagePropertyOrientation) {
+    /// `crop`: the picture is only that part of the whole (Vision coordinates), and
+    /// `wholeAspect` is the whole picture's width over height; points are put back in the whole.
+    func process(_ pixelBuffer: CVPixelBuffer, orientation: CGImagePropertyOrientation,
+                 crop: CGRect? = nil, wholeAspect: CGFloat? = nil) {
         guard enabled else { return }
         let now = CACurrentMediaTime()
         lock.lock()
@@ -157,19 +182,29 @@ final class GestureDetector {
             var shown: (point: CGPoint, scale: CGFloat)?
             var handSeen = false
             var debugLines: [String] = []
-            let aspect = height > 0 ? width / height : 1
-            if (try? handler.perform([request])) != nil, let hands = request.results {
+            let aspect = wholeAspect ?? (height > 0 ? width / height : 1)
+            if (try? handler.perform([request])) != nil, let observations = request.results {
+                let hands: [(joints: Joints, confidence: Float)] = observations.compactMap { observation in
+                    guard let points = try? observation.recognizedPoints(.all) else { return nil }
+                    var joints: Joints = [:]
+                    for (name, point) in points {
+                        var at = point.location
+                        if let crop { at = CGPoint(x: crop.minX + at.x * crop.width, y: crop.minY + at.y * crop.height) }
+                        joints[name] = Joint(location: at, confidence: point.confidence)
+                    }
+                    return (joints, observation.confidence)
+                }
                 var sightings: [Sighting] = []
                 var anyInZone = false
                 let zone = requireBothHands ? nil : self.zone
-                for hand in hands where hand.confidence >= 0.2 {
+                for (hand, confidence) in hands where confidence >= 0.2 {
                     handSeen = true
                     let t = tuning
                     let inZone = zone.map { Self.hand(hand, isIn: $0) } ?? true
                     if inZone && zone != nil { anyInZone = true }
                     if debug {
                         let place = zone == nil ? "" : (inZone ? "  [in corner]" : "  [outside corner]")
-                        debugLines.append(Self.describe(hand, aspect: aspect, t: t) + place)
+                        debugLines.append(Self.describe(hand, confidence: confidence, aspect: aspect, t: t) + place)
                     }
                     if inZone, let sighting = Self.classify(hand, aspect: aspect, t: t) {
                         if !disabled.contains(sighting.gesture) { sightings.append(sighting) }
@@ -319,7 +354,7 @@ final class GestureDetector {
 
     /// One hand's joints in square coordinates (x scaled by the aspect ratio), y pointing up.
     private struct Hand {
-        let points: [VNHumanHandPoseObservation.JointName: VNRecognizedPoint]
+        let points: Joints
         let aspect: CGFloat
         let t: GestureTuning
 
@@ -391,8 +426,7 @@ final class GestureDetector {
         }
     }
 
-    private static func classify(_ observation: VNHumanHandPoseObservation, aspect: CGFloat, t: GestureTuning) -> Sighting? {
-        guard let points = try? observation.recognizedPoints(.all) else { return nil }
+    private static func classify(_ points: Joints, aspect: CGFloat, t: GestureTuning) -> Sighting? {
         let h = Hand(points: points, aspect: aspect, t: t)
         guard let wrist = h.wrist, let scale = h.scale, scale > 0.02, let tilt = h.tilt else { return nil }
         let fingers = [h.index, h.middle, h.ring, h.little]
@@ -420,8 +454,7 @@ final class GestureDetector {
 
     /// The hand is in the gesture corner: its middle, wrist or middle knuckle is inside the box
     /// (with a little slack at the edges), so a hand only partly in the box still counts.
-    private static func hand(_ observation: VNHumanHandPoseObservation, isIn zone: CGRect) -> Bool {
-        guard let points = try? observation.recognizedPoints(.all) else { return false }
+    private static func hand(_ points: Joints, isIn zone: CGRect) -> Bool {
         let box = zone.insetBy(dx: -0.04, dy: -0.04)
         let seen = points.values.filter { $0.confidence >= 0.1 }
         guard !seen.isEmpty else { return false }
@@ -446,8 +479,7 @@ final class GestureDetector {
     }
 
     /// A one-line readout of what the phone sees, for Settings → Gestures → Show what it sees.
-    private static func describe(_ observation: VNHumanHandPoseObservation, aspect: CGFloat, t: GestureTuning) -> String {
-        guard let points = try? observation.recognizedPoints(.all) else { return "hand: no joints" }
+    private static func describe(_ points: Joints, confidence: Float, aspect: CGFloat, t: GestureTuning) -> String {
         let h = Hand(points: points, aspect: aspect, t: t)
         func mark(_ f: Finger) -> String {
             switch f {
@@ -458,10 +490,10 @@ final class GestureDetector {
             }
         }
         let tilt = h.tilt.map { String(format: "%.0f°", $0) } ?? "?"
-        let result = classify(observation, aspect: aspect, t: t).map { $0.gesture.emoji } ?? "—"
+        let result = classify(points, aspect: aspect, t: t).map { $0.gesture.emoji } ?? "—"
         return "I \(mark(h.index))  M \(mark(h.middle))  R \(mark(h.ring))  L \(mark(h.little))  "
             + "thumb \(h.thumbOut ? (h.thumbPointsUp ? "up" : "out") : "in")  tilt \(tilt)  "
-            + String(format: "conf %.2f", observation.confidence) + "  → \(result)"
+            + String(format: "conf %.2f", confidence) + "  → \(result)"
     }
 
     /// A shown object's point (square coordinates, y up) is inside the product box, with a little
@@ -472,12 +504,12 @@ final class GestureDetector {
         return zone.insetBy(dx: -0.03, dy: -0.03).contains(raw)
     }
 
-    private static func showingObject(_ observation: VNHumanHandPoseObservation, aspect: CGFloat) -> (point: CGPoint, scale: CGFloat)? {
-        guard let points = try? observation.recognizedPoints(.all), points.count >= 15 else { return nil }
+    private static func showingObject(_ points: Joints, aspect: CGFloat) -> (point: CGPoint, scale: CGFloat)? {
+        guard points.count >= 15 else { return nil }
         let all = Array(points.values)
         let hidden = all.filter { $0.confidence < 0.3 }.count
         guard hidden >= 5 else { return nil } // a clear, uncovered hand isn't showing anything
-        func sq(_ p: VNRecognizedPoint) -> CGPoint { CGPoint(x: p.location.x * aspect, y: p.location.y) }
+        func sq(_ p: Joint) -> CGPoint { CGPoint(x: p.location.x * aspect, y: p.location.y) }
         guard let wrist = points[.wrist], wrist.confidence >= 0.3 else { return nil }
         let knuckles = [VNHumanHandPoseObservation.JointName.indexMCP, .middleMCP, .ringMCP, .littleMCP]
             .compactMap { points[$0] }

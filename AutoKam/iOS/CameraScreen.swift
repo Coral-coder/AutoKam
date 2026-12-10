@@ -277,13 +277,11 @@ struct CameraScreen: View {
             }
             if let line = model.repeatNotice {
                 VStack(spacing: 4) {
-                    Label("You said that again", systemImage: "arrow.uturn.backward.circle.fill")
+                    Label("The last take has a line said twice", systemImage: "arrow.uturn.backward.circle.fill")
                         .font(.headline)
                     Text("\u{201C}\(line)\u{201D}")
                         .font(.footnote)
                         .lineLimit(2)
-                    Text("\(model.gesture(for: .start).emoji) for a fresh try at this part")
-                        .font(.footnote.weight(.semibold))
                 }
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 14).padding(.vertical, 10)

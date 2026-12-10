@@ -591,10 +591,14 @@ final class CameraAppModel: ObservableObject {
         set { _macLiveViewFPS.value = newValue }
     }
     private let _macLiveViewFPS = Guarded<Double>(-1)
+    /// Mac View is on at the Mac (Message.macView). Off: no pictures of any kind go to the Mac.
+    /// Read on the camera queue.
+    private let _macViewOn = Guarded(true)
+    /// Pictures may go to the Mac: "Send live view" is on here and Mac View is on at the Mac.
+    /// Either one off means none at all: no live view, no picture copies, no close-ups.
+    private var picturesToMac: Bool { previewEnabled && _macViewOn.value }
     /// A take is being filmed: the live view drops to 5 a second (read on the camera queue).
     private let liveViewDuringTake = Guarded(false)
-    /// The Mac wants her sound during takes (Message.liveAudioWanted). Off until it says so.
-    private var macWantsLiveAudio = false
     /// How much of the take was sent while filming before "Send to the Mac while filming" was
     /// turned off partway through it.
     private var pausedLiveSent: Int64 = 0
@@ -615,7 +619,6 @@ final class CameraAppModel: ObservableObject {
     private var macStartedBox = false
     private var macFocusAt: CGPoint?
     /// Her voice, copied small for the Mac to listen to while filming.
-    private let audioFeed = AudioFeed()
     /// "You said that line again", from the Mac.
     @Published private(set) var repeatNotice: String?
     /// Set while notes from the Mac are being saved, so they aren't sent straight back.
@@ -735,7 +738,6 @@ final class CameraAppModel: ObservableObject {
             self?.checkWarnings()
             self?.refreshAutoFocusTarget()
             self?.sendStatus()
-            self?.listenBetweenTakes()
         }
         startMeter(every: 1.0 / 10)
     }
@@ -929,134 +931,32 @@ final class CameraAppModel: ObservableObject {
         guard manualFocusPoint == nil else { return } // a tapped focus point wins
         if let framePoint {
             let wasShowing = objectFocusPoint != nil
-            // She's just held something up while recording: grab a close-up of it for the Mac
-            // to identify (on the next frame).
+            // Focus on what she's holding up. Nothing is sent to identify it: the Mac finds the
+            // product from the take's file once it arrives.
             shownFramePoint = framePoint
             showingAt = framePoint
-            if !wasShowing { macStartedBox = false; startProductBox() }
             let devicePoint = camera.devicePoint(forFramePoint: framePoint)
             objectFocusPoint = devicePoint
             camera.focus(at: devicePoint)
             refreshAutoFocusTarget()
-            placeProductBox()
             if !wasShowing, hand.progress != nil { hand.progress = nil }
         } else if objectFocusPoint != nil {
             objectFocusPoint = nil
-            endProductBox()
             camera.focus(at: nil) // back to following her face
             lastFaceAt = .distantPast
             refreshAutoFocusTarget()
         }
     }
 
-    // MARK: Product box (experimental)
-
-    /// She's just held something up: draw the box (pink) and send the Mac close-ups until it
-    /// knows what it is.
-    private func startProductBox() {
-        shotsSent = 0
-        foundProduct = nil
-        productBox = ProductBox(rect: .zero, name: nil, confidence: 0)
-        requestShot()
-        shotTimer?.invalidate()
-        shotTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in self?.requestShot() }
-    }
-
-    /// A close-up of what she's holding goes to the Mac on the next frame.
-    private func requestShot() {
-        guard let point = shownFramePoint, link.hasReadyPeer, heatLevel < 2 else { return }
-        if (productBox?.confidence ?? 0) >= 0.9 || shotsSent >= 8 {
-            shotTimer?.invalidate()
-            shotTimer = nil
-            return
-        }
-        // A Mac that finds the product itself asks for close-ups when it wants them.
-        guard Date().timeIntervalSince(macCloseUpAt) > 3 else { return }
-        shotsSent += 1
-        queueShot(at: point, rect: nil)
-    }
-
-    private func queueShot(at point: CGPoint, rect: CGRect?) {
-        if phase == .recording, let take = currentTake, let start = recordingStart {
-            pendingShot = (point, take.id, Date().timeIntervalSince(start), rect)
-        } else {
-            pendingShot = (point, idleShotID, -1, rect)
-        }
-    }
-
-    /// The Mac found the product (or a barcode) in the live view: draw its box and focus on it.
-    /// nil: nothing there any more.
-    private func macProductAt(_ rect: CGRect?) {
-        guard settings.showProductBox || rect == nil else { return }
-        if let rect {
-            if productBox == nil {
-                productBox = ProductBox(rect: .zero, name: nil, confidence: 0)
-                macStartedBox = true
-            }
-            productFound(rect)
-            let center = CGPoint(x: rect.midX, y: rect.midY)
-            // Focus on it, unless she tapped a focus point; move the focus only when it moved.
-            if manualFocusPoint == nil, macFocusAt.map({ hypot($0.x - center.x, $0.y - center.y) > 0.08 }) ?? true {
-                macFocusAt = center
-                let device = camera.devicePoint(forFramePoint: center)
-                objectFocusPoint = device
-                camera.focus(at: device)
-                refreshAutoFocusTarget()
-            }
-        } else if macStartedBox, shownFramePoint == nil {
-            macStartedBox = false
-            macFocusAt = nil
-            endProductBox()
-            if objectFocusPoint != nil, manualFocusPoint == nil {
-                objectFocusPoint = nil
-                camera.focus(at: nil) // back to following her face
-                lastFaceAt = .distantPast
-                refreshAutoFocusTarget()
-            }
-        }
-    }
-
-    /// The Mac says she just went back and said a line again.
+    /// The Mac found a line said twice in the take it just received (it reads the take's file
+    /// once it arrives, so this comes after the take).
     private func showRepeat(_ line: String) {
-        guard phase == .recording else { return }
         repeatWork?.cancel()
         repeatNotice = line
         flash(.orange)
         let work = DispatchWorkItem { [weak self] in self?.repeatNotice = nil }
         repeatWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: work)
-    }
-
-    private func placeProductBox() {
-        // Once the product itself has been found, its own box is drawn instead.
-        if let found = foundProduct, Date().timeIntervalSince(found.at) < 1.5 { return }
-        guard productBox != nil, let object = objectFocusPoint, let layer = previewLayer else { return }
-        let p = layer.layerPointConverted(fromCaptureDevicePoint: object)
-        let side = min(layer.bounds.width, layer.bounds.height) * 0.42
-        productBox?.rect = CGRect(x: p.x - side / 2, y: p.y - side / 2, width: side, height: side)
-    }
-
-    private func endProductBox() {
-        shotTimer?.invalidate()
-        shotTimer = nil
-        shownFramePoint = nil
-        showingAt = nil
-        foundProduct = nil
-        productBox = nil
-    }
-
-    /// The product was found at `rect` (upright frame, 0–1, origin top-left): draw the box
-    /// around it on screen.
-    private func productFound(_ rect: CGRect) {
-        guard productBox != nil, let layer = previewLayer else { return }
-        foundProduct = (rect, Date())
-        let corners = [CGPoint(x: rect.minX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.maxY)].map {
-            layer.layerPointConverted(fromCaptureDevicePoint: camera.devicePoint(forFramePoint: $0))
-        }
-        let screen = CGRect(x: min(corners[0].x, corners[1].x), y: min(corners[0].y, corners[1].y),
-                            width: abs(corners[0].x - corners[1].x), height: abs(corners[0].y - corners[1].y))
-        guard screen.width > 8, screen.height > 8 else { return }
-        productBox?.rect = screen
     }
 
     /// The camera reports faces with every frame (up to 60 a second); the focus box only
@@ -1335,8 +1235,6 @@ final class CameraAppModel: ObservableObject {
         // Between takes: the level line and the full-rate sound meter come back.
         if settings.showLevel { level.start() }
         if self.started { startMeter(every: 1.0 / 10) }
-        audioFeed.stop()
-        idleListening = false
         repeatWork?.cancel()
         repeatNotice = nil
         camera.stopTake { [weak self] result in
@@ -1454,22 +1352,13 @@ final class CameraAppModel: ObservableObject {
         camera.frameHandler = { [weak self] sampleBuffer, orientation in
             self?.processFrame(sampleBuffer, orientation: orientation)
         }
-        let feed = audioFeed
-        camera.audioHandler = { sampleBuffer in feed.append(sampleBuffer) }
-        feed.ready = { [link] in link.hasReadyPeer }
-        feed.send = { [link] id, pcm in
-            guard link.hasReadyPeer else { return }
-            link.send(.liveAudio(id: id, rate: Int(AudioFeed.rate)), payload: pcm)
-        }
         link.onMessage = { [weak self] message, payload in
             self?.handle(message, payload)
         }
         link.onConnected = { [weak self] in
-            // A newly connected Mac says what it wants: until then the phone's own live view
-            // and no sound during takes.
+            // A newly connected Mac says what it wants: until then the phone's own live view.
             self?.macLiveViewFPS = -1
-            self?.macWantsLiveAudio = false
-            self?.updateTakeFeed()
+            self?._macViewOn.value = true
             self?.didConnect()
             // A Mac that doesn't say which version it is within a few seconds is an old one.
             self?.macRevision = nil
@@ -1750,9 +1639,6 @@ final class CameraAppModel: ObservableObject {
         pausedLiveSent = 0
         camera.startTake(fileURL: store.fileURL(for: info.id), config: config)
         startLiveSend(info.id)
-        // Her sound goes to the Mac during the take only when the Mac wants it.
-        idleListening = false
-        if takeWantsSound { audioFeed.start(info.id) } else { audioFeed.stop() }
         // Less for the phone to do while filming: live view at 5 a second, no level line,
         // and the sound meter 4 times a second.
         liveViewDuringTake.value = true
@@ -1819,7 +1705,8 @@ final class CameraAppModel: ObservableObject {
         pictureBusy = true
         let marked = whiteSpotForCheck
         let lookForFlags = flagsForCheck
-        let toMac = link.hasReadyPeer && macPicture.ask()
+        // With pictures to the Mac off, the phone reads its own small copy and sends nothing.
+        let toMac = link.hasReadyPeer && picturesToMac && macPicture.ask()
         let phoneLink = link
         pictureQueue.async { [weak self] in
             guard let self else { return }
@@ -1990,6 +1877,29 @@ final class CameraAppModel: ObservableObject {
     /// A copy about 1280 px across: for ordinary 8-bit video, scaled by VideoToolbox in the
     /// same format; for HDR, an 8-bit copy drawn on the GPU. Only asked for when hand or face
     /// reading will use it.
+    /// Just the `crop` part of the upright picture (Vision coordinates, origin bottom-left), at
+    /// most 640 pixels on its longest side, upright, and the whole picture's width over height.
+    private func handCrop(_ pixelBuffer: CVPixelBuffer, orientation: CGImagePropertyOrientation,
+                          crop: CGRect) -> (buffer: CVPixelBuffer, aspect: CGFloat)? {
+        let upright = CIImage(cvPixelBuffer: pixelBuffer).oriented(orientation)
+        let whole = upright.extent
+        guard whole.width > 0, whole.height > 0 else { return nil }
+        let part = CGRect(x: whole.minX + crop.minX * whole.width, y: whole.minY + crop.minY * whole.height,
+                          width: crop.width * whole.width, height: crop.height * whole.height).integral
+        let scale = min(1, 640 / max(part.width, part.height, 1))
+        let outW = max(2, Int(part.width * scale)), outH = max(2, Int(part.height * scale))
+        var out: CVPixelBuffer?
+        let attributes = [kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any]()] as CFDictionary
+        guard CVPixelBufferCreate(nil, outW, outH, kCVPixelFormatType_32BGRA, attributes, &out) == kCVReturnSuccess,
+              let out else { return nil }
+        let image = upright.cropped(to: part)
+            .transformed(by: CGAffineTransform(translationX: -part.minX, y: -part.minY))
+            .transformed(by: CGAffineTransform(scaleX: CGFloat(outW) / part.width, y: CGFloat(outH) / part.height))
+        visionContext.render(image, to: out, bounds: CGRect(x: 0, y: 0, width: outW, height: outH),
+                             colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+        return (out, whole.width / whole.height)
+    }
+
     private func visionBuffer(_ pixelBuffer: CVPixelBuffer) -> CVPixelBuffer? {
         let format = CVPixelBufferGetPixelFormatType(pixelBuffer)
         if format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange || format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange {
@@ -2102,25 +2012,23 @@ final class CameraAppModel: ObservableObject {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         // Hand and face reading get an ordinary 8-bit picture (HDR frames are 10-bit). With
         // nothing due, no copy is made.
-        let wantsHands = gestures.wantsFrame()
+        var wantsHands = gestures.wantsFrame()
         let wantsFace = faceCheckDue()
+        // Hands are read only inside the gesture box (and the product box, when that's looked
+        // at too): just that part of the picture is copied for Vision.
+        if wantsHands, let crop = gestures.cropArea, let part = handCrop(pixelBuffer, orientation: orientation, crop: crop) {
+            gestures.process(part.buffer, orientation: .up, crop: crop, wholeAspect: part.aspect)
+            wantsHands = false
+        }
         if wantsHands || wantsFace, let seeing = visionBuffer(pixelBuffer) {
             if wantsHands { gestures.process(seeing, orientation: orientation) }
             if wantsFace { checkFace(seeing, orientation: orientation) }
         }
         checkPicture(pixelBuffer)
-        if let shot = _pendingShot.exchange(nil) {
-            let link = self.link
-            let product = shot.rect ?? foundProduct.flatMap { Date().timeIntervalSince($0.at) < 2 ? $0.rect : nil }
-            previewEncoder.encodeCloseUp(pixelBuffer, orientation: orientation, center: shot.point,
-                                         area: productArea, product: product) { jpeg in
-                link.send(.productShot(id: shot.take, at: shot.at), payload: jpeg)
-            }
-        }
         // Live view only while the Mac has a use for it (its window is on screen, or it's
         // looking for products); a hidden window gets nothing, so nothing is encoded or sent.
         let macCap = macLiveViewFPS
-        if previewEnabled && macCap != 0 && link.hasReadyPeer {
+        if picturesToMac && macCap != 0 && link.hasReadyPeer {
             let link = self.link
             var fps = previewFPS
             if macCap > 0 { fps = min(fps, macCap) }
@@ -2160,30 +2068,6 @@ final class CameraAppModel: ObservableObject {
 
     /// She's watching a take on the phone: a hand in front of the camera does nothing then.
     @Published var watchingTake = false
-
-    /// The Mac listens for "cam next / restart / stop"; it needs her sound between takes too.
-    private var macWantsVoice = false
-    private var idleListening = false
-
-    /// During a take, her sound goes to the Mac while it wants it: for hearing a line said
-    /// twice (liveAudioWanted) or for "cam next / restart / stop" (voice commands).
-    private var takeWantsSound: Bool { macWantsLiveAudio || macWantsVoice }
-
-    /// What the Mac wants changed mid-take: start or stop sending her sound.
-    private func updateTakeFeed() {
-        guard phase == .recording, let take = currentTake else { return }
-        if takeWantsSound { audioFeed.start(take.id) } else { audioFeed.stop() }
-    }
-
-    /// Between takes, send the Mac her sound while it listens for voice commands (and only
-    /// while it's connected). During a take, see takeWantsSound.
-    private func listenBetweenTakes() {
-        guard phase != .recording else { idleListening = false; return }
-        let want = macWantsVoice && link.hasReadyPeer && heatLevel < 3
-        guard want != idleListening else { return }
-        idleListening = want
-        if want { audioFeed.start(VoiceCommand.idle) } else { audioFeed.stop() }
-    }
 
     /// "Cam next", "cam restart", "cam stop", heard on the Mac: the same as the hand sign.
     private func voiceCommand(_ command: String, take: UUID?, at: Double) {
@@ -2277,21 +2161,20 @@ final class CameraAppModel: ObservableObject {
                 productBox?.name = name
                 productBox?.confidence = confidence
             }
-        case let .productAt(rect):
-            macProductAt(CGRect(wire: rect))
-        case let .closeUp(rect):
-            guard let area = CGRect(wire: rect), heatLevel < 2 else { break }
-            macCloseUpAt = Date()
-            queueShot(at: CGPoint(x: area.midX, y: area.midY), rect: area)
+        case .productAt:
+            // Products are found on the Mac from the take's file, not live: nothing to draw.
+            break
+        case .closeUp:
+            // No live product finding: the Mac reads the product from the take's file.
+            break
         case let .repeatNotice(line):
             showRepeat(line)
-        case let .voiceCommands(on):
-            macWantsVoice = on
-            listenBetweenTakes()
-            updateTakeFeed()
-        case let .liveAudioWanted(on):
-            macWantsLiveAudio = on
-            updateTakeFeed()
+        case .voiceCommands, .liveAudioWanted:
+            // No separate sound goes to the Mac: it transcribes the take's own file once it
+            // arrives. Older Macs still ask; the answer is always no.
+            break
+        case let .macView(on):
+            _macViewOn.value = on
         case let .takeGood(id, good):
             setGood(id, good, fromMac: true)
         case let .voiceAction(command, take, at):
