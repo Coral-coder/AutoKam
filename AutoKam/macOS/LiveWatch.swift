@@ -30,6 +30,9 @@ final class LiveProductWatcher {
     var zone: CGRect?
     /// Stop asking for close-ups: the product is known.
     var identified = false
+    /// The phone is filming: no barcode scans of the product box then (each one is a full-size
+    /// picture the phone has to make).
+    var recording = false
 
     /// The box to draw on the phone (nil: nothing there any more).
     var onRect: ((CGRect?) -> Void)?
@@ -45,7 +48,6 @@ final class LiveProductWatcher {
     private var lastLook = 0.0
     private var present = false
     private var sentRect: CGRect?
-    private var sentAt = 0.0
     private var lastCloseUp = 0.0
     private var closeUps = 0
     private var missing = 0
@@ -87,10 +89,10 @@ final class LiveProductWatcher {
         if let rect {
             missing = 0
             if !present { present = true; fresh() }
+            // Only when it moved or changed size: the phone keeps the last box it was given.
             let moved = sentRect.map { abs($0.midX - rect.midX) + abs($0.midY - rect.midY) + abs($0.width - rect.width) > 0.03 } ?? true
-            if moved || now - sentAt > 1 {
+            if moved {
                 sentRect = rect
-                sentAt = now
                 onRect?(rect)
             }
             if !identified, closeUps < 8, now - lastCloseUp >= 1.5 {
@@ -105,9 +107,9 @@ final class LiveProductWatcher {
                 sentRect = nil
                 onRect?(nil)
             }
-            // Nothing in hand: every few seconds, a sharp look at the product box in case a
-            // barcode is there that the small live view can't read.
-            if !present, showing == nil, let zone, now - lastScan >= 3 {
+            // Nothing in hand and not filming: every 10 seconds, a sharp look at the product box
+            // in case a barcode is there that the small live view can't read.
+            if !present, showing == nil, !recording, let zone, now - lastScan >= 10 {
                 lastScan = now
                 onScan?(zone)
             }

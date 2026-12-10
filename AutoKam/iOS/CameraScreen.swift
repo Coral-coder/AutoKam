@@ -25,6 +25,15 @@ struct CameraPreview: UIViewRepresentable {
     func updateUIView(_ uiView: PreviewUIView, context: Context) {}
 }
 
+/// Shows what's in HandState and redraws only its own content when that changes (up to 4
+/// times a second), not the whole camera screen.
+struct HandReader<Content: View>: View {
+    @ObservedObject var hand: HandState
+    @ViewBuilder var content: (HandState) -> Content
+
+    var body: some View { content(hand) }
+}
+
 struct CameraScreen: View {
     @ObservedObject var model: CameraAppModel
     @ObservedObject var link: PhoneLink
@@ -36,6 +45,11 @@ struct CameraScreen: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
+            // The iPhone's own buttons start and stop filming (touches pass through it).
+            CaptureButtons(enabled: model.cameraReady) { model.mediaControl(.playPause) }
+            // A Bluetooth remote or keyboard: Left redoes the take, Right goes to the next part,
+            // Return starts and stops (touches pass through it; text fields still get keys).
+            KeyRemote { model.mediaControl($0) }
             CameraPreview(session: model.camera.session) { layer in
                 model.attachPreview(layer)
             }
@@ -114,8 +128,10 @@ struct CameraScreen: View {
             }
 
             if let zone = model.zoneScreenRect {
-                GestureZone(rect: zone, active: model.handInZone || model.gestureProgress != nil) { newRect in
-                    model.setZone(newRect)
+                HandReader(hand: model.hand) { hand in
+                    GestureZone(rect: zone, active: hand.inZone || hand.progress != nil) { newRect in
+                        model.setZone(newRect)
+                    }
                 }
                 .ignoresSafeArea()
             }
@@ -195,7 +211,7 @@ struct CameraScreen: View {
                     .foregroundStyle(.white)
             }
             HStack(spacing: 6) {
-                if model.settings.showMicChip { MicChip(meter: model.meter) }
+                if model.settings.showMicChip { MicChip(mic: model.meter.route) }
                 if model.settings.showStorage, let storage = model.storage {
                     Label("\(StorageText.size(storage.freeBytes)) \u{00B7} \(StorageText.time(storage.secondsLeft))", systemImage: "internaldrive")
                         .font(.caption.weight(.semibold).monospacedDigit())
@@ -306,21 +322,25 @@ struct CameraScreen: View {
                 countdownView
                 Spacer()
             }
-            if model.recognized == nil, let seen = model.gestureProgress {
-                // Seen — hold it a beat. Appears the instant the phone spots the hand.
-                ZStack {
-                    Circle()
-                        .stroke(Color.white.opacity(0.25), lineWidth: 8)
-                    Circle()
-                        .trim(from: 0, to: CGFloat(seen.progress))
-                        .stroke(Color.green, style: StrokeStyle(lineWidth: 8, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                    Text(model.settings.gestureMode == .bothHands ? seen.gesture.emoji + seen.gesture.emoji : seen.gesture.emoji)
-                        .font(.system(size: model.settings.gestureMode == .bothHands ? 44 : 64))
+            if model.recognized == nil {
+                HandReader(hand: model.hand) { hand in
+                    if let seen = hand.progress {
+                        // Seen — hold it a beat. Appears the instant the phone spots the hand.
+                        ZStack {
+                            Circle()
+                                .stroke(Color.white.opacity(0.25), lineWidth: 8)
+                            Circle()
+                                .trim(from: 0, to: CGFloat(seen.progress))
+                                .stroke(Color.green, style: StrokeStyle(lineWidth: 8, lineCap: .round))
+                                .rotationEffect(.degrees(-90))
+                            Text(model.settings.gestureMode == .bothHands ? seen.gesture.emoji + seen.gesture.emoji : seen.gesture.emoji)
+                                .font(.system(size: model.settings.gestureMode == .bothHands ? 44 : 64))
+                        }
+                        .frame(width: 130, height: 130)
+                        .background(Color.black.opacity(0.55), in: Circle())
+                        .transition(.opacity)
+                    }
                 }
-                .frame(width: 130, height: 130)
-                .background(.ultraThinMaterial, in: Circle())
-                .transition(.opacity)
             }
             if let recognized = model.recognized {
                 VStack(spacing: 4) {
@@ -336,7 +356,7 @@ struct CameraScreen: View {
                         .foregroundStyle(.white)
                 }
                 .padding(.horizontal, 28).padding(.vertical, 16)
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 28))
+                .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 28))
                 .transition(.scale(scale: 0.6).combined(with: .opacity))
                 .id(recognized.id)
             }
@@ -381,7 +401,7 @@ struct CameraScreen: View {
             Text(toast.text)
                 .font(.headline)
                 .padding(.horizontal, 16).padding(.vertical, 10)
-                .background(.ultraThinMaterial, in: Capsule())
+                .background(Color.black.opacity(0.55), in: Capsule())
                 .foregroundStyle(toast.color)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
         }
@@ -399,7 +419,7 @@ struct CameraScreen: View {
             }
             .font(.footnote.weight(.semibold))
             .padding(.horizontal, 12).padding(.vertical, 8)
-            .background(.ultraThinMaterial, in: Capsule())
+            .background(Color.black.opacity(0.55), in: Capsule())
         }
         .foregroundStyle(.white)
         .disabled(model.phase != .idle)
@@ -417,7 +437,7 @@ struct CameraScreen: View {
                 }
                 .font(.footnote.weight(.semibold))
                 .padding(.horizontal, 12).padding(.vertical, 8)
-                .background(.ultraThinMaterial, in: Capsule())
+                .background(Color.black.opacity(0.55), in: Capsule())
             }
             .foregroundStyle(.white)
 
@@ -427,7 +447,7 @@ struct CameraScreen: View {
                 Image(systemName: "questionmark.circle")
                     .font(.title3)
                     .padding(6)
-                    .background(.ultraThinMaterial, in: Circle())
+                    .background(Color.black.opacity(0.55), in: Circle())
             }
             .foregroundStyle(.white)
 
@@ -459,7 +479,7 @@ struct CameraScreen: View {
             }
             .foregroundStyle(.white)
             .padding(.horizontal, 12).padding(.vertical, 8)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+            .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 12))
         }
     }
 
@@ -486,63 +506,66 @@ struct CameraScreen: View {
     /// and the Mac), with what it does right now. Tap to pause hand signs.
     private var gestureStrip: some View {
         Button { model.toggleGestures() } label: {
-            if model.settings.gesturesEnabled, model.settings.cheatSheetIconsOnly {
-                let signs = HandGesture.allCases.filter { model.isGestureOn($0) }
-                let emoji: CGFloat = [26, 40, 54][min(model.settings.cheatSheetSize, 2)]
-                HStack(spacing: 8) {
-                    ForEach(signs, id: \.self) { gesture in
-                        let active = model.gestureProgress?.gesture == gesture
-                        ZStack {
-                            Circle().fill(model.action(for: gesture).tint.opacity(active ? 1 : 0.85))
-                            Circle()
-                                .trim(from: 0, to: CGFloat(active ? (model.gestureProgress?.progress ?? 0) : 0))
-                                .stroke(Color.white, style: StrokeStyle(lineWidth: 4, lineCap: .round))
-                                .rotationEffect(.degrees(-90))
-                            Text(gesture.emoji).font(.system(size: emoji))
-                        }
-                        .frame(width: emoji * 1.6, height: emoji * 1.6)
-                        .accessibilityLabel(label(for: gesture))
-                    }
-                }
-            } else if model.settings.gesturesEnabled {
-                let signs = HandGesture.allCases.filter { model.isGestureOn($0) }
-                let big = model.settings.cheatSheetSize
-                let columns = big > 0 ? 1 : (signs.count > 2 ? 2 : max(signs.count, 1))
-                let emoji: CGFloat = [15, 30, 44][min(big, 2)]
-                let ringSize: CGFloat = [28, 46, 64][min(big, 2)]
-                let labelFont: Font = [Font.caption.weight(.bold), .title3.weight(.bold), .title.weight(.heavy)][min(big, 2)]
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: columns), spacing: 6) {
-                    ForEach(signs, id: \.self) { gesture in
-                        let action = model.action(for: gesture)
-                        let active = model.gestureProgress?.gesture == gesture
-                        HStack(spacing: 6) {
+            // Only this redraws as a sign is held (HandState), not the whole screen.
+            HandReader(hand: model.hand) { hand in
+                if model.settings.gesturesEnabled, model.settings.cheatSheetIconsOnly {
+                    let signs = HandGesture.allCases.filter { model.isGestureOn($0) }
+                    let emoji: CGFloat = [26, 40, 54][min(model.settings.cheatSheetSize, 2)]
+                    HStack(spacing: 8) {
+                        ForEach(signs, id: \.self) { gesture in
+                            let active = hand.progress?.gesture == gesture
                             ZStack {
+                                Circle().fill(model.action(for: gesture).tint.opacity(active ? 1 : 0.85))
                                 Circle()
-                                    .trim(from: 0, to: CGFloat(active ? (model.gestureProgress?.progress ?? 0) : 0))
-                                    .stroke(Color.white, style: StrokeStyle(lineWidth: big > 0 ? 4 : 3, lineCap: .round))
+                                    .trim(from: 0, to: CGFloat(active ? (hand.progress?.progress ?? 0) : 0))
+                                    .stroke(Color.white, style: StrokeStyle(lineWidth: 4, lineCap: .round))
                                     .rotationEffect(.degrees(-90))
-                                    .frame(width: ringSize, height: ringSize)
-                                Text(model.settings.gestureMode == .bothHands ? gesture.emoji + gesture.emoji : gesture.emoji)
-                                    .font(.system(size: active ? emoji * 1.15 : emoji))
+                                Text(gesture.emoji).font(.system(size: emoji))
                             }
-                            Text(label(for: gesture))
-                                .font(labelFont)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.7)
-                            Spacer(minLength: 0)
+                            .frame(width: emoji * 1.6, height: emoji * 1.6)
+                            .accessibilityLabel(label(for: gesture))
                         }
-                        .padding(.horizontal, big > 0 ? 12 : 8).padding(.vertical, big > 0 ? 5 : 3)
-                        .background(action.tint.opacity(active ? 1 : 0.85), in: Capsule())
-                        .overlay(Capsule().stroke(Color.white.opacity(active ? 0.9 : 0), lineWidth: 2))
                     }
+                } else if model.settings.gesturesEnabled {
+                    let signs = HandGesture.allCases.filter { model.isGestureOn($0) }
+                    let big = model.settings.cheatSheetSize
+                    let columns = big > 0 ? 1 : (signs.count > 2 ? 2 : max(signs.count, 1))
+                    let emoji: CGFloat = [15, 30, 44][min(big, 2)]
+                    let ringSize: CGFloat = [28, 46, 64][min(big, 2)]
+                    let labelFont: Font = [Font.caption.weight(.bold), .title3.weight(.bold), .title.weight(.heavy)][min(big, 2)]
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: columns), spacing: 6) {
+                        ForEach(signs, id: \.self) { gesture in
+                            let action = model.action(for: gesture)
+                            let active = hand.progress?.gesture == gesture
+                            HStack(spacing: 6) {
+                                ZStack {
+                                    Circle()
+                                        .trim(from: 0, to: CGFloat(active ? (hand.progress?.progress ?? 0) : 0))
+                                        .stroke(Color.white, style: StrokeStyle(lineWidth: big > 0 ? 4 : 3, lineCap: .round))
+                                        .rotationEffect(.degrees(-90))
+                                        .frame(width: ringSize, height: ringSize)
+                                    Text(model.settings.gestureMode == .bothHands ? gesture.emoji + gesture.emoji : gesture.emoji)
+                                        .font(.system(size: active ? emoji * 1.15 : emoji))
+                                }
+                                Text(label(for: gesture))
+                                    .font(labelFont)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.7)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, big > 0 ? 12 : 8).padding(.vertical, big > 0 ? 5 : 3)
+                            .background(action.tint.opacity(active ? 1 : 0.85), in: Capsule())
+                            .overlay(Capsule().stroke(Color.white.opacity(active ? 0.9 : 0), lineWidth: 2))
+                        }
+                    }
+                    .frame(maxWidth: model.settings.cheatSheetSize > 0 ? 560 : 380)
+                } else {
+                    Label("Hand signs paused \u{2014} tap to turn on", systemImage: "hand.raised.slash")
+                        .font(.caption.weight(.semibold))
+                        .padding(.vertical, 6)
+                        .padding(.horizontal, 12)
+                        .background(Color.black.opacity(0.55), in: Capsule())
                 }
-                .frame(maxWidth: model.settings.cheatSheetSize > 0 ? 560 : 380)
-            } else {
-                Label("Hand signs paused \u{2014} tap to turn on", systemImage: "hand.raised.slash")
-                    .font(.caption.weight(.semibold))
-                    .padding(.vertical, 6)
-                    .padding(.horizontal, 12)
-                    .background(.ultraThinMaterial, in: Capsule())
             }
         }
         .foregroundStyle(.white)
@@ -564,7 +587,7 @@ struct CameraScreen: View {
                     Image(systemName: "film.stack")
                         .font(.title2)
                         .frame(width: 56, height: 56)
-                        .background(.ultraThinMaterial, in: Circle())
+                        .background(Color.black.opacity(0.55), in: Circle())
                     if store.pendingCount > 0 {
                         Text("\(store.pendingCount)")
                             .font(.caption2.bold())
@@ -582,7 +605,7 @@ struct CameraScreen: View {
                         .labelStyle(.iconOnly)
                         .font(.title2)
                         .frame(width: 56, height: 56)
-                        .background(.ultraThinMaterial, in: Circle())
+                        .background(Color.black.opacity(0.55), in: Circle())
                 }
                 Spacer()
             }
@@ -607,7 +630,7 @@ struct CameraScreen: View {
                 Image(systemName: "hand.thumbsup.fill")
                     .font(.title2)
                     .frame(width: 56, height: 56)
-                    .background(.ultraThinMaterial, in: Circle())
+                    .background(Color.black.opacity(0.55), in: Circle())
             }
 
             if !model.isRecording {
@@ -616,7 +639,7 @@ struct CameraScreen: View {
                     Image(systemName: "arrow.triangle.2.circlepath.camera")
                         .font(.title2)
                         .frame(width: 56, height: 56)
-                        .background(.ultraThinMaterial, in: Circle())
+                        .background(Color.black.opacity(0.55), in: Circle())
                 }
                 .disabled(model.phase != .idle)
             }
@@ -637,7 +660,8 @@ struct CameraScreen: View {
             .buttonStyle(.borderedProminent)
         }
         .padding(24)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
+        .foregroundStyle(.white)
+        .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 20))
     }
 
     static func format(_ seconds: TimeInterval) -> String {

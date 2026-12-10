@@ -134,6 +134,23 @@ Voice commands (off by default). The Mac listens to the phone's sound with Apple
 speech recognizer, during takes and, while this is on, between takes. The take is cut where
 "cam" began, and the command words are taken out of the captions.
 
+## Media controls (back, play/pause, forward)
+
+Like a music player. None of them trim the take; only a hand sign or a voice command does.
+
+- **Back (Left Arrow):** while filming, stops this try, keeps its file and starts the same part
+  again (with the count-in set in Settings); when not filming, starts a take.
+- **Play/pause (Return or keypad Enter):** starts filming, or stops (and cancels a count-in).
+- **Forward (Right Arrow):** while filming, stops right there with nothing trimmed, keeps the
+  take, moves to the next part and counts it in; when not filming, moves to the next part.
+- **Up Arrow / Down Arrow:** next part / previous part, only while stopped.
+
+On the Mac: the three buttons under Record, the keys above with no modifier keys (only while
+AutoKam is the app in front and you're not typing in a box), Option-Command with Left Arrow, P
+or Right Arrow, and the media keys (F7, F8, F9). On the iPhone: the same keys from a Bluetooth
+remote or keyboard paired with it, and the volume buttons start and stop filming while AutoKam
+is open (iOS 17.2 and later; they don't change the volume then). Each press acts once.
+
 ## Project Halcyon (video ideas, Mac)
 
 The **Project Halcyon** window (toolbar button, or Shift-Command-I) lists video ideas from live
@@ -163,6 +180,11 @@ and say a line again".
 The phone only sends the live view while the Mac window is on screen. With the window hidden
 it sends 2 pictures a second for barcodes (4 while you hold something up), or none when
 product lookups are off.
+
+To spare the phone, the Mac asks for a sharp look at the empty product box only every 10
+seconds and never while filming, sends the product box and the sideways-face answer only when
+they change (the face at least every 10 seconds), and asks for her sound while filming only
+when repeated-line listening or voice commands are on.
 
 With no Mac connected (or a Mac with an older AutoKam), the phone does the exposure,
 white balance and sideways-face checks itself, so filming alone still works.

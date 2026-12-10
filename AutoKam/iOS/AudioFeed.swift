@@ -15,6 +15,9 @@ final class AudioFeed {
     private var pending = Data()
     /// Sends a piece: take, PCM bytes. Called on the capture queue.
     var send: ((UUID, Data) -> Void)?
+    /// Whether a Mac is connected and ready (checked on the capture queue). With none, the
+    /// sound isn't converted at all.
+    var ready: (() -> Bool)?
 
     func start(_ id: UUID) {
         lock.lock(); take = id; lock.unlock()
@@ -27,7 +30,7 @@ final class AudioFeed {
     /// One buffer from the microphone (capture queue).
     func append(_ sampleBuffer: CMSampleBuffer) {
         lock.lock(); let id = take; lock.unlock()
-        guard let id else {
+        guard let id, ready?() ?? true else {
             if !pending.isEmpty { pending.removeAll() }
             return
         }

@@ -78,7 +78,10 @@ enum FinalCut {
 
     private static func inspect(_ url: URL) async -> Media? {
         let asset = AVURLAsset(url: url)
-        guard let duration = try? await asset.load(.duration), duration.seconds.isFinite, duration.seconds > 0 else { return nil }
+        // The picture's length, not the longest track's: sound running past the last frame
+        // would otherwise show as black at the end of the clip.
+        let seconds = await Remux.pictureLength(asset)
+        guard seconds > 0 else { return nil }
         var fps = 30, width = 1920, height = 1080
         var hdr = false
         if let video = try? await asset.loadTracks(withMediaType: .video).first {
@@ -102,7 +105,8 @@ enum FinalCut {
                 sampleRate = Int(asbd.mSampleRate)
             }
         }
-        let frames = max(1, Int((duration.seconds * Double(fps)).rounded(.down)))
+        // The tiny nudge keeps 599.9999 from becoming 599 frames.
+        let frames = max(1, Int((seconds * Double(fps) + 1e-6).rounded(.down)))
         return Media(frames: frames, fps: fps, width: width, height: height,
                      audioChannels: max(channels, 1), audioRate: sampleRate, hasAudio: hasAudio, hdr: hdr)
     }
@@ -271,7 +275,8 @@ enum FinalCut {
                 let ordered = [takes[pickIndex]] + takes.enumerated().filter { $0.offset != pickIndex }.map(\.element).reversed()
                 let pick = media[ordered[0].url]!
                 let pickFrames = frames(of: ordered[0], pick).count
-                let length = max(1, Int((Double(pickFrames) / Double(pick.fps) * Double(fps)).rounded(.down)))
+                // Whole numbers only: floating point can land a hair under and lose a frame.
+                let length = max(1, pick.fps == fps ? pickFrames : pickFrames * fps / pick.fps)
                 rows.append(Row(ordered: ordered, position: position, length: length))
                 position += length
             }

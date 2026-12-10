@@ -24,6 +24,9 @@ struct ReceivedTake: Identifiable, Codable, Hashable {
     /// Where this take is split into parts (seconds into the take), from Split into Parts.
     /// Only the rough cut uses them; the file itself is never cut. nil or empty: one part.
     var splits: [Double]? = nil
+    /// How long the picture runs, measured on this Mac from the filed movie. Kept when the
+    /// phone sends the take's details again.
+    var measuredDuration: Double? = nil
 
     var id: UUID { info.id }
     var transcript: String? { captions.map { $0.map(\.text).joined(separator: " ") } }
@@ -129,7 +132,15 @@ final class ReceiverModel: ObservableObject {
     }
     private var notesFromPhone = false
     private var notesSendWork: DispatchWorkItem?
-    @Published var noticeRepeats: Bool { didSet { UserDefaults.standard.set(noticeRepeats, forKey: "noticeRepeats"); if !noticeRepeats { repeats.stop() } } }
+    @Published var noticeRepeats: Bool {
+        didSet {
+            UserDefaults.standard.set(noticeRepeats, forKey: "noticeRepeats")
+            if !noticeRepeats { repeats.stop() }
+            if noticeRepeats != oldValue { broadcast(.liveAudioWanted(on: liveAudioWanted)) }
+        }
+    }
+    /// The phone only needs to send her sound while filming when something here listens to it.
+    private var liveAudioWanted: Bool { noticeRepeats || voiceCommands }
     /// The last line she seemed to say twice (shown here for a few seconds).
     @Published private(set) var repeatNote: String?
     private var repeatNoteWork: DispatchWorkItem?
@@ -147,6 +158,7 @@ final class ReceiverModel: ObservableObject {
             UserDefaults.standard.set(voiceCommands, forKey: "voiceCommands")
             if !voiceCommands { voice.stop() }
             broadcast(.voiceCommands(on: voiceCommands))
+            if voiceCommands != oldValue { broadcast(.liveAudioWanted(on: liveAudioWanted)) }
         }
     }
     @Published private(set) var lastVoiceCommand: String?
@@ -161,12 +173,19 @@ final class ReceiverModel: ObservableObject {
     private var codeAnswers: [String: ProductFinder.Candidate?] = [:]
     private var codesLooking = Set<String>()
     private var roughCutWaiting: String?
+    /// Something changed (a keep landed) while a rough cut was on its way: this session's rough
+    /// cut is sent again once that one is there.
+    private var roughCutAgain: String?
     let fcpInstalled = FinalCut.isInstalled
     private var displayAwake: NSObjectProtocol?
     private var appObservers: [NSObjectProtocol] = []
 
     private var listener: NWListener?
     private var peers: [PeerConnection] = []
+    /// Each phone's main connection (its hello says a role other than "files"). The phone also
+    /// opens a second connection only for take files; commands and settings never go there, or
+    /// the phone would get each one twice.
+    private var phonePeers: [PeerConnection] = []
     private var handles: [UUID: FileHandle] = [:]
     private var finalizing = Set<UUID>()
     private var filingGood = Set<UUID>()
@@ -395,11 +414,6 @@ final class ReceiverModel: ObservableObject {
         flushImports() // anything that was waiting goes in now
     }
 
-    func clearFinalCutLibrary() {
-        UserDefaults.standard.removeObject(forKey: "fcpLibraryBookmark")
-        fcpLibrary = nil
-    }
-
     private func finalCutClip(_ take: ReceivedTake, useGoodCopy: Bool) -> FinalCut.Clip? {
         guard let path = useGoodCopy ? (take.goodPath ?? take.finalPath) : take.finalPath else { return nil }
         let z = take.info.zone ?? [0.55, 0, 0.45, 0.4]
@@ -448,21 +462,29 @@ final class ReceiverModel: ObservableObject {
         }
         var result: [[FinalCut.Clip]] = []
         var nextPart = 1
+        /// A take split into parts: one clip per part, each starting the next chapter.
+        func splitParts(_ clip: FinalCut.Clip, at points: [Double], segment: Int) -> [FinalCut.Clip] {
+            let bounds: [Double] = [0] + points
+            var pieces: [FinalCut.Clip] = []
+            for k in bounds.indices {
+                var piece = clip
+                piece.from = bounds[k] == 0 ? nil : bounds[k]
+                piece.to = k + 1 < bounds.count ? bounds[k + 1] : nil
+                piece.chapter = chapter(max(segment, nextPart))
+                nextPart = max(segment, nextPart) + 1
+                pieces.append(piece)
+            }
+            return pieces
+        }
         for segment in bySegment.keys.sorted() {
             let group = bySegment[segment] ?? []
             // A take split into parts: each part is its own section (the other takes of that
             // segment stay together as before).
             if let split = group.last(where: { !($0.splits ?? []).isEmpty }),
-               var clip = finalCutClip(split, useGoodCopy: split.info.good) {
+               let clip = finalCutClip(split, useGoodCopy: split.info.good) {
                 let rest = group.filter { $0.id != split.id }.compactMap { finalCutClip($0, useGoodCopy: $0.info.good) }
-                let points = split.splits ?? []
-                let bounds = [0] + points
-                for (k, from) in bounds.enumerated() {
-                    clip.from = from == 0 ? nil : from
-                    clip.to = k + 1 < bounds.count ? bounds[k + 1] : nil
-                    clip.chapter = chapter(max(segment, nextPart))
-                    nextPart = max(segment, nextPart) + 1
-                    result.append(k == 0 && !rest.isEmpty ? [clip] + rest : [clip])
+                for (k, piece) in splitParts(clip, at: split.splits ?? [], segment: segment).enumerated() {
+                    result.append(k == 0 && !rest.isEmpty ? [piece] + rest : [piece])
                 }
                 continue
             }
@@ -473,17 +495,10 @@ final class ReceiverModel: ObservableObject {
             result.append(clips)
         }
         for group in loose {
-            guard let take = group.first, var clip = finalCutClip(take, useGoodCopy: take.info.good) else { continue }
+            guard let take = group.first, let clip = finalCutClip(take, useGoodCopy: take.info.good) else { continue }
             let points = take.splits ?? []
             guard !points.isEmpty else { result.append([clip]); continue }
-            let bounds = [0] + points
-            for (k, from) in bounds.enumerated() {
-                clip.from = from == 0 ? nil : from
-                clip.to = k + 1 < bounds.count ? bounds[k + 1] : nil
-                clip.chapter = chapter(nextPart)
-                nextPart += 1
-                result.append([clip])
-            }
+            for piece in splitParts(clip, at: points, segment: 0) { result.append([piece]) }
         }
         return result
     }
@@ -886,7 +901,12 @@ final class ReceiverModel: ObservableObject {
     func sendRoughCut(session: String? = nil) {
         let session = session ?? sessionName
         guard fcpInstalled else { fcpStatus = "Final Cut Pro isn't installed on this Mac."; return }
-        guard !roughCutSending else { fcpStatus = "The rough cut is already on its way to Final Cut."; return }
+        guard !roughCutSending else {
+            // Don't lose what just changed: a fresh rough cut follows the one on its way.
+            roughCutAgain = session
+            fcpStatus = "The rough cut is on its way to Final Cut. A new one with the latest takes follows."
+            return
+        }
         let segments = roughCutSegments(for: session)
         guard !segments.isEmpty else { fcpStatus = "No takes in this session yet."; return }
         // Wait for captions still being made for these takes, so the rough cut arrives captioned.
@@ -926,6 +946,10 @@ final class ReceiverModel: ObservableObject {
                     self.watchForLibraryCopies(session)
                 }
                 self.fcpStatus = ok ? "Rough cut sent to Final Cut: \(segments.count) segment\(segments.count == 1 ? "" : "s"), \(count) take\(count == 1 ? "" : "s")" : "Couldn't send the rough cut to Final Cut"
+                if let again = self.roughCutAgain {
+                    self.roughCutAgain = nil
+                    self.sendRoughCut(session: again)
+                }
             }
         }
     }
@@ -1013,15 +1037,16 @@ final class ReceiverModel: ObservableObject {
             for _ in 0..<120 {
                 try? await Task.sleep(nanoseconds: 15_000_000_000)
                 guard let self else { return }
-                let (root, library, current, snapshot, ended) = await MainActor.run {
+                let (root, library, current, snapshot, ended, folder) = await MainActor.run {
                     (self.rootURL, self.fcpLibrary, self.sessionName, self.takes,
-                     self.roughCutSent.contains(session) || self.sessionName != session)
+                     self.roughCutSent.contains(session) || self.sessionName != session,
+                     self.folderName(for: session))
                 }
                 guard let library else { break }
                 let busy = await MainActor.run { snapshot.contains { $0.info.session == session && self.isBusy($0.id) } }
                 guard ended, !busy else { continue }
                 guard let summary = Self.summarize(root: root, library: library, current: current, takes: snapshot,
-                                                   only: self.folderName(for: session)).first else { break }
+                                                   only: folder).first else { break }
                 if summary.safeToDelete {
                     await MainActor.run {
                         var offered = UserDefaults.standard.stringArray(forKey: "deleteOffered") ?? []
@@ -1135,6 +1160,8 @@ final class ReceiverModel: ObservableObject {
         guard let i = index(take.id) else { return }
         takes[i].info.good.toggle()
         if !takes[i].info.good { takes[i].info.trimEnd = nil }
+        // Tell the phone, so its copy agrees and doesn't undo this when it sends the take again.
+        broadcast(.takeGood(id: take.id, good: takes[i].info.good))
         applyGood(take.id)
         persist()
     }
@@ -1144,11 +1171,13 @@ final class ReceiverModel: ObservableObject {
         persist()
     }
 
+    /// One press, one command: it goes to each phone's main connection only (broadcast skips
+    /// the files connections).
     func send(_ command: RemoteCommand) {
         broadcast(.command(command))
     }
 
-    var hasPhone: Bool { !peers.isEmpty && phoneName != nil }
+    var hasPhone: Bool { !phonePeers.isEmpty && phoneName != nil }
 
     // MARK: - Listening
 
@@ -1214,25 +1243,30 @@ final class ReceiverModel: ObservableObject {
         peer.onClose = { [weak self, weak peer] in
             guard let self else { return }
             self.peers.removeAll { $0 === peer || $0.isClosed }
-            if self.peers.isEmpty {
+            self.phonePeers.removeAll { $0 === peer || $0.isClosed }
+            if self.phonePeers.isEmpty {
                 self.phoneName = nil
                 self.phoneStatus = nil
                 self.preview = nil
-                self.closeAllHandles()
             }
+            if self.peers.isEmpty { self.closeAllHandles() }
         }
         peer.start()
     }
 
+    /// To every phone, once each: never to a files connection, because the phone reads
+    /// messages from both of its connections and would act on each one twice.
     private func broadcast(_ message: Message) {
-        for peer in peers { peer.send(message) }
+        for peer in phonePeers { peer.send(message) }
     }
 
     private func handle(_ message: Message, _ payload: Data, from peer: PeerConnection) {
         switch message {
         case let .hello(name, role, version):
-            // The phone opens a second connection just for take files.
+            // The phone opens a second connection just for take files. Nothing but replies about
+            // take files goes there.
             guard role != "files" else { return }
+            if !phonePeers.contains(where: { $0 === peer }) { phonePeers.append(peer) }
             phoneName = name
             // Phones from before versions were compared say 1 here.
             versionWarning = AppVersion.mismatch(other: version <= 1 ? 0 : version, otherName: "Your iPhone", thisName: "this Mac")
@@ -1241,6 +1275,7 @@ final class ReceiverModel: ObservableObject {
             // The Mac's notes are the main copy; an empty box leaves the phone's alone.
             if !notes.isEmpty { peer.send(.notes(text: notes)) }
             if voiceCommands { peer.send(.voiceCommands(on: true)) }
+            peer.send(.liveAudioWanted(on: liveAudioWanted))
             peer.send(.liveViewWanted(fps: liveViewWanted))
         case let .takeInfo(info):
             if info.finished {
@@ -1255,6 +1290,7 @@ final class ReceiverModel: ObservableObject {
         case let .status(status):
             phoneStatus = status
             watcher.zone = CGRect(wire: status.productZone)
+            watcher.recording = status.recording
             if !status.recording { filmingTake = nil }
         case .preview:
             if let image = NSImage(data: payload) { preview = image }
@@ -1344,8 +1380,9 @@ final class ReceiverModel: ObservableObject {
             liveCode(code, take: at >= 0 ? id : nil, at: at)
         }
         // Seen (read or not): ask for a sharp look right at it. The close-up was of the product
-        // box, so place the barcode inside the whole picture.
-        if let zone = watcher.zone {
+        // box, so place the barcode inside the whole picture. Not while filming: the phone has
+        // enough to do then.
+        if let zone = watcher.zone, phoneStatus?.recording != true {
             // The phone sends the box with a little room around it (see encodeCloseUp).
             let shot = zone.insetBy(dx: -zone.width * 0.12, dy: -zone.height * 0.12)
                 .intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
@@ -1386,6 +1423,10 @@ final class ReceiverModel: ObservableObject {
         if let i = index(incoming.id) {
             var info = incoming
             info.session = takes[i].info.session
+            // What the Mac found out itself stays: a file it couldn't play is still damaged,
+            // and the length it measured beats the phone's.
+            if takes[i].info.damaged == true { info.damaged = true }
+            if let measured = takes[i].measuredDuration { info.duration = measured }
             let goodChanged = takes[i].info.good != info.good || takes[i].info.trimEnd != info.trimEnd
             takes[i].info = info
             if takes[i].saved {
@@ -1468,9 +1509,19 @@ final class ReceiverModel: ObservableObject {
         closeHandle(id)
         let take = takes[i]
         let partial = URL(fileURLWithPath: take.partialPath)
+        // Anything past the size the phone gave isn't part of the movie: cut it off before the
+        // file is checked and moved. Never shorter than the phone's size.
+        if take.info.totalBytes > 0,
+           let size = (try? FileManager.default.attributesOfItem(atPath: partial.path)[.size] as? NSNumber)?.int64Value,
+           size > take.info.totalBytes,
+           let handle = try? FileHandle(forWritingTo: partial) {
+            try? handle.truncate(atOffset: UInt64(take.info.totalBytes))
+            try? handle.close()
+        }
         // Most of a take arrives while it's being filmed. Before telling the iPhone it's safe
         // (it may then delete its copy), check the movie plays to its full length. If it
-        // doesn't, ask for the whole file again, once.
+        // doesn't, ask for the whole file again, once. The picture must run to within about two
+        // frames of the length the phone measured.
         if take.info.totalBytes > 0, take.info.interrupted != true, take.info.damaged != true,
            !checkedWhole.contains(id) {
             checkedWhole.insert(id)
@@ -1480,7 +1531,7 @@ final class ReceiverModel: ObservableObject {
                 await MainActor.run {
                     self.finalizing.remove(id)
                     guard let j = self.index(id), !self.takes[j].saved else { return }
-                    let whole = check.duration > 0 && (expected <= 0 || check.duration >= expected - 1.0)
+                    let whole = check.duration > 0 && (expected <= 0 || check.duration >= expected - 0.05)
                     if whole || self.resentWhole.contains(id) {
                         self.finalize(id)
                         return
@@ -1519,7 +1570,10 @@ final class ReceiverModel: ObservableObject {
             let check = await Remux.inspect(destination)
             await MainActor.run {
                 guard let j = self.index(id) else { return }
-                if check.duration > 0 { self.takes[j].info.duration = check.duration }
+                if check.duration > 0 {
+                    self.takes[j].info.duration = check.duration
+                    self.takes[j].measuredDuration = check.duration
+                }
                 if check.duration <= 0 || self.takes[j].info.damaged == true {
                     // Cut off by the app closing before the movie could be finished: kept, but
                     // nothing can play it, so it stays out of Final Cut and captions.
@@ -1644,12 +1698,27 @@ final class ReceiverModel: ObservableObject {
 }
 
 enum Remux {
-    /// Real duration of a movie and whether it has a sound track.
+    /// How long a movie's picture runs (see pictureLength) and whether it has a sound track.
     static func inspect(_ url: URL) async -> (duration: Double, hasAudio: Bool) {
         let asset = AVURLAsset(url: url)
-        let duration = (try? await asset.load(.duration)).map { CMTimeGetSeconds($0) } ?? 0
+        let duration = await pictureLength(asset)
         let audio = (try? await asset.loadTracks(withMediaType: .audio)) ?? []
-        return (duration.isFinite ? duration : 0, !audio.isEmpty)
+        return (duration, !audio.isEmpty)
+    }
+
+    /// Seconds to the end of the first video track, never past the movie's own length. The
+    /// movie's length is its longest track, so sound running on after the last frame would
+    /// count and show up as black in Final Cut. No video track: the movie's length. 0 when it
+    /// can't be read.
+    static func pictureLength(_ asset: AVURLAsset) async -> Double {
+        let movie = (try? await asset.load(.duration)).map { CMTimeGetSeconds($0) } ?? 0
+        guard movie.isFinite, movie > 0 else { return 0 }
+        if let video = try? await asset.loadTracks(withMediaType: .video).first,
+           let range = try? await video.load(.timeRange) {
+            let end = CMTimeGetSeconds(range.end)
+            if end.isFinite, end > 0 { return min(end, movie) }
+        }
+        return movie
     }
 
     /// Passthrough export (no quality loss). `end` trims the take at that many seconds.

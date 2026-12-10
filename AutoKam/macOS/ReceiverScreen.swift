@@ -294,6 +294,7 @@ private struct PhonePane: View {
             .frame(maxHeight: .infinity)
 
             controls
+            MediaControlButtons(model: model)
 
             FoldingBox("Gestures", id: "gestures", summary: HandGesture.allCases.map(\.emoji).joined(separator: " ")) {
                 VStack(alignment: .leading, spacing: 6) {

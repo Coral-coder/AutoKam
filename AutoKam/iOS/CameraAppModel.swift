@@ -310,7 +310,22 @@ struct CaptureSettings: Codable, Equatable {
     }
 }
 
-/// Which microphone is in use and how loud it is. Updated 10 times a second, kept apart
+/// Which microphone is in use. Changes rarely, so the mic chip doesn't redraw with the meter.
+final class MicRoute: ObservableObject {
+    @Published fileprivate(set) var micName = "iPhone mic"
+    @Published fileprivate(set) var isExternal = false
+    @Published fileprivate(set) var isStereo = false
+}
+
+/// A hand in view: the sign being held and how far along it is, and whether a hand is in the
+/// gesture box. Updated up to 4 times a second, kept apart from the main model so only the
+/// pieces that show it redraw.
+final class HandState: ObservableObject {
+    @Published fileprivate(set) var progress: GestureProgress?
+    @Published fileprivate(set) var inZone = false
+}
+
+/// How loud the microphone is. Updated 10 times a second (4 during a take), kept apart
 /// from the main model so only the meter redraws.
 final class AudioMeter: ObservableObject {
     struct Channel: Equatable {
@@ -319,8 +334,10 @@ final class AudioMeter: ObservableObject {
     }
 
     @Published private(set) var channels: [Channel] = []
-    @Published private(set) var micName = "iPhone mic"
-    @Published private(set) var isExternal = false
+    /// Which mic it is (the mic chip watches this, not the meter).
+    let route = MicRoute()
+    var micName: String { route.micName }
+    var isExternal: Bool { route.isExternal }
     /// Last time the mic picked up anything above a dead-quiet level.
     private(set) var lastSoundAt = Date()
     /// Below this (dBFS) counts as no sound at all.
@@ -335,6 +352,8 @@ final class AudioMeter: ObservableObject {
     func update(_ levels: [CameraController.ChannelLevel]) {
         let new = levels.prefix(2).map { Channel(average: $0.average, peak: $0.peak) }
         if new.contains(where: { $0.peak > silenceThreshold }) { lastSoundAt = Date() }
+        let stereo = new.count >= 2
+        if route.isStereo != stereo { route.isStereo = stereo }
         guard visible else {
             if !channels.isEmpty { channels = [] }
             return
@@ -353,8 +372,8 @@ final class AudioMeter: ObservableObject {
             external = false
             name = "No mic"
         }
-        if name != micName { micName = name }
-        if external != isExternal { isExternal = external }
+        if name != route.micName { route.micName = name }
+        if external != route.isExternal { route.isExternal = external }
     }
 
     func resetSilenceTimer() { lastSoundAt = Date() }
@@ -457,7 +476,9 @@ final class CameraAppModel: ObservableObject {
     @Published var settings: CaptureSettings {
         didSet { settingsChanged(from: oldValue) }
     }
-    @Published private(set) var gestureProgress: GestureProgress?
+    /// The sign being held and the hand in the gesture box (watched only by what shows them).
+    let hand = HandState()
+    var gestureProgress: GestureProgress? { hand.progress }
     /// What the phone sees per finger (Settings → Gestures → Show what it sees).
     @Published private(set) var gestureDebugText: String?
     /// The gesture corner on screen (preview coordinates), when gestures use the corner.
@@ -473,7 +494,7 @@ final class CameraAppModel: ObservableObject {
     private var pressureLevel = 0
     private var thermalObserver: NSObjectProtocol?
     /// A hand is in the gesture corner right now.
-    @Published private(set) var handInZone = false
+    var handInZone: Bool { hand.inZone }
     @Published private(set) var toast: Toast?
     @Published private(set) var flashColor: Color?
     @Published private(set) var cameraReady = false
@@ -565,10 +586,28 @@ final class CameraAppModel: ObservableObject {
     /// What the Mac asked for (see Message.liveViewWanted): -1 = the phone's own setting (also
     /// until it says, so an older Mac still gets the live view), 0 = none. Read on the camera
     /// queue.
-    private var macLiveViewFPS: Double = -1
+    private var macLiveViewFPS: Double {
+        get { _macLiveViewFPS.value }
+        set { _macLiveViewFPS.value = newValue }
+    }
+    private let _macLiveViewFPS = Guarded<Double>(-1)
+    /// A take is being filmed: the live view drops to 5 a second (read on the camera queue).
+    private let liveViewDuringTake = Guarded(false)
+    /// The Mac wants her sound during takes (Message.liveAudioWanted). Off until it says so.
+    private var macWantsLiveAudio = false
+    /// How much of the take was sent while filming before "Send to the Mac while filming" was
+    /// turned off partway through it.
+    private var pausedLiveSent: Int64 = 0
+    /// Keeps the app running in the background long enough to finish a take's file.
+    private var backgroundTask = UIBackgroundTaskIdentifier.invalid
     // Read on the capture queue.
     /// A close-up to grab on the next frame: where, for which take, how far into it.
-    private var pendingShot: (point: CGPoint, take: UUID, at: Double, rect: CGRect?)?
+    private typealias Shot = (point: CGPoint, take: UUID, at: Double, rect: CGRect?)
+    private let _pendingShot = Guarded<Shot?>(nil)
+    private var pendingShot: Shot? {
+        get { _pendingShot.value }
+        set { _pendingShot.value = newValue }
+    }
     /// The Mac asked for a close-up (it now finds the product itself); until a while after,
     /// the phone doesn't send its own.
     private var macCloseUpAt = Date.distantPast
@@ -608,7 +647,11 @@ final class CameraAppModel: ObservableObject {
     /// while she's showing something; the product's own box once it's been found.
     private var productArea: CGRect?
     private var showingAt: CGPoint?
-    private var foundProduct: (rect: CGRect, at: Date)?
+    private let _foundProduct = Guarded<(rect: CGRect, at: Date)?>(nil)
+    private var foundProduct: (rect: CGRect, at: Date)? {
+        get { _foundProduct.value }
+        set { _foundProduct.value = newValue }
+    }
     /// Uploads wait while the phone is hot (read on the upload queue).
     private let uploadGate = UploadGate()
     /// On while filming with "Send to the Mac while filming" off: nothing of any take is sent
@@ -616,8 +659,17 @@ final class CameraAppModel: ObservableObject {
     private let filmingGate = UploadGate()
     /// Takes whose sending was going on when the app closed twice; they wait for a tap.
     private var heldUploads = Set<UUID>()
-    private var previewFPS = 15.0
-    private var previewSize = 720.0
+    /// Live view rate and size after heat (read on the camera queue).
+    private let _previewFPS = Guarded(15.0)
+    private var previewFPS: Double {
+        get { _previewFPS.value }
+        set { _previewFPS.value = newValue }
+    }
+    private let _previewSize = Guarded(720.0)
+    private var previewSize: Double {
+        get { _previewSize.value }
+        set { _previewSize.value = newValue }
+    }
 
     init() {
         let defaults = UserDefaults.standard
@@ -685,7 +737,13 @@ final class CameraAppModel: ObservableObject {
             self?.sendStatus()
             self?.listenBetweenTakes()
         }
-        meterTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 10, repeats: true) { [weak self] _ in
+        startMeter(every: 1.0 / 10)
+    }
+
+    /// Reads the sound level: 10 times a second between takes, 4 during a take.
+    private func startMeter(every interval: TimeInterval) {
+        meterTimer?.invalidate()
+        meterTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             guard let self else { return }
             self.meter.update(self.camera.audioLevels())
         }
@@ -713,7 +771,20 @@ final class CameraAppModel: ObservableObject {
 
     func enteredBackground() {
         cancelCountdown()
-        if phase == .recording { stopTake(good: false) }
+        guard phase == .recording else { return }
+        // iOS gives the app a little time in the background: ask for it, so the take's file
+        // is finished properly, and hand it back once it is.
+        endBackgroundTask()
+        backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Finish the take") { [weak self] in
+            self?.endBackgroundTask()
+        }
+        stopTake(good: false, finished: { [weak self] in self?.endBackgroundTask() })
+    }
+
+    private func endBackgroundTask() {
+        guard backgroundTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundTask)
+        backgroundTask = .invalid
     }
 
     func attachPreview(_ layer: AVCaptureVideoPreviewLayer) {
@@ -801,7 +872,7 @@ final class CameraAppModel: ObservableObject {
         setSegment(max(1, segment + delta))
     }
 
-    private func setSegment(_ value: Int) {
+    func setSegment(_ value: Int) {
         segment = value
         let tried = store.takes
             .filter { $0.info.session == sessionName && $0.info.segment == value }
@@ -868,7 +939,7 @@ final class CameraAppModel: ObservableObject {
             camera.focus(at: devicePoint)
             refreshAutoFocusTarget()
             placeProductBox()
-            if !wasShowing { gestureProgress = nil }
+            if !wasShowing, hand.progress != nil { hand.progress = nil }
         } else if objectFocusPoint != nil {
             objectFocusPoint = nil
             endProductBox()
@@ -989,13 +1060,8 @@ final class CameraAppModel: ObservableObject {
     }
 
     /// The camera reports faces with every frame (up to 60 a second); the focus box only
-    /// needs a few of those.
-    private var lastFaceMetadata = 0.0
-
+    /// needs a few of those (CameraController passes on at most 4 a second).
     private func updateFaces(_ objects: [AVMetadataObject]) {
-        let now = CACurrentMediaTime()
-        guard now - lastFaceMetadata >= 0.25 else { return }
-        lastFaceMetadata = now
         guard manualFocusPoint == nil, objectFocusPoint == nil, let layer = previewLayer else { return }
         let faces = objects.compactMap { $0 as? AVMetadataFaceObject }
         guard let face = faces.max(by: { $0.bounds.width * $0.bounds.height < $1.bounds.width * $1.bounds.height }),
@@ -1214,7 +1280,7 @@ final class CameraAppModel: ObservableObject {
     }
 
     private func checkWarnings() {
-        meter.updateRoute()
+        // The mic's name is kept up to date by routeChanged (AVAudioSession's route change).
         var warning: String?
         if settings.warnNoExternalMic && !meter.isExternal {
             warning = "No external mic — using the \(meter.micName)"
@@ -1235,8 +1301,12 @@ final class CameraAppModel: ObservableObject {
         audioWarning = nil
     }
 
-    func stopTake(good: Bool, gestureAt: Date? = nil, quiet: Bool = false) {
-        guard phase == .recording, let take = currentTake else { return }
+    /// `finished` runs on the main thread once the take's file is complete.
+    func stopTake(good: Bool, gestureAt: Date? = nil, quiet: Bool = false, finished: (() -> Void)? = nil) {
+        guard phase == .recording, let take = currentTake else {
+            finished?()
+            return
+        }
         let started = recordingStart
         phase = .idle
         // Catch up if the phone was turned during the take.
@@ -1258,8 +1328,13 @@ final class CameraAppModel: ObservableObject {
             showToast("\(take.displayName) saved", color: .white)
         }
         let trim = settings.trimGesture
-        let sent = stopLiveSend()
+        let sent = max(stopLiveSend(), pausedLiveSent)
+        pausedLiveSent = 0
+        liveViewDuringTake.value = false
         filmingGate.paused = false
+        // Between takes: the level line and the full-rate sound meter come back.
+        if settings.showLevel { level.start() }
+        if self.started { startMeter(every: 1.0 / 10) }
         audioFeed.stop()
         idleListening = false
         repeatWork?.cancel()
@@ -1291,7 +1366,10 @@ final class CameraAppModel: ObservableObject {
                     self.showToast("\(take.displayName) didn't record properly", color: .red)
                 } else if result.audioBuffers == 0 {
                     self.showToast("⚠️ \(take.displayName) has no sound — check the mic", color: .yellow)
+                } else if result.droppedFrames > 5 {
+                    self.showToast("Take \(take.number) dropped \(result.droppedFrames) frames", color: .yellow)
                 }
+                finished?()
             }
         }
     }
@@ -1303,12 +1381,16 @@ final class CameraAppModel: ObservableObject {
         showToast("\(gesture(for: .keep).emoji) \(take.info.displayName) kept", color: .green)
     }
 
-    func setGood(_ id: UUID, _ good: Bool) {
+    /// `fromMac`: the Mac set it (Message.takeGood). It already knows, so the take only goes
+    /// back to it when something else changed with it (the cut point cleared).
+    func setGood(_ id: UUID, _ good: Bool, fromMac: Bool = false) {
         guard var info = store.take(id)?.info else { return }
+        if fromMac && info.good == good { return }
+        let oldTrim = info.trimEnd
         info.good = good
         if !good { info.trimEnd = nil }
         store.update(info)
-        if info.finished { link.send(.takeInfo(info)) }
+        if info.finished && (!fromMac || info.trimEnd != oldTrim) { link.send(.takeInfo(info)) }
     }
 
     func flipCamera() {
@@ -1341,7 +1423,8 @@ final class CameraAppModel: ObservableObject {
         gestures.debug = settings.gestureDebug
         applyGestureMode()
         gestures.onHandInZone = { [weak self] inZone in
-            if self?.handInZone != inZone { self?.handInZone = inZone }
+            guard let hand = self?.hand, hand.inZone != inZone else { return }
+            hand.inZone = inZone
         }
         gestures.onDebug = { [weak self] text in
             guard let self, self.settings.gestureDebug, self.gestureDebugText != text else { return }
@@ -1354,8 +1437,8 @@ final class CameraAppModel: ObservableObject {
         }
         gestures.enabled = settings.gesturesEnabled
         gestures.onProgress = { [weak self] progress in
-            guard let self, self.gestureProgress != progress else { return }
-            self.gestureProgress = progress
+            guard let hand = self?.hand, hand.progress != progress else { return }
+            hand.progress = progress
         }
         gestures.onGesture = { [weak self] gesture, seenAt in
             self?.handleGesture(gesture, seenAt: seenAt)
@@ -1373,6 +1456,7 @@ final class CameraAppModel: ObservableObject {
         }
         let feed = audioFeed
         camera.audioHandler = { sampleBuffer in feed.append(sampleBuffer) }
+        feed.ready = { [link] in link.hasReadyPeer }
         feed.send = { [link] id, pcm in
             guard link.hasReadyPeer else { return }
             link.send(.liveAudio(id: id, rate: Int(AudioFeed.rate)), payload: pcm)
@@ -1381,6 +1465,11 @@ final class CameraAppModel: ObservableObject {
             self?.handle(message, payload)
         }
         link.onConnected = { [weak self] in
+            // A newly connected Mac says what it wants: until then the phone's own live view
+            // and no sound during takes.
+            self?.macLiveViewFPS = -1
+            self?.macWantsLiveAudio = false
+            self?.updateTakeFeed()
             self?.didConnect()
             // A Mac that doesn't say which version it is within a few seconds is an old one.
             self?.macRevision = nil
@@ -1407,6 +1496,7 @@ final class CameraAppModel: ObservableObject {
             guard let self else { return }
             self.cameraReady = true
             self.activeMode = mode
+            self.meter.updateRoute() // the audio session is set up now
             if self.settings.hdr, mode?.hdr != true {
                 self.showToast("This camera can\u{2019}t film HDR at this setting \u{2014} filming standard", color: .yellow)
             }
@@ -1586,11 +1676,22 @@ final class CameraAppModel: ObservableObject {
         applyGestureMode()
         if !settings.gestureDebug { gestureDebugText = nil }
         gestures.enabled = settings.gesturesEnabled
-        if !settings.gesturesEnabled { gestureProgress = nil }
+        if !settings.gesturesEnabled, hand.progress != nil { hand.progress = nil }
         previewEnabled = settings.sendPreview
         meter.visible = settings.showVUMeter
         if old.showLevel != settings.showLevel {
-            if settings.showLevel { level.start() } else { level.stop() }
+            // The level line is off during takes either way (it starts again after).
+            if settings.showLevel && phase != .recording { level.start() } else if !settings.showLevel { level.stop() }
+        }
+        if old.sendWhileFilming != settings.sendWhileFilming, phase == .recording, let take = currentTake {
+            // Changed mid-take: send this take now, or hold everything until it stops.
+            filmingGate.paused = !settings.sendWhileFilming
+            if settings.sendWhileFilming {
+                startLiveSend(take.id, from: pausedLiveSent)
+                resumeWaitingTransfers(except: take.id)
+            } else {
+                pausedLiveSent = max(pausedLiveSent, stopLiveSend())
+            }
         }
         if old.mirrorPreview != settings.mirrorPreview || old.frontCamera != settings.frontCamera {
             applyPreviewAngle(rotationCoordinator?.videoRotationAngleForHorizonLevelPreview ?? 90)
@@ -1646,9 +1747,17 @@ final class CameraAppModel: ObservableObject {
         let config = TakeWriter.Config(hevc: settings.hevc || hdr, rotation: angle, fps: fps,
                                        bitrate: videoBitrate(width: width, fps: fps), hdr: hdr)
         filmingGate.paused = !settings.sendWhileFilming
+        pausedLiveSent = 0
         camera.startTake(fileURL: store.fileURL(for: info.id), config: config)
         startLiveSend(info.id)
-        audioFeed.start(info.id)
+        // Her sound goes to the Mac during the take only when the Mac wants it.
+        idleListening = false
+        if takeWantsSound { audioFeed.start(info.id) } else { audioFeed.stop() }
+        // Less for the phone to do while filming: live view at 5 a second, no level line,
+        // and the sound meter 4 times a second.
+        liveViewDuringTake.value = true
+        level.stop()
+        startMeter(every: 0.25)
         recordingStart = Date()
         meter.resetSilenceTimer()
         phase = .recording
@@ -1688,7 +1797,11 @@ final class CameraAppModel: ObservableObject {
     @Published private(set) var autoTrim = 0.0
     private let pictureQueue = DispatchQueue(label: "autokam.picture", qos: .utility)
     private var lastPictureCheck = 0.0
-    private var pictureBusy = false
+    private let _pictureBusy = Guarded(false)
+    private var pictureBusy: Bool {
+        get { _pictureBusy.value }
+        set { _pictureBusy.value = newValue }
+    }
 
     private func pushExposure() {
         camera.setExposure(bias: Float(settings.exposureBias + autoTrim), protectHighlights: settings.protectHighlights)
@@ -1870,13 +1983,16 @@ final class CameraAppModel: ObservableObject {
     // MARK: Frames for hand and face reading
 
     private let visionContext = GPU.context
+    /// Smaller copies of 8-bit frames for hand and face reading (camera queue only).
+    private let visionScaler = FrameScaler(longest: 1280)
 
-    /// The frame itself when it's ordinary 8-bit video; for HDR, a smaller 8-bit copy, drawn on
-    /// the GPU. Only asked for when hand or face reading will use it.
+    /// A copy about 1280 px across: for ordinary 8-bit video, scaled by VideoToolbox in the
+    /// same format; for HDR, an 8-bit copy drawn on the GPU. Only asked for when hand or face
+    /// reading will use it.
     private func visionBuffer(_ pixelBuffer: CVPixelBuffer) -> CVPixelBuffer? {
         let format = CVPixelBufferGetPixelFormatType(pixelBuffer)
         if format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange || format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange {
-            return pixelBuffer
+            return visionScaler.scaled(pixelBuffer)
         }
         let width = CVPixelBufferGetWidth(pixelBuffer), height = CVPixelBufferGetHeight(pixelBuffer)
         let scale = min(1, 1280 / CGFloat(max(width, 1)))
@@ -1897,7 +2013,11 @@ final class CameraAppModel: ObservableObject {
     /// When the Mac last said how her face sits (it looks every second while it gets the live view).
     private var lastMacFace = 0.0
     private var lastFaceCheck = 0.0
-    private var faceBusy = false
+    private let _faceBusy = Guarded(false)
+    private var faceBusy: Bool {
+        get { _faceBusy.value }
+        set { _faceBusy.value = newValue }
+    }
     private var sidewaysCount = 0
     private var uprightCount = 0
 
@@ -1988,8 +2108,7 @@ final class CameraAppModel: ObservableObject {
             if wantsFace { checkFace(seeing, orientation: orientation) }
         }
         checkPicture(pixelBuffer)
-        if let shot = pendingShot {
-            pendingShot = nil
+        if let shot = _pendingShot.exchange(nil) {
             let link = self.link
             let product = shot.rect ?? foundProduct.flatMap { Date().timeIntervalSince($0.at) < 2 ? $0.rect : nil }
             previewEncoder.encodeCloseUp(pixelBuffer, orientation: orientation, center: shot.point,
@@ -2002,8 +2121,12 @@ final class CameraAppModel: ObservableObject {
         let macCap = macLiveViewFPS
         if previewEnabled && macCap != 0 && link.hasReadyPeer {
             let link = self.link
+            var fps = previewFPS
+            if macCap > 0 { fps = min(fps, macCap) }
+            // During a take the live view is only for watching: 5 a second is plenty.
+            if liveViewDuringTake.value { fps = min(fps, 5) }
             previewEncoder.encode(pixelBuffer, orientation: orientation, mirrored: previewMirrored,
-                                  fps: macCap > 0 ? min(previewFPS, macCap) : previewFPS, size: previewSize) { jpeg in
+                                  fps: fps, size: previewSize) { jpeg in
                 link.sendPreview(jpeg)
             }
         }
@@ -2041,8 +2164,18 @@ final class CameraAppModel: ObservableObject {
     private var macWantsVoice = false
     private var idleListening = false
 
+    /// During a take, her sound goes to the Mac while it wants it: for hearing a line said
+    /// twice (liveAudioWanted) or for "cam next / restart / stop" (voice commands).
+    private var takeWantsSound: Bool { macWantsLiveAudio || macWantsVoice }
+
+    /// What the Mac wants changed mid-take: start or stop sending her sound.
+    private func updateTakeFeed() {
+        guard phase == .recording, let take = currentTake else { return }
+        if takeWantsSound { audioFeed.start(take.id) } else { audioFeed.stop() }
+    }
+
     /// Between takes, send the Mac her sound while it listens for voice commands (and only
-    /// while it's connected). During a take the take's own sound is already going.
+    /// while it's connected). During a take, see takeWantsSound.
     private func listenBetweenTakes() {
         guard phase != .recording else { idleListening = false; return }
         let want = macWantsVoice && link.hasReadyPeer && heatLevel < 3
@@ -2154,6 +2287,12 @@ final class CameraAppModel: ObservableObject {
         case let .voiceCommands(on):
             macWantsVoice = on
             listenBetweenTakes()
+            updateTakeFeed()
+        case let .liveAudioWanted(on):
+            macWantsLiveAudio = on
+            updateTakeFeed()
+        case let .takeGood(id, good):
+            setGood(id, good, fromMac: true)
         case let .voiceAction(command, take, at):
             voiceCommand(command, take: take, at: at)
         case let .pictureReading(reading):
@@ -2193,6 +2332,8 @@ final class CameraAppModel: ObservableObject {
                 markLastGood()
             case .cut:
                 cut()
+            case .back, .playPause, .forward, .partUp, .partDown:
+                mediaControl(command)
             }
         default:
             break
@@ -2202,7 +2343,6 @@ final class CameraAppModel: ObservableObject {
     private func didConnect() {
         guard link.isConnected else { return }
         macPicture.answered() // a newly connected Mac gets the chance to read the picture
-        macLiveViewFPS = -1 // until this Mac says what it wants
         for take in store.takes where !take.synced && take.info.finished && !take.fileDeleted {
             link.send(.takeInfo(take.info))
         }
@@ -2223,10 +2363,11 @@ final class CameraAppModel: ObservableObject {
     /// last time, so the Mac records its own copy as it's made. The phone keeps its file, and
     /// it's only deleted once the Mac has checked the finished movie. Skipped while the phone is
     /// hot (uploads paused) and when turned off in Settings.
-    private func startLiveSend(_ id: UUID) {
+    /// `from`: bytes of this take already sent (when it's turned back on partway through).
+    private func startLiveSend(_ id: UUID, from: Int64 = 0) {
         stopLiveSend()
         guard settings.sendWhileFilming else { return }
-        live.begin(id: id, url: store.fileURL(for: id))
+        live.begin(id: id, url: store.fileURL(for: id), from: from)
         let timer = DispatchSource.makeTimerSource(queue: uploadQueue)
         timer.schedule(deadline: .now() + 2, repeating: 2)
         let link = self.link, gate = uploadGate, live = self.live
@@ -2443,7 +2584,7 @@ final class CameraAppModel: ObservableObject {
         }
     }
 
-    private func showToast(_ text: String, color: Color) {
+    func showToast(_ text: String, color: Color) {
         toastWork?.cancel()
         toast = Toast(text: text, color: color)
         let work = DispatchWorkItem { [weak self] in self?.toast = nil }
@@ -2460,8 +2601,8 @@ final class LiveSend: @unchecked Sendable {
     private var url: URL?
     private var position: Int64 = 0
 
-    func begin(id: UUID, url: URL) {
-        lock.lock(); self.id = id; self.url = url; position = 0; lock.unlock()
+    func begin(id: UUID, url: URL, from: Int64 = 0) {
+        lock.lock(); self.id = id; self.url = url; position = max(0, from); lock.unlock()
     }
 
     var current: (UUID, URL, Int64)? {
@@ -2494,6 +2635,24 @@ final class UploadGate: @unchecked Sendable {
     var paused: Bool {
         get { lock.lock(); defer { lock.unlock() }; return value }
         set { lock.lock(); value = newValue; lock.unlock() }
+    }
+}
+
+/// A value the camera queue reads while the main thread writes it.
+final class Guarded<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Value
+    init(_ value: Value) { stored = value }
+    var value: Value {
+        get { lock.lock(); defer { lock.unlock() }; return stored }
+        set { lock.lock(); stored = newValue; lock.unlock() }
+    }
+    /// Puts `new` in and returns what was there, in one step.
+    func exchange(_ new: Value) -> Value {
+        lock.lock(); defer { lock.unlock() }
+        let old = stored
+        stored = new
+        return old
     }
 }
 

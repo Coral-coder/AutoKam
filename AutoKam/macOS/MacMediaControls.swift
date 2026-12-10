@@ -1,0 +1,189 @@
+#if os(macOS)
+import SwiftUI
+import AppKit
+import Combine
+import MediaPlayer
+
+/// Back, play/pause and forward buttons under the record controls. Back redoes the take,
+/// play/pause starts and stops filming, forward keeps this part and goes to the next one.
+/// The phone decides what each does from what it's doing right then. Her small Bluetooth
+/// remote's Left Arrow, Right Arrow and Return do the same (see MediaKeys.watchKeys).
+struct MediaControlButtons: View {
+    @ObservedObject var model: ReceiverModel
+
+    var body: some View {
+        let status = model.phoneStatus
+        let recording = status?.recording ?? false
+        let countingIn = status?.countdown != nil
+        HStack(spacing: 10) {
+            Button {
+                model.send(.back)
+            } label: {
+                Label("Redo take", systemImage: "backward.end.fill")
+                    .labelStyle(.iconOnly)
+                    .frame(maxWidth: .infinity)
+            }
+            .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
+            .help("Back: while filming, scrap this try and start the same part again. Not filming: start a take. Keys: Left Arrow, Option-Command-Left Arrow, or the back media key. Keys work only while AutoKam is the app in front.")
+
+            Button {
+                model.send(.playPause)
+            } label: {
+                Label(recording || countingIn ? "Stop" : "Start",
+                      systemImage: recording || countingIn ? "pause.fill" : "play.fill")
+                    .labelStyle(.iconOnly)
+                    .frame(maxWidth: .infinity)
+            }
+            .keyboardShortcut("p", modifiers: [.command, .option])
+            .help("Play/pause: start filming, or stop (also cancels a count-in). The take is not marked as a keeper. Keys: Return or Enter, Option-Command-P, or the play/pause media key. Keys work only while AutoKam is the app in front.")
+
+            Button {
+                model.send(.forward)
+            } label: {
+                Label("Next part", systemImage: "forward.end.fill")
+                    .labelStyle(.iconOnly)
+                    .frame(maxWidth: .infinity)
+            }
+            .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
+            .help("Forward: while filming, keep this part and go to the next one (like the peace sign). Not filming: move to the next part without filming. Keys: Right Arrow, Option-Command-Right Arrow, or the forward media key. Keys work only while AutoKam is the app in front.")
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.large)
+        .disabled(!model.hasPhone)
+        .onAppear { MediaKeys.shared.attach(model) }
+    }
+}
+
+/// The Mac's media keys (F7, F8, F9 on Mac keyboards) and headphone or Bluetooth remotes
+/// connected to the Mac, through MPRemoteCommandCenter. AutoKam reports itself as the Now
+/// Playing app only while an iPhone is connected, so the keys go back to Music and the rest
+/// when no phone is there.
+final class MediaKeys {
+    static let shared = MediaKeys()
+
+    private weak var model: ReceiverModel?
+    private var watching: AnyCancellable?
+    private var commands: [MPRemoteCommand] = []
+    private var shownInfo: String?
+    private var claimed = false
+    private var keyMonitor: Any?
+
+    func attach(_ model: ReceiverModel) {
+        watchKeys()
+        guard self.model !== model else { return }
+        self.model = model
+        let center = MPRemoteCommandCenter.shared()
+        for command in commands { command.removeTarget(nil) }
+        commands = []
+        handle(center.previousTrackCommand, as: .back)
+        handle(center.nextTrackCommand, as: .forward)
+        // One key, so every play, pause or toggle press flips between filming and not.
+        handle(center.togglePlayPauseCommand, as: .playPause)
+        handle(center.playCommand, as: .playPause)
+        handle(center.pauseCommand, as: .playPause)
+        handle(center.stopCommand, as: .stop)
+        // Nothing to seek or skip within: turn those off so they don't show or fire.
+        for command in [center.skipForwardCommand, center.skipBackwardCommand,
+                        center.seekForwardCommand, center.seekBackwardCommand,
+                        center.changePlaybackPositionCommand, center.changePlaybackRateCommand] as [MPRemoteCommand] {
+            command.isEnabled = false
+        }
+        watching = model.$phoneStatus
+            .combineLatest(model.$phoneName)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _, _ in self?.update() }
+        update()
+    }
+
+    /// Her small Bluetooth remote types Left Arrow, Right Arrow and Return: back, forward and
+    /// play/pause, with no modifier keys held. Installed once for the whole app. A local
+    /// monitor only sees keys while AutoKam is the active app. The key is left alone (so it
+    /// types or moves as usual) while she's typing in a text box, while a sheet or dialog is up,
+    /// with any modifier key held, or with no iPhone connected. Otherwise one press sends one
+    /// command, and holding the key down doesn't repeat it.
+    private func watchKeys() {
+        guard keyMonitor == nil else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, let action = self.remoteAction(for: event) else { return event }
+            if !event.isARepeat { self.model?.send(action) }
+            return nil
+        }
+    }
+
+    /// What a key from the remote means here, or nil to pass it on untouched.
+    private func remoteAction(for event: NSEvent) -> RemoteCommand? {
+        let action: RemoteCommand
+        switch event.keyCode {
+        case 123: action = .back        // Left Arrow
+        case 124: action = .forward     // Right Arrow
+        case 126: action = .partUp      // Up Arrow: next part (only while stopped)
+        case 125: action = .partDown    // Down Arrow: previous part (only while stopped)
+        case 36, 76: action = .playPause // Return, keypad Enter
+        default: return nil
+        }
+        // Arrow keys carry the function and keypad flags by themselves; caps lock isn't held.
+        let held = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            .subtracting([.function, .numericPad, .capsLock])
+        guard held.isEmpty, let model, model.hasPhone else { return nil }
+        guard NSApp.modalWindow == nil else { return nil }
+        let window = event.window ?? NSApp.keyWindow
+        if let window, window.attachedSheet != nil || window.sheetParent != nil { return nil }
+        // Typing: a text field's field editor or a text view.
+        if let responder = window?.firstResponder, responder is NSText || responder is NSTextField { return nil }
+        return action
+    }
+
+    private func handle(_ command: MPRemoteCommand, as action: RemoteCommand) {
+        command.isEnabled = false
+        command.addTarget { [weak self] _ in
+            DispatchQueue.main.async { self?.model?.send(action) }
+            return .success
+        }
+        commands.append(command)
+    }
+
+    /// Keeps Now Playing in step with the phone. playbackState only applies on macOS and has to
+    /// be set every time filming starts or stops, or the keys may not arrive.
+    private func update() {
+        guard let model else { return }
+        let info = MPNowPlayingInfoCenter.default()
+        let phone = model.hasPhone
+        for command in commands where command.isEnabled != phone { command.isEnabled = phone }
+        guard phone, let status = model.phoneStatus else {
+            if claimed {
+                info.nowPlayingInfo = nil
+                info.playbackState = .stopped
+                claimed = false
+                shownInfo = nil
+            }
+            return
+        }
+        claimed = true
+        let title: String
+        if status.recording {
+            title = "Filming"
+        } else if status.countdown != nil {
+            title = "Counting in"
+        } else {
+            title = "Ready to film"
+        }
+        let place: String
+        if let segment = status.segment, let take = status.segmentTake {
+            place = String(format: "Part %d, take %d", segment, take)
+        } else {
+            place = String(format: "Take %d", status.takeNumber)
+        }
+        let key = title + "|" + place
+        if key != shownInfo {
+            shownInfo = key
+            info.nowPlayingInfo = [
+                MPMediaItemPropertyTitle: title,
+                MPMediaItemPropertyArtist: "AutoKam: " + place,
+                MPNowPlayingInfoPropertyPlaybackRate: status.recording ? 1.0 : 0.0,
+            ]
+        }
+        let state: MPNowPlayingPlaybackState = status.recording ? .playing : .paused
+        if info.playbackState != state { info.playbackState = state }
+    }
+}
+#endif

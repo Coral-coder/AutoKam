@@ -25,6 +25,8 @@ final class TakeWriter {
         var ok: Bool
         /// How many audio buffers made it into the file; 0 means a silent take.
         var audioBuffers: Int
+        /// Picture frames left out because the encoder wasn't ready for them.
+        var droppedFrames = 0
     }
 
     private let fileURL: URL
@@ -38,6 +40,7 @@ final class TakeWriter {
     private var startPTS = CMTime.invalid
     private var lastPTS = CMTime.invalid
     private var audioBuffers = 0
+    private var droppedFrames = 0
     private var failed = false
     /// Set by `finish(at:)`: the moment on the camera's clock the take ends. Frames still on
     /// their way in (the capture queue can run behind) keep being written up to it, and
@@ -74,7 +77,10 @@ final class TakeWriter {
         }
         guard let writer, writer.status == .writing, let videoInput, let expected = dimensions,
               expected.width == dims.width, expected.height == dims.height else { return }
-        guard videoInput.isReadyForMoreMediaData else { return }
+        guard videoInput.isReadyForMoreMediaData else {
+            droppedFrames += 1
+            return
+        }
         if videoInput.append(sampleBuffer) {
             lastPTS = pts
         } else if writer.status == .failed {
@@ -103,8 +109,12 @@ final class TakeWriter {
     /// to that moment that are still queued are written first; if they don't arrive within
     /// `wait` seconds (the camera stopped), it ends with what it has. `completion` runs once.
     /// Must be called on the capture queue; `queue` is that queue, for the time limit.
+    /// Called again, the new completion gets a failed result straight away.
     func finish(at stop: CMTime, wait: Double = 3, queue: DispatchQueue, _ completion: @escaping (Result) -> Void) {
-        guard !closed, self.completion == nil else { return }
+        guard !closed, self.completion == nil else {
+            completion(Result(bytes: 0, duration: 0, ok: false, audioBuffers: 0, droppedFrames: droppedFrames))
+            return
+        }
         self.completion = completion
         guard writer != nil, stop.isValid else { close(); return }
         stopPTS = stop
@@ -122,7 +132,7 @@ final class TakeWriter {
         self.completion = nil
         guard let writer, writer.status == .writing else {
             writer?.cancelWriting()
-            completion(Result(bytes: 0, duration: 0, ok: false, audioBuffers: 0))
+            completion(Result(bytes: 0, duration: 0, ok: false, audioBuffers: 0, droppedFrames: droppedFrames))
             return
         }
         var duration = 0.0
@@ -139,10 +149,12 @@ final class TakeWriter {
         audioInput?.markAsFinished()
         let url = fileURL
         let buffers = audioBuffers
+        let dropped = droppedFrames
         writer.finishWriting {
             let ok = writer.status == .completed
             let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? 0
-            completion(Result(bytes: ok ? size : 0, duration: duration, ok: ok, audioBuffers: buffers))
+            completion(Result(bytes: ok ? size : 0, duration: duration, ok: ok, audioBuffers: buffers,
+                              droppedFrames: dropped))
         }
     }
 

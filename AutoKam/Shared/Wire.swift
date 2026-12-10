@@ -171,6 +171,11 @@ struct PhoneStatus: Codable, Hashable {
 
 enum RemoteCommand: String, Codable {
     case record, stop, retake, keep, markLastGood, cut
+    /// Media controls (back, play/pause, forward). The phone decides what each does from what
+    /// it's doing at that moment (see PhoneMediaControls.swift). Older phones ignore them.
+    case back, playPause, forward
+    /// Arrow keys: next and previous part, only while stopped.
+    case partUp, partDown
 }
 
 enum Message: Codable {
@@ -224,12 +229,19 @@ enum Message: Codable {
     /// balance from it).
     case pictureReading(PictureReading)
     /// Mac → iPhone: whether her face is on its side in the picture as it's recorded (nil: no
-    /// face seen), read from the live view about once a second.
+    /// face seen), read from the live view about once a second and sent when the answer
+    /// changes, and at least every 10 seconds (the phone gives up on the Mac after 15).
     case face(sideways: Bool?)
     /// Mac → iPhone: how much live view it wants. nil: whatever the iPhone is set to (its
     /// window is on screen); 0: none (window hidden, nothing reads it); otherwise at most that
     /// many pictures a second. Older phones ignore it and keep sending.
     case liveViewWanted(fps: Double?)
+    /// Mac → iPhone: she kept (true) or un-kept (false) take `id` on the Mac. Older phones
+    /// ignore it.
+    case takeGood(id: UUID, good: Bool)
+    /// Mac → iPhone: whether the Mac wants her sound while filming (liveAudio). It does only
+    /// while repeat-notice listening or voice commands are on. Older phones ignore it.
+    case liveAudioWanted(on: Bool)
 }
 
 enum VoiceCommand {

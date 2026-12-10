@@ -213,7 +213,7 @@ struct VUMeter: View {
                 .foregroundStyle(.white)
         }
         .padding(6)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
+        .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 10))
         .allowsHitTesting(false)
     }
 }
@@ -247,21 +247,22 @@ private struct VUBar: View {
             }
             .clipShape(RoundedRectangle(cornerRadius: 3))
         }
-        .animation(.linear(duration: 0.07), value: level)
+        // No animation: each reading is drawn as it comes (4 to 10 a second).
     }
 }
 
-/// Which microphone is recording: green when it's the external one.
+/// Which microphone is recording: green when it's the external one. Watches only the mic,
+/// not the sound level, so it doesn't redraw with the meter.
 struct MicChip: View {
-    @ObservedObject var meter: AudioMeter
+    @ObservedObject var mic: MicRoute
 
     var body: some View {
-        let detail = meter.isExternal ? (meter.isStereo ? " · stereo" : " · mono") : ""
-        Label(meter.micName + detail, systemImage: meter.isExternal ? "mic.fill" : "iphone")
+        let detail = mic.isExternal ? (mic.isStereo ? " · stereo" : " · mono") : ""
+        Label(mic.micName + detail, systemImage: mic.isExternal ? "mic.fill" : "iphone")
             .font(.caption.weight(.semibold))
             .lineLimit(1)
             .padding(.horizontal, 10).padding(.vertical, 5)
-            .background(meter.isExternal ? Color.green.opacity(0.8) : Color.black.opacity(0.5), in: Capsule())
+            .background(mic.isExternal ? Color.green.opacity(0.8) : Color.black.opacity(0.5), in: Capsule())
             .foregroundStyle(.white)
     }
 }
@@ -286,7 +287,8 @@ final class LevelMeter: ObservableObject {
         guard motion.isDeviceMotionAvailable, !motion.isDeviceMotionActive else { return }
         motion.deviceMotionUpdateInterval = 1.0 / 30
         motion.startDeviceMotionUpdates(to: .main) { [weak self] data, _ in
-            guard let self, let g = data?.gravity else { return }
+            // A reading already queued when the updates were stopped is dropped.
+            guard let self, self.motion.isDeviceMotionActive, let g = data?.gravity else { return }
             if abs(g.z) > 0.9 {
                 if self.degrees != nil { self.degrees = nil; self.smoothed = nil }
                 return
@@ -303,7 +305,13 @@ final class LevelMeter: ObservableObject {
         }
     }
 
-    func stop() { motion.stopDeviceMotionUpdates() }
+    /// Stops reading the tilt and takes the line off the screen (it would only show an old
+    /// reading). Used during takes and when the line is switched off.
+    func stop() {
+        motion.stopDeviceMotionUpdates()
+        smoothed = nil
+        if degrees != nil { degrees = nil }
+    }
 }
 
 /// A horizon line across the middle of the frame: it stays parallel to the real horizon and
@@ -335,7 +343,6 @@ struct LevelIndicator: View {
                     .shadow(color: .black.opacity(0.6), radius: 1)
                     .offset(y: 16)
             }
-            .animation(.easeOut(duration: 0.1), value: degrees)
             .allowsHitTesting(false)
         }
     }

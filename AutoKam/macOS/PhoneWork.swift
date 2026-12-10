@@ -8,7 +8,10 @@ import QuartzCore
 /// to film, focus and read her hand signs:
 ///  - reading a small copy of the picture every 2 seconds for exposure and white balance
 ///    (PictureCheck: blown-out highlights, the whitest thing, her white spot, the two flags);
-///  - looking at the live view about once a second to see if her face is on its side.
+///  - looking at the live view about once a second to see if her face is on its side. The
+///    phone counts a few answers in a row before it warns her or clears the warning, so each
+///    answer goes out for the first 6 looks after it changes; after that only every 10
+///    seconds, so the phone (which gives up on the Mac after 15) keeps relying on it.
 /// The answers go straight back to the phone, which acts on them as it did before.
 final class PhoneWork {
     private let pictureQueue = DispatchQueue(label: "autokam.phonework.picture", qos: .userInitiated)
@@ -17,6 +20,12 @@ final class PhoneWork {
     private var pictureBusy = false
     private var faceBusy = false
     private var lastFace = 0.0
+    /// The last face answer sent, and when (nil: none sent yet).
+    private var sentFace: (sideways: Bool?, at: Double)?
+    /// How many looks in a row gave the same answer.
+    private var sameFace = 0
+    /// Who it went to: a new connection gets the answer straight away.
+    private weak var sentFacePeer: PeerConnection?
 
     private let faceRequest = VNDetectFaceRectanglesRequest()
 
@@ -55,9 +64,21 @@ final class PhoneWork {
                     sideways = degrees > 55 && degrees < 125
                 }
             }
-            peer?.send(.face(sideways: sideways))
             guard let self else { return }
-            self.lock.lock(); self.faceBusy = false; self.lock.unlock()
+            let now = CACurrentMediaTime()
+            self.lock.lock()
+            let samePeer = peer != nil && self.sentFacePeer === peer
+            let changed = self.sentFace.map { $0.sideways != sideways } ?? true
+            self.sameFace = changed ? 1 : self.sameFace + 1
+            let send = !samePeer || changed || self.sameFace <= 6
+                || now - (self.sentFace?.at ?? 0) >= 10
+            if send {
+                self.sentFace = (sideways, now)
+                self.sentFacePeer = peer
+            }
+            self.faceBusy = false
+            self.lock.unlock()
+            if send { peer?.send(.face(sideways: sideways)) }
         }
     }
 }

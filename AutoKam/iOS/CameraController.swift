@@ -2,6 +2,7 @@
 import AVFoundation
 import ImageIO
 import CallKit
+import QuartzCore
 
 /// Owns the capture session. Video frames come out upright (rotation is applied on the
 /// connection) so recording, gesture detection and the Mac preview all see the same image.
@@ -29,6 +30,11 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
     private let sessionQueue = DispatchQueue(label: "autokam.session")
     private let captureQueue = DispatchQueue(label: "autokam.capture", qos: .userInitiated)
+    private let metadataQueue = DispatchQueue(label: "autokam.metadata", qos: .utility)
+    /// When faces were last passed on (metadata queue only).
+    private var lastFacesAt = 0.0
+    /// Guards `rotation` and `frameSize`, which the capture queue and the main thread share.
+    private let stateLock = NSLock()
     private let videoOutput = AVCaptureVideoDataOutput()
     private let audioOutput = AVCaptureAudioDataOutput()
     private var videoInput: AVCaptureDeviceInput?
@@ -36,7 +42,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     private var micInput: AVCaptureDeviceInput?
     private let metadataOutput = AVCaptureMetadataOutput()
     private var focusObservation: NSKeyValueObservation?
-    /// Faces the camera sees (for the focus target). Main queue.
+    /// Faces the camera sees (for the focus target), at most 4 times a second. Main queue.
     var onFaces: (([AVMetadataObject]) -> Void)?
     /// Whether autofocus is moving right now. Main queue.
     var onFocusAdjusting: ((Bool) -> Void)?
@@ -116,7 +122,9 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 if session.canAddOutput(audioOutput) { session.addOutput(audioOutput) }
                 if session.canAddOutput(metadataOutput) {
                     session.addOutput(metadataOutput)
-                    metadataOutput.setMetadataObjectsDelegate(self, queue: .main)
+                    // Faces arrive with every frame; they're thinned out on this queue before
+                    // anything reaches the main thread.
+                    metadataOutput.setMetadataObjectsDelegate(self, queue: metadataQueue)
                 }
             }
 
@@ -263,10 +271,14 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
     /// Clockwise degrees that turn sensor frames upright (0, 90, 180 or 270). Recordings and
     /// gesture detection use it; it's only changed between takes.
-    private(set) var rotation: CGFloat = 90
+    private var _rotation: CGFloat = 90
+    var rotation: CGFloat {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return _rotation
+    }
 
     func setRotation(_ angle: CGFloat) {
-        rotation = angle
+        stateLock.lock(); _rotation = angle; stateLock.unlock()
     }
 
     static func orientation(for angle: CGFloat) -> CGImagePropertyOrientation {
@@ -366,11 +378,19 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     }
 
     func metadataOutput(_ output: AVCaptureMetadataOutput, didOutput metadataObjects: [AVMetadataObject], from connection: AVCaptureConnection) {
-        onFaces?(metadataObjects)
+        // The focus box only needs a few of these (up to 60 a second come in).
+        let now = CACurrentMediaTime()
+        guard now - lastFacesAt >= 0.25 else { return }
+        lastFacesAt = now
+        DispatchQueue.main.async { [weak self] in self?.onFaces?(metadataObjects) }
     }
 
     /// Size of the (upright) frames, for converting positions found in them.
-    private var frameSize = CGSize(width: 1080, height: 1920)
+    private var _frameSize = CGSize(width: 1080, height: 1920)
+    private var frameSize: CGSize {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return _frameSize
+    }
 
     /// A point in the upright frame (0–1, origin top-left) as a focus point of interest.
     func devicePoint(forFramePoint upright: CGPoint) -> CGPoint {
@@ -494,6 +514,9 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     /// file is complete.
     func stopTake(_ completion: @escaping (TakeWriter.Result) -> Void) {
         let stop = CMClockGetTime(session.synchronizationClock ?? CMClockGetHostTimeClock())
+        // With the camera stopped (the app went to the background), no more frames will come:
+        // don't wait long for them.
+        let wait = session.isRunning ? 3.0 : 0.3
         captureQueue.async { [self] in
             guard let current = writer else {
                 completion(TakeWriter.Result(bytes: 0, duration: 0, ok: false, audioBuffers: 0))
@@ -502,7 +525,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             writer = nil
             lastStop = stop
             finishing.append(current)
-            current.finish(at: stop, queue: captureQueue) { [weak self] result in
+            current.finish(at: stop, wait: wait, queue: captureQueue) { [weak self] result in
                 completion(result)
                 self?.captureQueue.async { self?.finishing.removeAll { $0.isClosed } }
             }
@@ -514,14 +537,17 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         if output === videoOutput {
+            stateLock.lock()
             if let format = CMSampleBufferGetFormatDescription(sampleBuffer) {
                 let dims = CMVideoFormatDescriptionGetDimensions(format)
-                frameSize = CGSize(width: CGFloat(dims.width), height: CGFloat(dims.height))
+                _frameSize = CGSize(width: CGFloat(dims.width), height: CGFloat(dims.height))
             }
+            let angle = _rotation
+            stateLock.unlock()
             for old in finishing { old.appendVideo(sampleBuffer) }
             if !finishing.isEmpty { finishing.removeAll { $0.isClosed } }
             writer?.appendVideo(sampleBuffer)
-            frameHandler?(sampleBuffer, Self.orientation(for: rotation))
+            frameHandler?(sampleBuffer, Self.orientation(for: angle))
         } else {
             for old in finishing { old.appendAudio(sampleBuffer) }
             writer?.appendAudio(sampleBuffer)
