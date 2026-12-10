@@ -119,24 +119,14 @@ Storage > Send to the Mac while filming.
   products in the background are ignored. Drag its label to move it and its corner to resize
   it. Settings → Focus → Only products inside the product box; the same section puts it back
   in the middle. It's locked while recording.
-- **Box and name**: while you hold a product up, a box is drawn around the product itself, pink
-  until the Mac knows what it is, then blue with its name. Settings → On screen.
-- The Mac only looks inside the product box when it works out the product from the movie.
-- **The Mac does the looking.** While she films, the Mac reads barcodes and finds the product
-  in the iPhone's live view, tells the phone where to draw the box and focus, and asks it for a
-  sharp close-up when it needs one. Every barcode kind is read; a number no product list knows
-  still shows on the phone as "UPC …" and is noted on the take. The phone only reads her hand.
-
-## Voice commands
-
-"Cam next", "cam restart" and "cam stop" do what ✌️, ✋ and 👍 do. Mac → Final Cut Pro box →
-Voice commands (off by default). The Mac listens to the phone's sound with Apple's on-device
-speech recognizer, during takes and, while this is on, between takes. The take is cut where
-"cam" began, and the command words are taken out of the captions.
+- **Nothing is identified while filming.** Holding something up only makes the phone focus on
+  it. Once the take's file reaches the Mac, the Mac reads frames from it (a second after each
+  time she held something up, or where she names it) inside the product box, reads any
+  barcode or the label, and looks up the ingredients. The phone sends no pictures for this.
 
 ## Media controls (back, play/pause, forward)
 
-Like a music player. None of them trim the take; only a hand sign or a voice command does.
+Like a music player. None of them trim the take; only a hand sign does.
 
 - **Back (Left Arrow):** while filming, stops this try, keeps its file and starts the same part
   again (with the count-in set in Settings); when not filming, starts a take.
@@ -161,11 +151,9 @@ browser; AutoKam doesn't read those sites.
 
 ## Repeated lines
 
-While filming, the phone sends the Mac a small copy of her voice (16 kHz mono, about 32 KB a
-second). The Mac listens with Apple's speech recognizer and, when she pauses and then says a
-line she just said, shows "You said that again" on the phone (and on the Mac). It only
-suggests a fresh try; nothing is cut. Mac → Final Cut Pro box → "Point it out when you pause
-and say a line again".
+The phone sends no separate sound. Once a take's file arrives, the Mac's captions are checked
+for a line said again after a pause, and the Mac and the phone say which take has one. It only
+suggests a fresh try; nothing is cut. Mac → Final Cut Pro box → Repeated lines.
 
 ## What runs where
 
@@ -173,18 +161,17 @@ and say a line again".
 |---|---|
 | Filming and encoding the video | Exposure and white balance reading (from a tiny copy the phone sends every 2 seconds) |
 | Hand signs (Vision hand pose, 4 a second with a hand in view, 2 a second without) | Sideways-face check (from the live view, about once a second) |
-| Focus on her face (the camera's own face finder) | Barcode reading, product finding and the product box |
-| Sharp close-ups, only when the Mac asks | Listening for repeated lines and voice commands |
-| | Captions, product lookups and the Final Cut files |
+| Focus on her face (the camera's own face finder) | Captions, repeated lines, product finding and lookups, from the take's file |
+| | The Final Cut files |
 
-The phone only sends the live view while the Mac window is on screen. With the window hidden
-it sends 2 pictures a second for barcodes (4 while you hold something up), or none when
-product lookups are off.
+Hands are read only inside the gesture box (plus the product box when showing a product is
+looked for); in both-hands mode the whole picture is read.
 
-To spare the phone, the Mac asks for a sharp look at the empty product box only every 10
-seconds and never while filming, sends the product box and the sideways-face answer only when
-they change (the face at least every 10 seconds), and asks for her sound while filming only
-when repeated-line listening or voice commands are on.
+**Mac View** (switch at the top of the Mac window): off means the phone sends no pictures at
+all (no live view, no picture copies, no close-ups) and the Mac shows no live picture; the
+phone then reads exposure, white balance and a sideways face itself. "Send live view" off on
+the phone does the same. With Mac View on, the live view is sent only while the Mac window is
+on screen.
 
 With no Mac connected (or a Mac with an older AutoKam), the phone does the exposure,
 white balance and sideways-face checks itself, so filming alone still works.
@@ -195,7 +182,7 @@ AutoKam watches iOS's thermal state and the camera's own pressure level.
 
 - **Warm:** the live view on the Mac drops to 8 frames a second.
 - **Hot:** filming stays at the frame rate you chose. Hands are read less often, the live view
-  is small and slow, product close-ups stop and transfers wait. A notice says so.
+  is small and slow, and transfers wait. A notice says so.
 - **Too hot:** the take is stopped and saved, and a new take can't start until it cools.
 - When it cools down everything goes back to normal and waiting takes are sent.
 
