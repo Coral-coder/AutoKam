@@ -903,7 +903,7 @@ struct SettingsView: View {
         } header: {
             Text("Exposure")
         } footer: {
-            Text("If shiny skin or a product glows white, slide Brightness down a little (\u{2212}0.3 to \u{2212}0.7). Protect bright highlights uses the camera\u{2019}s extended range where it has one. With the automatic options on, the app watches the picture once a second: it turns the brightness down when shiny spots go pure white, and sets the colour so the whitest thing in view is neutral. Both hold still during a take (brightness can only go down). With Find my flags on, the ace flag\u{2019}s white and grey stripes set the white balance, and the rainbow flag is compared with the look you saved so you hear about it if the colour drifts.")
+            Text("If shiny skin or a product glows white, slide Brightness down a little (\u{2212}0.3 to \u{2212}0.7). Protect bright highlights uses the camera\u{2019}s extended range where it has one. With the automatic options on, the app watches the picture every 2 seconds: it turns the brightness down when shiny spots go pure white, and sets the colour so the whitest thing in view is neutral. Both hold still during a take (brightness can only go down). With Find my flags on, the ace flag\u{2019}s white and grey stripes set the white balance, and the rainbow flag is compared with the look you saved so you hear about it if the colour drifts.")
         }
         Section("Video") {
             Picker("Shape", selection: $model.orientationMode) {

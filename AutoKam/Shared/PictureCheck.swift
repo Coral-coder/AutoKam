@@ -3,7 +3,7 @@ import CoreGraphics
 
 /// What one look at a small copy of the picture found: how much is blown out to white, the
 /// colour of the whitest thing, her marked white spot, and the two flags. The phone sends the
-/// small copy once a second and the Mac reads it (so the phone only films, focuses and reads
+/// small copy every 2 seconds and the Mac reads it (so the phone only films, focuses and reads
 /// her hand signs); with no Mac connected, the phone reads it itself.
 struct PictureReading: Codable, Equatable {
     var blownShare = 0.0

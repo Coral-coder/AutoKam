@@ -154,11 +154,15 @@ and say a line again".
 
 | On the iPhone (only what has to be instant) | On the Mac |
 |---|---|
-| Filming and encoding the video | Exposure and white balance reading (from a tiny copy the phone sends once a second) |
-| Hand signs (Vision hand pose, 10 a second, 4 a second with no hand in view) | Sideways-face check (from the live view, about once a second) |
+| Filming and encoding the video | Exposure and white balance reading (from a tiny copy the phone sends every 2 seconds) |
+| Hand signs (Vision hand pose, 4 a second with a hand in view, 2 a second without) | Sideways-face check (from the live view, about once a second) |
 | Focus on her face (the camera's own face finder) | Barcode reading, product finding and the product box |
 | Sharp close-ups, only when the Mac asks | Listening for repeated lines and voice commands |
 | | Captions, product lookups and the Final Cut files |
+
+The phone only sends the live view while the Mac window is on screen. With the window hidden
+it sends 2 pictures a second for barcodes (4 while you hold something up), or none when
+product lookups are off.
 
 With no Mac connected (or a Mac with an older AutoKam), the phone does the exposure,
 white balance and sideways-face checks itself, so filming alone still works.
@@ -168,9 +172,8 @@ white balance and sideways-face checks itself, so filming alone still works.
 AutoKam watches iOS's thermal state and the camera's own pressure level.
 
 - **Warm:** the live view on the Mac drops to 8 frames a second.
-- **Hot:** filming drops to 30 fps, hands are read less often, the live view is small and
-  slow, product close-ups stop and transfers wait. A notice says so. 4K 30 or 1080p 60 runs
-  cooler than 4K 60.
+- **Hot:** filming stays at the frame rate you chose. Hands are read less often, the live view
+  is small and slow, product close-ups stop and transfers wait. A notice says so.
 - **Too hot:** the take is stopped and saved, and a new take can't start until it cools.
 - When it cools down everything goes back to normal and waiting takes are sent.
 

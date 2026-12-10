@@ -6,7 +6,7 @@ import QuartzCore
 
 /// Work the iPhone used to do on every frame and now hands to the Mac, so the phone only has
 /// to film, focus and read her hand signs:
-///  - reading a small copy of the picture once a second for exposure and white balance
+///  - reading a small copy of the picture every 2 seconds for exposure and white balance
 ///    (PictureCheck: blown-out highlights, the whitest thing, her white spot, the two flags);
 ///  - looking at the live view about once a second to see if her face is on its side.
 /// The answers go straight back to the phone, which acts on them as it did before.

@@ -34,7 +34,7 @@ struct GestureProgress: Equatable {
     var progress: Double
 }
 
-/// Looks for ✋ / ✌️ / 👍 held for `holdDuration` seconds, checking about 20 times a second
+/// Looks for ✋ / ✌️ / 👍 held for `holdDuration` seconds, checking 2 to 4 times a second
 /// on the phone itself. Callbacks arrive on the main queue.
 final class GestureDetector {
     var enabled = true
@@ -84,11 +84,12 @@ final class GestureDetector {
     /// When set, only something held up inside this part of the frame counts as a product
     /// (upright picture, 0–1, y up). Products and hands elsewhere (shelves behind her) are ignored.
     var productZone: CGRect?
-    /// Seconds between hand checks (10 a second, not every frame). Raised while the phone is hot.
-    var minInterval: Double = 0.1
-    /// Seconds between hand checks while no hand has been seen for a while: a hand coming
-    /// into view is still caught within a fraction of the one-second hold.
-    var idleInterval: Double = 0.25
+    /// Seconds between hand checks while a hand is in view (4 a second). A sign is held for a
+    /// second or more, so this sees it several times. Raised while the phone is hot.
+    var minInterval: Double = 0.25
+    /// Seconds between hand checks while no hand has been seen for a while (2 a second): a hand
+    /// coming into view is caught within half a second, well inside the hold.
+    var idleInterval: Double = 0.5
     /// When a hand was last seen (guarded by `lock`).
     private var anyHandAt: CFTimeInterval = 0
 
@@ -209,8 +210,8 @@ final class GestureDetector {
             return
         }
         guard let sighting else {
-            // A couple of dropped frames are forgiven; more and the hold starts over.
-            if current != nil, misses < 2 {
+            // One missed check (a quarter second) is forgiven; more and the hold starts over.
+            if current != nil, misses < 1 {
                 misses += 1
                 return
             }
@@ -230,7 +231,7 @@ final class GestureDetector {
         }
         frames += 1
         let progress = min(1, (now - since) / hold(for: sighting.gesture))
-        if progress >= 1 && frames >= tuning.minFrames {
+        if progress >= 1 && frames >= framesNeeded {
             let seenAt = firstSeen
             let gesture = sighting.gesture
             reset()
@@ -285,7 +286,21 @@ final class GestureDetector {
         DispatchQueue.main.async { self.onShowing?(framePoint) }
     }
 
+    /// The frames setting, but never more than the checks that fit in the hold (so a slower
+    /// check rate doesn't make her hold longer), and at least two.
+    private var framesNeeded: Int {
+        let fit = Int((tuning.hold / max(minInterval, 0.01)).rounded(.down)) + 1
+        return max(2, min(tuning.minFrames, fit))
+    }
+
+    private var lastReported: GestureProgress?
+    private var reportedOnce = false
+
+    /// Only changes go to the main queue.
     private func report(_ progress: GestureProgress?) {
+        if reportedOnce && progress == lastReported { return }
+        reportedOnce = true
+        lastReported = progress
         DispatchQueue.main.async { self.onProgress?(progress) }
     }
 

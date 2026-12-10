@@ -104,7 +104,12 @@ final class ReceiverModel: ObservableObject {
     @Published private(set) var captionStatus: String?
     private var captioning = Set<UUID>()
     private var lookingUp = Set<UUID>()
-    @Published var lookUpProducts: Bool { didSet { UserDefaults.standard.set(lookUpProducts, forKey: "lookUpProducts") } }
+    @Published var lookUpProducts: Bool {
+        didSet {
+            UserDefaults.standard.set(lookUpProducts, forKey: "lookUpProducts")
+            updateLiveViewWanted()
+        }
+    }
     /// Shop sites searched for ingredient lists, in order.
     @Published var shopDomains: [String] { didSet { UserDefaults.standard.set(shopDomains, forKey: "shopDomains") } }
     /// Listen while she films for a line said twice after a pause, and tell her on the phone.
@@ -232,6 +237,7 @@ final class ReceiverModel: ObservableObject {
                                                          reason: "Receiving takes from iPhone")
         startListening()
         keepDisplayAwakeWhileInFront()
+        watchWindowShowing()
         setUpLive()
     }
 
@@ -318,6 +324,51 @@ final class ReceiverModel: ObservableObject {
             ProcessInfo.processInfo.endActivity(token)
             self.displayAwake = nil
         })
+    }
+
+    // MARK: - How much live view the phone sends
+
+    /// Whether an AutoKam window is on screen (not hidden, minimized or covered).
+    private var windowShowing = true
+    private var sentLiveView: Double?? = .none
+
+    /// nil: the phone's own setting (the window shows it). Hidden: none, unless the Mac is
+    /// looking for products, which needs a few pictures a second to catch a barcode (more
+    /// while she's holding something up).
+    private var liveViewWanted: Double? {
+        if windowShowing { return nil }
+        guard lookUpProducts else { return 0 }
+        return watcher.showing != nil ? 4 : 2
+    }
+
+    private func updateLiveViewWanted() {
+        let wanted = liveViewWanted
+        if case let .some(sent) = sentLiveView, sent == wanted { return }
+        sentLiveView = .some(wanted)
+        broadcast(.liveViewWanted(fps: wanted))
+    }
+
+    private func watchWindowShowing() {
+        let center = NotificationCenter.default
+        let names: [Notification.Name] = [NSWindow.didChangeOcclusionStateNotification, NSWindow.didMiniaturizeNotification,
+                                          NSWindow.didDeminiaturizeNotification, NSApplication.didHideNotification,
+                                          NSApplication.didUnhideNotification, NSWindow.willCloseNotification]
+        for name in names {
+            appObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                // Closing takes effect after the notification.
+                DispatchQueue.main.async { self?.checkWindowShowing() }
+            })
+        }
+    }
+
+    private func checkWindowShowing() {
+        let showing = !NSApp.isHidden && NSApp.windows.contains { window in
+            window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
+                && !(window is NSPanel) && window.styleMask.contains(.titled)
+        }
+        guard showing != windowShowing else { return }
+        windowShowing = showing
+        updateLiveViewWanted()
     }
 
     // MARK: - Final Cut Pro
@@ -1190,6 +1241,7 @@ final class ReceiverModel: ObservableObject {
             // The Mac's notes are the main copy; an empty box leaves the phone's alone.
             if !notes.isEmpty { peer.send(.notes(text: notes)) }
             if voiceCommands { peer.send(.voiceCommands(on: true)) }
+            peer.send(.liveViewWanted(fps: liveViewWanted))
         case let .takeInfo(info):
             if info.finished {
                 if filmingTake == info.id { filmingTake = nil }
@@ -1220,6 +1272,7 @@ final class ReceiverModel: ObservableObject {
         case let .showing(point):
             livePeer = peer
             watcher.showing = point.flatMap { $0.count == 2 ? CGPoint(x: $0[0], y: $0[1]) : nil }
+            updateLiveViewWanted()
         case let .liveAudio(id, rate):
             if voiceCommands {
                 voicePeer = peer

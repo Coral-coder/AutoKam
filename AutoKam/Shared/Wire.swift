@@ -204,7 +204,7 @@ enum Message: Codable {
     /// take `take` (nil: between takes).
     case voiceAction(command: String, take: UUID?, at: Double)
     /// iPhone → Mac: a small copy of the picture (payload: `width` × `height` pixels, 4 bytes
-    /// each in blue, green, red, alpha order, rows packed), once a second, for the Mac to read
+    /// each in blue, green, red, alpha order, rows packed), every 2 seconds, for the Mac to read
     /// with PictureCheck. `marked`: her white spot (x, y, 0–1), `flags`: look for the flags.
     case pictureSample(width: Int, height: Int, marked: [Double]?, flags: Bool)
     /// Mac → iPhone: what the last picture copy showed (the phone sets exposure and white
@@ -213,6 +213,10 @@ enum Message: Codable {
     /// Mac → iPhone: whether her face is on its side in the picture as it's recorded (nil: no
     /// face seen), read from the live view about once a second.
     case face(sideways: Bool?)
+    /// Mac → iPhone: how much live view it wants. nil: whatever the iPhone is set to (its
+    /// window is on screen); 0: none (window hidden, nothing reads it); otherwise at most that
+    /// many pictures a second. Older phones ignore it and keep sending.
+    case liveViewWanted(fps: Double?)
 }
 
 enum VoiceCommand {

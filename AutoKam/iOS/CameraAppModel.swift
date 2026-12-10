@@ -310,7 +310,7 @@ struct CaptureSettings: Codable, Equatable {
     }
 }
 
-/// Which microphone is in use and how loud it is. Updated ~15 times a second, kept apart
+/// Which microphone is in use and how loud it is. Updated 10 times a second, kept apart
 /// from the main model so only the meter redraws.
 final class AudioMeter: ObservableObject {
     struct Channel: Equatable {
@@ -328,9 +328,17 @@ final class AudioMeter: ObservableObject {
 
     var isStereo: Bool { channels.count >= 2 }
 
+    /// Off when the meter isn't on screen: the silence warning still hears the sound, but
+    /// nothing redraws.
+    var visible = true
+
     func update(_ levels: [CameraController.ChannelLevel]) {
         let new = levels.prefix(2).map { Channel(average: $0.average, peak: $0.peak) }
         if new.contains(where: { $0.peak > silenceThreshold }) { lastSoundAt = Date() }
+        guard visible else {
+            if !channels.isEmpty { channels = [] }
+            return
+        }
         if new != channels { channels = new }
     }
 
@@ -554,6 +562,10 @@ final class CameraAppModel: ObservableObject {
     // Read on the capture queue.
     private var previewEnabled = true
     private var previewMirrored = false // the Mac view matches the recording: never mirrored
+    /// What the Mac asked for (see Message.liveViewWanted): -1 = the phone's own setting (also
+    /// until it says, so an older Mac still gets the live view), 0 = none. Read on the camera
+    /// queue.
+    private var macLiveViewFPS: Double = -1
     // Read on the capture queue.
     /// A close-up to grab on the next frame: where, for which take, how far into it.
     private var pendingShot: (point: CGPoint, take: UUID, at: Double, rect: CGRect?)?
@@ -660,7 +672,7 @@ final class CameraAppModel: ObservableObject {
         // Count-in beeps play while the microphone is live.
         try? AVAudioSession.sharedInstance().setAllowHapticsAndSystemSoundsDuringRecording(true)
         meter.updateRoute()
-        level.start()
+        if settings.showLevel { level.start() }
         routeObserver = NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
             self?.routeChanged()
         }
@@ -670,7 +682,7 @@ final class CameraAppModel: ObservableObject {
             self?.sendStatus()
             self?.listenBetweenTakes()
         }
-        meterTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 15, repeats: true) { [weak self] _ in
+        meterTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 10, repeats: true) { [weak self] _ in
             guard let self else { return }
             self.meter.update(self.camera.audioLevels())
         }
@@ -973,7 +985,14 @@ final class CameraAppModel: ObservableObject {
         productBox?.rect = screen
     }
 
+    /// The camera reports faces with every frame (up to 60 a second); the focus box only
+    /// needs a few of those.
+    private var lastFaceMetadata = 0.0
+
     private func updateFaces(_ objects: [AVMetadataObject]) {
+        let now = CACurrentMediaTime()
+        guard now - lastFaceMetadata >= 0.25 else { return }
+        lastFaceMetadata = now
         guard manualFocusPoint == nil, objectFocusPoint == nil, let layer = previewLayer else { return }
         let faces = objects.compactMap { $0 as? AVMetadataFaceObject }
         guard let face = faces.max(by: { $0.bounds.width * $0.bounds.height < $1.bounds.width * $1.bounds.height }),
@@ -1076,7 +1095,7 @@ final class CameraAppModel: ObservableObject {
         heatChanged()
     }
 
-    /// The phone got hotter or cooler. Hot (serious): film at 30 fps, read hands less often,
+    /// The phone got hotter or cooler. Hot (serious): keep her frame rate, read hands less often,
     /// send a smaller, slower live view, stop product close-ups and hold transfers. Too hot
     /// (critical): end the take and keep it, and wait for the phone to cool before the next.
     private func heatChanged() {
@@ -1092,7 +1111,7 @@ final class CameraAppModel: ObservableObject {
             cancelCountdown()
             showToast("iPhone is too hot to film. Let it cool down.", color: .red)
         } else if level >= 2 && old < 2 {
-            showToast("iPhone is hot: filming at 30 fps until it cools", color: .orange)
+            showToast("iPhone is hot: transfers wait until it cools. Filming stays at your frame rate.", color: .orange)
         } else if level < 2 && old >= 2 {
             showToast("iPhone has cooled down", color: .green)
             didConnect() // picks up held transfers
@@ -1103,12 +1122,13 @@ final class CameraAppModel: ObservableObject {
         let hot = heatLevel >= 2
         previewFPS = hot ? min(settings.previewFPS, 4) : heatLevel == 1 ? min(settings.previewFPS, 8) : settings.previewFPS
         previewSize = hot ? min(settings.previewSize, 480) : settings.previewSize
-        gestures.minInterval = hot ? 0.15 : 0.1
-        camera.setFrameRateCap(hot ? 30 : nil)
+        gestures.minInterval = hot ? 0.35 : 0.25
+        // Filming stays at the frame rate she chose; only the extras slow down.
+        camera.setFrameRateCap(nil)
         uploadGate.paused = hot
         let notice: String? = heatLevel >= 3
             ? "iPhone is too hot to film. Let it cool in the shade, out of its case."
-            : hot ? "iPhone is hot: 30 fps, transfers paused. 4K 30 or 1080p 60 runs cooler." : nil
+            : hot ? "iPhone is hot: transfers paused and live view slowed. Filming stays at your frame rate." : nil
         if heatNotice != notice { heatNotice = notice }
     }
 
@@ -1561,6 +1581,10 @@ final class CameraAppModel: ObservableObject {
         gestures.enabled = settings.gesturesEnabled
         if !settings.gesturesEnabled { gestureProgress = nil }
         previewEnabled = settings.sendPreview
+        meter.visible = settings.showVUMeter
+        if old.showLevel != settings.showLevel {
+            if settings.showLevel { level.start() } else { level.stop() }
+        }
         if old.mirrorPreview != settings.mirrorPreview || old.frontCamera != settings.frontCamera {
             applyPreviewAngle(rotationCoordinator?.videoRotationAngleForHorizonLevelPreview ?? 90)
         }
@@ -1662,13 +1686,13 @@ final class CameraAppModel: ObservableObject {
         camera.setExposure(bias: Float(settings.exposureBias + autoTrim), protectHighlights: settings.protectHighlights)
     }
 
-    /// Once a second, makes a small copy of the picture and has it read for: how much of it is
+    /// Every 2 seconds, makes a small copy of the picture and has it read for: how much of it is
     /// blown out to white; the colour of the whitest thing; her marked white spot; and the two
     /// flags. A connected Mac does the reading (PictureCheck) and sends back what it found; with
     /// no Mac, or one that doesn't answer, the phone reads it itself.
     private func checkPicture(_ pixelBuffer: CVPixelBuffer) {
         let now = CACurrentMediaTime()
-        guard now - lastPictureCheck > 1, !pictureBusy else { return }
+        guard now - lastPictureCheck > 2, !pictureBusy else { return }
         lastPictureCheck = now
         pictureBusy = true
         let marked = whiteSpotForCheck
@@ -1965,10 +1989,13 @@ final class CameraAppModel: ObservableObject {
                 link.send(.productShot(id: shot.take, at: shot.at), payload: jpeg)
             }
         }
-        if previewEnabled && link.hasReadyPeer {
+        // Live view only while the Mac has a use for it (its window is on screen, or it's
+        // looking for products); a hidden window gets nothing, so nothing is encoded or sent.
+        let macCap = macLiveViewFPS
+        if previewEnabled && macCap != 0 && link.hasReadyPeer {
             let link = self.link
             previewEncoder.encode(pixelBuffer, orientation: orientation, mirrored: previewMirrored,
-                                  fps: previewFPS, size: previewSize) { jpeg in
+                                  fps: macCap > 0 ? min(previewFPS, macCap) : previewFPS, size: previewSize) { jpeg in
                 link.sendPreview(jpeg)
             }
         }
@@ -2127,6 +2154,8 @@ final class CameraAppModel: ObservableObject {
         case let .face(sideways):
             lastMacFace = CACurrentMediaTime()
             faceChecked(sideways: sideways)
+        case let .liveViewWanted(fps):
+            macLiveViewFPS = fps.map { max(0, $0) } ?? -1
         case let .notes(text):
             if text != settings.notes {
                 notesFromMac = true
@@ -2164,6 +2193,7 @@ final class CameraAppModel: ObservableObject {
     private func didConnect() {
         guard link.isConnected else { return }
         macPicture.answered() // a newly connected Mac gets the chance to read the picture
+        macLiveViewFPS = -1 // until this Mac says what it wants
         for take in store.takes where !take.synced && take.info.finished && !take.fileDeleted {
             link.send(.takeInfo(take.info))
         }
@@ -2344,8 +2374,16 @@ final class CameraAppModel: ObservableObject {
             peaceWaits: settings.peaceWaits,
             productZone: settings.showProductBox ? (productArea?.wire ?? [0.2, 0.2, 0.6, 0.6]) : nil
         )
+        // Only what changed goes out (and once every 5 seconds regardless, so the Mac knows
+        // the phone is still there).
+        let now = CACurrentMediaTime()
+        guard status != lastSentStatus || now - lastStatusSentAt >= 5 else { return }
+        lastSentStatus = status
+        lastStatusSentAt = now
         link.send(.status(status))
     }
+    private var lastSentStatus: PhoneStatus?
+    private var lastStatusSentAt = 0.0
 
     private func flash(_ color: Color) {
         flashColor = color
