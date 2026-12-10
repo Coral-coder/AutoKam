@@ -80,6 +80,11 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
     private static let callNotice = "On a call — recording video without sound"
     private var writer: TakeWriter? // capture queue only
+    /// The take that was just stopped, still taking the frames from before the stop that were
+    /// queued behind it. Capture queue only.
+    private var finishing: [TakeWriter] = []
+    /// When the last take was stopped, on the camera's clock. Capture queue only.
+    private var lastStop = CMTime.invalid
 
     private(set) var currentDevice: AVCaptureDevice?
 
@@ -478,19 +483,30 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     /// Starts writing a take to `fileURL` on the phone.
     func startTake(fileURL: URL, config: TakeWriter.Config) {
         captureQueue.async { [self] in
-            writer = TakeWriter(fileURL: fileURL, config: config)
+            let fresh = TakeWriter(fileURL: fileURL, config: config)
+            fresh.notBefore = lastStop
+            writer = fresh
         }
     }
 
-    /// Ends the take. Calls back on a background thread once the file is complete.
+    /// Ends the take at this moment on the camera's clock: frames from before it that are still
+    /// on their way are written, nothing after it. Calls back on a background thread once the
+    /// file is complete.
     func stopTake(_ completion: @escaping (TakeWriter.Result) -> Void) {
+        let stop = CMClockGetTime(session.synchronizationClock ?? CMClockGetHostTimeClock())
         captureQueue.async { [self] in
             guard let current = writer else {
                 completion(TakeWriter.Result(bytes: 0, duration: 0, ok: false, audioBuffers: 0))
                 return
             }
             writer = nil
-            current.finish(completion)
+            lastStop = stop
+            finishing.append(current)
+            current.finish(at: stop, queue: captureQueue) { [weak self] result in
+                completion(result)
+                self?.captureQueue.async { self?.finishing.removeAll { $0.isClosed } }
+            }
+            finishing.removeAll { $0.isClosed }
         }
     }
 
@@ -502,9 +518,12 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 let dims = CMVideoFormatDescriptionGetDimensions(format)
                 frameSize = CGSize(width: CGFloat(dims.width), height: CGFloat(dims.height))
             }
+            for old in finishing { old.appendVideo(sampleBuffer) }
+            if !finishing.isEmpty { finishing.removeAll { $0.isClosed } }
             writer?.appendVideo(sampleBuffer)
             frameHandler?(sampleBuffer, Self.orientation(for: rotation))
         } else {
+            for old in finishing { old.appendAudio(sampleBuffer) }
             writer?.appendAudio(sampleBuffer)
             audioHandler?(sampleBuffer)
         }

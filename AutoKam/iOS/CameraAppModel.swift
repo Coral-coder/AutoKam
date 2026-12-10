@@ -611,6 +611,9 @@ final class CameraAppModel: ObservableObject {
     private var foundProduct: (rect: CGRect, at: Date)?
     /// Uploads wait while the phone is hot (read on the upload queue).
     private let uploadGate = UploadGate()
+    /// On while filming with "Send to the Mac while filming" off: nothing of any take is sent
+    /// until the take stops, and a transfer already going pauses where it is.
+    private let filmingGate = UploadGate()
     /// Takes whose sending was going on when the app closed twice; they wait for a tap.
     private var heldUploads = Set<UUID>()
     private var previewFPS = 15.0
@@ -1256,6 +1259,7 @@ final class CameraAppModel: ObservableObject {
         }
         let trim = settings.trimGesture
         let sent = stopLiveSend()
+        filmingGate.paused = false
         audioFeed.stop()
         idleListening = false
         repeatWork?.cancel()
@@ -1273,13 +1277,16 @@ final class CameraAppModel: ObservableObject {
                     if end > 0.5 && end < result.duration { info.trimEnd = end }
                 }
                 self.store.update(info)
-                // Send the finished file to the Mac straight away.
+                // Send the finished file to the Mac straight away, unless the next take has
+                // already started (then it waits for that one to stop, if sending while
+                // filming is off).
                 self.link.send(.takeInfo(info))
-                if result.bytes > 0 && self.link.isConnected && !self.uploadGate.paused {
+                if result.bytes > 0 && self.link.isConnected && !self.uploadGate.paused && !self.filmingGate.paused {
                     // The Mac already has most of it from while filming: send the rest, going
                     // back a little in case the end of the file changed as it was finished.
                     self.upload(info.id, from: self.resumePoint(sent))
                 }
+                self.resumeWaitingTransfers(except: info.id)
                 if !result.ok {
                     self.showToast("\(take.displayName) didn't record properly", color: .red)
                 } else if result.audioBuffers == 0 {
@@ -1638,6 +1645,7 @@ final class CameraAppModel: ObservableObject {
         let hdr = activeMode?.hdr ?? false
         let config = TakeWriter.Config(hevc: settings.hevc || hdr, rotation: angle, fps: fps,
                                        bitrate: videoBitrate(width: width, fps: fps), hdr: hdr)
+        filmingGate.paused = !settings.sendWhileFilming
         camera.startTake(fileURL: store.fileURL(for: info.id), config: config)
         startLiveSend(info.id)
         audioFeed.start(info.id)
@@ -2167,7 +2175,8 @@ final class CameraAppModel: ObservableObject {
                 uploading.remove(id)
                 store.markSynced(id, deleteFile: settings.deleteAfterTransfer)
             } else if let take = store.take(id), take.info.finished, !take.fileDeleted,
-                      have < take.info.totalBytes, !uploading.contains(id), !heldUploads.contains(id), !uploadGate.paused {
+                      have < take.info.totalBytes, !uploading.contains(id), !heldUploads.contains(id), !uploadGate.paused,
+                      !filmingGate.paused {
                 upload(id, from: resumePoint(have))
             }
         case let .command(command):
@@ -2265,13 +2274,13 @@ final class CameraAppModel: ObservableObject {
     /// thread, with up to four in flight so the network never sits idle. Stops while the
     /// phone is hot; the Mac's next status picks it up where it left off.
     private func upload(_ id: UUID, from offset: Int64) {
-        guard !uploading.contains(id), !heldUploads.contains(id), !uploadGate.paused else { return }
+        guard !uploading.contains(id), !heldUploads.contains(id), !uploadGate.paused, !filmingGate.paused else { return }
         let url = store.fileURL(for: id)
         guard FileManager.default.fileExists(atPath: url.path) else { return }
         uploading.insert(id)
         markUploading(id, true)
         let link = self.link
-        let gate = uploadGate
+        let gate = uploadGate, filming = filmingGate
         uploadQueue.async { [weak self] in
             defer {
                 DispatchQueue.main.async {
@@ -2281,7 +2290,7 @@ final class CameraAppModel: ObservableObject {
                     // Not confirmed yet (e.g. the Mac asked for the whole take again while this
                     // was still sending): tell the Mac about the take, and it says where to carry on.
                     if let take = self.store.take(id), !take.synced, take.info.finished, self.link.isConnected,
-                       self.statusAsks[id, default: 0] < 3 {
+                       !self.filmingGate.paused, self.statusAsks[id, default: 0] < 3 {
                         self.statusAsks[id, default: 0] += 1
                         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
                             guard let self, let take = self.store.take(id), !take.synced else { return }
@@ -2303,7 +2312,7 @@ final class CameraAppModel: ObservableObject {
             do { try handle.seek(toOffset: UInt64(offset)) } catch { return }
             while true {
                 failedLock.lock(); let stop = failed; failedLock.unlock()
-                if stop || !link.hasReadyPeer || gate.paused { break }
+                if stop || !link.hasReadyPeer || gate.paused || filming.paused { break }
                 guard let data = autoreleasepool(invoking: { try? handle.read(upToCount: 1 << 20) }), !data.isEmpty else { break }
                 if inFlight.wait(timeout: .now() + 30) == .timedOut { break }
                 link.sendFileChunk(id: id, offset: position, data: data) { ok in
@@ -2314,6 +2323,17 @@ final class CameraAppModel: ObservableObject {
             }
             // Let the last pieces go out before this take can be picked up again.
             for _ in 0 ..< 4 { _ = inFlight.wait(timeout: .now() + 30) }
+        }
+    }
+
+    /// After a take stops: takes whose sending waited (or was paused) while filming ask the Mac
+    /// where to carry on; its answer starts them. One at a time, after the take just filmed.
+    private func resumeWaitingTransfers(except current: UUID) {
+        guard link.isConnected, !uploadGate.paused, !filmingGate.paused else { return }
+        for take in store.takes where take.id != current && !take.synced && take.info.finished
+            && !take.fileDeleted && !uploading.contains(take.id) && !heldUploads.contains(take.id) {
+            statusAsks[take.id] = 0
+            link.send(.takeInfo(take.info))
         }
     }
 

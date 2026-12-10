@@ -39,6 +39,14 @@ final class TakeWriter {
     private var lastPTS = CMTime.invalid
     private var audioBuffers = 0
     private var failed = false
+    /// Set by `finish(at:)`: the moment on the camera's clock the take ends. Frames still on
+    /// their way in (the capture queue can run behind) keep being written up to it, and
+    /// nothing after it is, so the picture and the sound end together.
+    private var stopPTS = CMTime.invalid
+    private var completion: ((Result) -> Void)?
+    /// Frames from before this moment belong to the take before (still being finished).
+    var notBefore = CMTime.invalid
+    private var closed = false
 
     init(fileURL: URL, config: Config) {
         self.fileURL = fileURL
@@ -51,7 +59,14 @@ final class TakeWriter {
         guard !failed, let format = CMSampleBufferGetFormatDescription(sampleBuffer) else { return }
         let dims = CMVideoFormatDescriptionGetDimensions(format)
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        guard !closed else { return }
+        if stopPTS.isValid && CMTimeCompare(pts, stopPTS) >= 0 {
+            // The picture has caught up with the moment the take was stopped.
+            close()
+            return
+        }
         if writer == nil {
+            if notBefore.isValid && CMTimeCompare(pts, notBefore) < 0 { return }
             guard setUp(dimensions: dims, start: pts) else {
                 failed = true
                 return
@@ -78,23 +93,50 @@ final class TakeWriter {
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         let end = CMTimeAdd(pts, CMSampleBufferGetDuration(sampleBuffer))
         guard CMTimeCompare(end, startPTS) > 0 else { return } // entirely before the take
+        guard !closed, !stopPTS.isValid || CMTimeCompare(pts, stopPTS) < 0 else { return } // after the stop
         if audioInput.append(sampleBuffer) {
             audioBuffers += 1
         }
     }
 
-    func finish(_ completion: @escaping (Result) -> Void) {
+    /// Ends the take at `stop` (the camera clock's time when it was stopped). Picture frames up
+    /// to that moment that are still queued are written first; if they don't arrive within
+    /// `wait` seconds (the camera stopped), it ends with what it has. `completion` runs once.
+    /// Must be called on the capture queue; `queue` is that queue, for the time limit.
+    func finish(at stop: CMTime, wait: Double = 3, queue: DispatchQueue, _ completion: @escaping (Result) -> Void) {
+        guard !closed, self.completion == nil else { return }
+        self.completion = completion
+        guard writer != nil, stop.isValid else { close(); return }
+        stopPTS = stop
+        if lastPTS.isValid && CMTimeCompare(lastPTS, stop) >= 0 { close(); return }
+        queue.asyncAfter(deadline: .now() + wait) { [self] in close() }
+    }
+
+    /// Whether this writer has finished (or is finishing) and takes no more frames.
+    var isClosed: Bool { closed }
+
+    private func close() {
+        guard !closed else { return }
+        closed = true
+        let completion = self.completion ?? { _ in }
+        self.completion = nil
         guard let writer, writer.status == .writing else {
             writer?.cancelWriting()
             completion(Result(bytes: 0, duration: 0, ok: false, audioBuffers: 0))
             return
         }
+        var duration = 0.0
+        let frame = CMTime(value: 1, timescale: CMTimeScale(max(config.fps, 1)))
+        if startPTS.isValid && lastPTS.isValid {
+            // End the movie with the last picture frame, so sound that ran on a moment longer
+            // doesn't leave a stretch with no picture at the end. Apple: without endSession,
+            // the session ends at the last sample appended, whichever track it's in.
+            let end = CMTimeAdd(lastPTS, frame)
+            writer.endSession(atSourceTime: end)
+            duration = CMTimeGetSeconds(CMTimeSubtract(end, startPTS))
+        }
         videoInput?.markAsFinished()
         audioInput?.markAsFinished()
-        var duration = 0.0
-        if startPTS.isValid && lastPTS.isValid {
-            duration = CMTimeGetSeconds(CMTimeSubtract(lastPTS, startPTS)) + 1.0 / Double(max(config.fps, 1))
-        }
         let url = fileURL
         let buffers = audioBuffers
         writer.finishWriting {
