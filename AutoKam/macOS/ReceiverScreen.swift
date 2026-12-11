@@ -845,6 +845,9 @@ private struct FinalCutBox: View {
                     Toggle("Also import each take as it arrives (Final Cut asks every time)", isOn: $model.fcpImportTakes)
                     Toggle("Also rebuild the rough cut whenever a take is kept (Final Cut asks every time)", isOn: $model.fcpAutoTimeline)
                 }
+                if model.roughCutWasSent() {
+                    AppendFromLastSend(model: model)
+                }
                 if let status = model.fcpStatus {
                     HStack {
                         Text(status).font(.caption).foregroundStyle(.secondary)

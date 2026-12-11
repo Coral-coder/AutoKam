@@ -120,13 +120,38 @@ enum FinalCut {
     static func send(event: String, clips: [Clip], timeline: (name: String, segments: [[Clip]])?,
                      library: URL?, writeTo folder: URL, copyMedia: Bool = true,
                      marks: ((TimelineMarks) -> Void)? = nil) async -> Bool {
-        guard let app = appURL else { return false }
+        guard let app = appURL,
+              let document = await document(event: event, clips: clips, timeline: timeline, library: library,
+                                            copyMedia: copyMedia, marks: marks)
+        else { return false }
+
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let stamp = Int(Date().timeIntervalSince1970 * 1000)
+        let file = folder.appendingPathComponent("autokam-\(stamp).fcpxml")
+        guard (try? document.write(to: file, atomically: true, encoding: .utf8)) != nil else { return false }
+
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = false // keep Final Cut in the background
+        return await withCheckedContinuation { continuation in
+            NSWorkspace.shared.open([file], withApplicationAt: app, configuration: configuration) { _, error in
+                continuation.resume(returning: error == nil)
+            }
+        }
+    }
+
+    /// The FCPXML for `send`. `compound`: no event, project or library: the timeline becomes
+    /// one compound clip on its own, for dragging onto a project that's open in Final Cut
+    /// (Apple: clips dragged onto a timeline are inserted where they're dropped).
+    static func document(event: String, clips: [Clip], timeline: (name: String, segments: [[Clip]])?,
+                         library: URL?, copyMedia: Bool = true, marks: ((TimelineMarks) -> Void)? = nil,
+                         compound: Bool = false) async -> String? {
         var all: [Clip] = clips
         for clip in (timeline?.segments ?? []).flatMap({ $0 }) where !all.contains(where: { $0.url == clip.url }) { all.append(clip) }
         var media: [URL: Media] = [:]
         for clip in all { media[clip.url] = await inspect(clip.url) }
         let usable = all.filter { media[$0.url] != nil }
-        guard !usable.isEmpty else { return false }
+        guard !usable.isEmpty else { return nil }
+        var compoundClip: String?
 
         // One <format> per frame rate and size, one <asset> per file.
         var formats: [String: String] = [:]
@@ -327,6 +352,20 @@ enum FinalCut {
                 }
             }
             marks?(result)
+            if compound {
+                // A compound clip: the sequence is a shared resource, the clip refers to it.
+                let mediaID = newID()
+                resources.append("""
+                <media id="\(mediaID)" name="\(xml(timeline.name))">
+                    <sequence format="\(sequenceFormat)" tcStart="0s" tcFormat="NDF" audioLayout="stereo" audioRate="48k">
+                        <spine>
+                        \(spine.joined(separator: "\n"))
+                        </spine>
+                    </sequence>
+                </media>
+                """)
+                compoundClip = "<ref-clip ref=\"\(mediaID)\" name=\"\(xml(timeline.name))\" duration=\"\(position)/\(fps)s\"/>"
+            } else {
             eventBody += """
 
             <project name="\(xml(timeline.name))">
@@ -337,6 +376,20 @@ enum FinalCut {
                 </sequence>
             </project>
             """
+            }
+        }
+        if compound {
+            guard let compoundClip else { return nil }
+            return """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <!DOCTYPE fcpxml>
+            <fcpxml version="1.10">
+                <resources>
+                \(resources.joined(separator: "\n"))
+                </resources>
+                \(compoundClip)
+            </fcpxml>
+            """
         }
         let eventXML = "<event name=\"\(xml(event))\">\n\(eventBody)\n</event>"
         // Final Cut matches the library by its exact URL, as a folder (ending in "/").
@@ -345,7 +398,7 @@ enum FinalCut {
             if !location.hasSuffix("/") { location += "/" }
             return "<library location=\"\(xml(location))\">\n\(eventXML)\n</library>"
         } ?? eventXML
-        let document = """
+        return """
         <?xml version="1.0" encoding="UTF-8"?>
         <!DOCTYPE fcpxml>
         <fcpxml version="1.10">
@@ -356,19 +409,6 @@ enum FinalCut {
             \(body)
         </fcpxml>
         """
-
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let stamp = Int(Date().timeIntervalSince1970 * 1000)
-        let file = folder.appendingPathComponent("autokam-\(stamp).fcpxml")
-        guard (try? document.write(to: file, atomically: true, encoding: .utf8)) != nil else { return false }
-
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.activates = false // keep Final Cut in the background
-        return await withCheckedContinuation { continuation in
-            NSWorkspace.shared.open([file], withApplicationAt: app, configuration: configuration) { _, error in
-                continuation.resume(returning: error == nil)
-            }
-        }
     }
 
     /// Every media file AutoKam has sent to Final Cut from `folder` (read from the FCPXML it wrote).

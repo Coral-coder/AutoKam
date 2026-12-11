@@ -67,6 +67,7 @@ final class MediaKeys {
     private var shownInfo: String?
     private var claimed = false
     private var keyMonitor: Any?
+    private var clickMonitor: Any?
 
     func attach(_ model: ReceiverModel) {
         watchKeys()
@@ -101,13 +102,71 @@ final class MediaKeys {
     /// types or moves as usual) while she's typing in a text box, while a sheet or dialog is up,
     /// with any modifier key held, or with no iPhone connected. Otherwise one press sends one
     /// command, and holding the key down doesn't repeat it.
+    ///
+    /// Leaving a text box (the session name, search, the notes): a click anywhere that isn't a
+    /// text box, Escape, or Return in a one-line box ends the typing, so the remote's keys work
+    /// again straight away. Inside the box the arrows and Return type and move as usual.
     private func watchKeys() {
         guard keyMonitor == nil else { return }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            if Self.endTyping(for: event) { return nil }
             guard let self, let action = self.remoteAction(for: event) else { return event }
             if !event.isARepeat { self.model?.send(action) }
             return nil
         }
+        clickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { event in
+            Self.endTypingOnClick(event)
+            return event
+        }
+    }
+
+    /// The text she's typing in, in a main window (not a sheet or dialog, which keep their own
+    /// Escape and Return): a one-line box's field editor or a text view like the notes.
+    private static func typing(in window: NSWindow?) -> NSTextView? {
+        guard let window, NSApp.modalWindow == nil, window.attachedSheet == nil, window.sheetParent == nil,
+              let text = window.firstResponder as? NSTextView else { return nil }
+        return text
+    }
+
+    /// Escape ends the typing (the key is used up). Return in a one-line box does what it always
+    /// did (e.g. Rename) and then ends the typing; Return in the notes still makes a new line.
+    /// Returns true if the key was used up here.
+    private static func endTyping(for event: NSEvent) -> Bool {
+        let held = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            .subtracting([.function, .numericPad, .capsLock])
+        guard held.isEmpty else { return false }
+        let window = event.window ?? NSApp.keyWindow
+        guard let window, let text = typing(in: window) else { return false }
+        switch event.keyCode {
+        case 53: // Escape
+            window.makeFirstResponder(nil)
+            return true
+        case 36, 76: // Return, keypad Enter
+            guard text.isFieldEditor else { return false }
+            DispatchQueue.main.async {
+                if window.firstResponder === text { window.makeFirstResponder(nil) }
+            }
+            return false
+        default:
+            return false
+        }
+    }
+
+    /// A click on anything but a text box ends the typing. The click still does what it does
+    /// (presses the button, picks the take, …).
+    private static func endTypingOnClick(_ event: NSEvent) {
+        guard let window = event.window, let text = typing(in: window), let content = window.contentView else { return }
+        // hitTest takes a point in the superview's coordinates.
+        let point = content.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow
+        guard let hit = content.hitTest(point) else { return } // title bar and the like
+        var view: NSView? = hit
+        while let v = view {
+            // Still in a text box (this one or another): AppKit moves the typing itself.
+            if v === text || v is NSText || v is NSTextField { return }
+            if let scroll = v as? NSScrollView, scroll.documentView is NSTextView { return }
+            view = v.superview
+        }
+        window.makeFirstResponder(nil)
     }
 
     /// What a key from the remote means here, or nil to pass it on untouched.

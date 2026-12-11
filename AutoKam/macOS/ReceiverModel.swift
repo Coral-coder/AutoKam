@@ -949,6 +949,76 @@ final class ReceiverModel: ObservableObject {
         return Set(ready.filter { sent[$0.id.uuidString] != sentState($0) }.map(\.id))
     }
 
+    // MARK: - Append from last send (drag tile)
+
+    /// The new and changed takes since the last send, ready to drag onto the project that's open
+    /// in Final Cut as one compound clip. Made ahead of time, because a drag has to hand its
+    /// data over the moment it's dropped.
+    struct AppendDrag {
+        var session: String
+        var name: String
+        var xml: Data
+        var count: Int
+        var takes: [String: SentTake]
+    }
+
+    @Published private(set) var appendDrag: AppendDrag?
+    /// Why there's no tile right now (nothing new, captions still being made, …).
+    @Published private(set) var appendNote: String?
+
+    /// Changes whenever the tile has to be made again.
+    var appendKey: String {
+        let session = sessionName
+        guard let changed = changedSinceLastSend(session) else { return session + "|never" }
+        let busy = takes.contains { changed.contains($0.id) && isBusy($0.id) }
+        return session + "|" + changed.map(\.uuidString).sorted().joined(separator: ",") + (busy ? "|busy" : "")
+            + (chapterMarkers ? "|ch" : "")
+    }
+
+    func prepareAppendDrag() async {
+        let key = appendKey
+        let session = sessionName
+        guard let changed = changedSinceLastSend(session) else {
+            await MainActor.run { appendDrag = nil; appendNote = nil }
+            return
+        }
+        guard !changed.isEmpty else {
+            await MainActor.run { appendDrag = nil; appendNote = "Nothing new or changed since the last send." }
+            return
+        }
+        if takes.contains(where: { changed.contains($0.id) && isBusy($0.id) }) {
+            await MainActor.run { appendDrag = nil; appendNote = "Captions are still being made for the new takes. The tile shows up once they're done." }
+            return
+        }
+        let segments = roughCutSegments(for: session, only: changed)
+        let count = segments.reduce(0) { $0 + $1.count }
+        let sending = Dictionary(uniqueKeysWithValues: takes.filter { changed.contains($0.id) }.map { ($0.id.uuidString, sentState($0)) })
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH.mm.ss"
+        let name = "\(session) Added \(formatter.string(from: Date()))"
+        let xml = await FinalCut.document(event: session, clips: [], timeline: (name, segments), library: nil,
+                                          copyMedia: false, compound: true)
+        await MainActor.run {
+            // Something changed while it was being made: a newer one follows.
+            guard key == self.appendKey else { return }
+            if let xml {
+                self.appendDrag = AppendDrag(session: session, name: name, xml: Data(xml.utf8), count: count, takes: sending)
+                self.appendNote = nil
+            } else {
+                self.appendDrag = nil
+                self.appendNote = "Couldn't read the new takes' files."
+            }
+        }
+    }
+
+    /// The tile was dropped somewhere that took it: those takes count as sent.
+    func appendDragDropped(_ drag: AppendDrag) {
+        recordSend(drag.session, drag.takes, append: true)
+        roughCutSent.insert(drag.session)
+        fcpStatus = "Dragged \(drag.count) take\(drag.count == 1 ? "" : "s") to Final Cut as \u{201C}\(drag.name)\u{201D}."
+        appendDrag = nil
+    }
+
     // MARK: - Set a take's segment
 
     /// Segments she can move a take to: 1 up to one past the highest in the session.
