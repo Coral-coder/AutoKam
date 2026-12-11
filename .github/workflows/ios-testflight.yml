@@ -18,7 +18,12 @@
 #   IOS_DIR, XCODE_PROJECT, XCODE_SCHEME, BUNDLE_ID, APP_NAME (App Store name), APP_SKU
 # A repo with no iOS project yet skips the build with a notice.
 #
-# New apps: the bundle ID is registered with the API key if it isn't yet. App Store Connect's
+# Identifiers: every app and extension target's bundle ID is registered with the API key if it
+# isn't yet, and the capabilities their entitlements use (App Groups, Push, iCloud, ...) are
+# switched on. App Group and iCloud container IDs have no API, so they're created and ticked
+# on the App IDs through fastlane when APPLE_ID and FASTLANE_SESSION are set.
+#
+# New apps: App Store Connect needs an app record to upload to. App Store Connect's
 # API can't create the app record itself, so when there is none the workflow runs
 # `fastlane produce` if the APPLE_ID and FASTLANE_SESSION secrets are set (FASTLANE_SESSION comes
 # from `fastlane spaceauth -u you@example.com` and lasts about a month); otherwise it stops and
@@ -33,7 +38,8 @@
 # Secrets (copied in by Dev_deploy_setup's Set up app repo workflow):
 #   APPLE_TEAM_ID, ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8   required
 #   DEV_CERT_P12, DEV_CERT_PASSWORD                        optional, reuse one dev certificate
-#   APPLE_ID, FASTLANE_SESSION                             optional, create missing apps
+#   APPLE_ID, FASTLANE_SESSION                             optional, create missing apps and
+#                                                          set up App Groups / iCloud containers
 name: iOS TestFlight
 
 on:
@@ -280,6 +286,71 @@ jobs:
           echo "BUILD_NUMBER=$build" >> "$GITHUB_ENV"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "build=$build" >> "$GITHUB_OUTPUT"
+
+      # Every app and extension target the scheme builds gets its bundle ID registered and the
+      # capabilities its entitlements use switched on, with the API key. Apple's API has no
+      # endpoints for App Group or iCloud container identifiers, so with the APPLE_ID and
+      # FASTLANE_SESSION secrets those are created and ticked on each App ID through fastlane
+      # (portal_identifiers.rb); without them the step lists what to do on the Developer website.
+      # Nothing is turned off, removed or revoked.
+      - name: Set up identifiers and capabilities
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          FASTLANE_SESSION: ${{ secrets.FASTLANE_SESSION }}
+        run: |
+          settings="$RUNNER_TEMP/build-settings.json"
+          plan="$RUNNER_TEMP/identifiers-plan.json"
+          if ! xcodebuild -project "$PROJECT" -scheme "$SCHEME" -configuration Release -showBuildSettings -json \
+              > "$settings" 2> "$RUNNER_TEMP/build-settings.err"; then
+            tail -20 "$RUNNER_TEMP/build-settings.err"
+            echo "::warning::Couldn't read the build settings, so identifiers weren't checked"; exit 0
+          fi
+          status=0
+          python3 "$ASC" ensure-identifiers --settings "$settings" --plan "$plan" \
+            --summary "$GITHUB_STEP_SUMMARY" --app-name "$APP_NAME" || status=$?
+          if [ "$status" -ne 0 ]; then
+            # Never stop the upload over this step: signing still fails loudly later if an ID is missing.
+            echo "::warning::Couldn't set up identifiers in App Store Connect (see the log above)"; exit 0
+          fi
+          needs=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$plan")
+          if [ "$needs" = 0 ]; then exit 0; fi
+
+          script="$GITHUB_WORKSPACE/.github/scripts/portal_identifiers.rb"
+          result="$RUNNER_TEMP/portal-result"; : > "$result"
+          if [ -n "$APPLE_ID" ] && [ -n "$FASTLANE_SESSION" ] && [ -f "$script" ]; then
+            command -v fastlane > /dev/null || brew install --quiet fastlane
+            lane="$RUNNER_TEMP/portal"; mkdir -p "$lane/fastlane"
+            printf 'lane :identifiers do\n  load ENV.fetch("PORTAL_SCRIPT")\nend\n' > "$lane/fastlane/Fastfile"
+            ( cd "$lane" && LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8 FASTLANE_SKIP_UPDATE_CHECK=1 FASTLANE_HIDE_CHANGELOG=1 FASTLANE_OPT_OUT_USAGE=1 \
+                TEAM_ID="$TEAM_ID" IDENTIFIERS_PLAN="$plan" PORTAL_SCRIPT="$script" PORTAL_RESULT="$result" \
+                fastlane identifiers ) || echo "::warning::Setting up App Groups / iCloud containers failed (see the log above)"
+          elif [ ! -f "$script" ]; then
+            echo "::warning::.github/scripts/portal_identifiers.rb is missing; re-run Set up app repo in Dev_deploy_setup with overwrite"
+          else
+            echo no_session > "$result"
+          fi
+          if [ "$(cat "$result")" = done ]; then exit 0; fi
+          # No session (or it expired): say exactly which clicks are left.
+          python3 - "$plan" "$(cat "$result")" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json, os, sys
+          plan, result = json.load(open(sys.argv[1])), sys.argv[2]
+          if result != "no_session":
+              why = "the fastlane step didn't finish"
+          elif os.environ.get("APPLE_ID") and os.environ.get("FASTLANE_SESSION"):
+              why = "FASTLANE_SESSION has expired"
+          else:
+              why = "there are no APPLE_ID and FASTLANE_SESSION secrets"
+          print("### App Groups / iCloud containers: check the Developer website\n")
+          print("Apple's API can't create these or tick them on an App ID, and " + why + ". "
+                "If a build fails to sign, on developer.apple.com → Certificates, Identifiers & Profiles:\n")
+          for item in plan:
+              for g in item["groups"]:
+                  print("- App Groups: make sure `{}` exists; on Identifiers → `{}` → App Groups → Configure, tick it".format(g, item["bundle_id"]))
+              for c in item["icloud_containers"]:
+                  print("- iCloud Containers: make sure `{}` exists; on Identifiers → `{}` → iCloud → Configure, tick it".format(c, item["bundle_id"]))
+          print("\nOr add APPLE_ID and a fresh FASTLANE_SESSION (`fastlane spaceauth -u you@example.com`) so this step does it.")
+          PY
+          echo "::notice::App Groups / iCloud containers weren't set up automatically; see the run summary"
 
       # Registers the bundle ID if needed and makes sure App Store Connect has an app to upload to.
       - name: Make sure the app exists
