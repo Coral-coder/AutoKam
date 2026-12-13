@@ -395,6 +395,12 @@ final class FocusTracker: ObservableObject {
            abs(rect.width - newRect.width) < 6 { return }
         rect = newRect
     }
+
+    /// No box (during a take, when faces aren't passed on).
+    func clear() {
+        if rect != nil { rect = nil }
+        if mode != .auto { mode = .auto }
+    }
 }
 
 struct RecognizedGesture: Equatable, Identifiable {
@@ -614,6 +620,9 @@ final class CameraAppModel: ObservableObject {
     private var picturesToMac: Bool { previewEnabled && _macViewOn.value }
     /// A take is being filmed: the live view drops to 5 a second (read on the camera queue).
     private let liveViewDuringTake = Guarded(false)
+    /// A take is being filmed: the phone's own sideways-face check doesn't run (read on the
+    /// camera queue).
+    private let takeRunning = Guarded(false)
     /// How much of the take was sent while filming before "Send to the Mac while filming" was
     /// turned off partway through it.
     private var pausedLiveSent: Int64 = 0
@@ -1222,6 +1231,9 @@ final class CameraAppModel: ObservableObject {
         } else if let object = objectFocusPoint {
             let p = layer.layerPointConverted(fromCaptureDevicePoint: object)
             focus.set(CGRect(x: p.x - 55, y: p.y - 55, width: 110, height: 110), mode: .object)
+        } else if phase == .recording {
+            // Faces aren't passed on during a take, so there's no face box to keep up to date.
+            focus.clear()
         } else if Date().timeIntervalSince(lastFaceAt) > 0.6 {
             let p = layer.layerPointConverted(fromCaptureDevicePoint: CGPoint(x: 0.5, y: 0.5))
             focus.set(CGRect(x: p.x - 60, y: p.y - 60, width: 120, height: 120), mode: .auto)
@@ -1297,6 +1309,9 @@ final class CameraAppModel: ObservableObject {
         let sent = max(stopLiveSend(), pausedLiveSent)
         pausedLiveSent = 0
         liveViewDuringTake.value = false
+        takeRunning.value = false
+        camera.setFaceReports(true)
+        lastFaceAt = .distantPast
         filmingGate.paused = false
         // Between takes: the level line and the full-rate sound meter come back.
         if settings.showLevel { level.start() }
@@ -1712,6 +1727,11 @@ final class CameraAppModel: ObservableObject {
         // Less for the phone to do while filming: live view at 5 a second, no level line,
         // and the sound meter 4 times a second.
         liveViewDuringTake.value = true
+        // During a take the phone does no face work of its own: no sideways-face check and no
+        // face box. Face-following focus is the camera's own and keeps running.
+        takeRunning.value = true
+        camera.setFaceReports(false)
+        focus.clear()
         // The level line goes away while filming and comes back if the phone is moved.
         if settings.showLevel { level.hideUntilMoved() }
         startMeter(every: 0.25)
@@ -2010,12 +2030,12 @@ final class CameraAppModel: ObservableObject {
         faceLookCloselyUntil = CACurrentMediaTime() + 3
     }
 
-    /// Every 10 seconds, looks at how her face sits in the picture as it's recorded. When the
+    /// Between takes, every 10 seconds, looks at how her face sits in the picture as it's recorded. When the
     /// phone is turned or moved, the shape changes, or a look finds her face on its side, it
     /// looks a few more times straight away to confirm, then says so.
     /// Whether a face look is due (only while the sideways warning is on).
     private func faceCheckDue() -> Bool {
-        guard faceWarningOn, !faceBusy else { return false }
+        guard faceWarningOn, !faceBusy, !takeRunning.value else { return false }
         let now = CACurrentMediaTime()
         // The Mac reads her face from the live view while it's connected.
         if now - lastMacFace < 15 { return false }

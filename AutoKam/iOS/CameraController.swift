@@ -33,6 +33,11 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     private let metadataQueue = DispatchQueue(label: "autokam.metadata", qos: .utility)
     /// When faces were last passed on (metadata queue only).
     private var lastFacesAt = 0.0
+    /// Off during a take: the face box on the phone's screen isn't drawn then, so faces aren't
+    /// passed on at all. The camera's own face finding stays on (the output and its face type
+    /// are left alone), so face-following focus works as it does between takes.
+    private let facesWanted = Guarded(true)
+    func setFaceReports(_ on: Bool) { facesWanted.value = on }
     /// Guards `rotation` and `frameSize`, which the capture queue and the main thread share.
     private let stateLock = NSLock()
     private let videoOutput = AVCaptureVideoDataOutput()
@@ -391,7 +396,9 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     }
 
     func metadataOutput(_ output: AVCaptureMetadataOutput, didOutput metadataObjects: [AVMetadataObject], from connection: AVCaptureConnection) {
-        // The focus box only needs a few of these (up to 60 a second come in).
+        // The focus box only needs a few of these (up to 60 a second come in), and none
+        // during a take.
+        guard facesWanted.value else { return }
         let now = CACurrentMediaTime()
         guard now - lastFacesAt >= 0.25 else { return }
         lastFacesAt = now
