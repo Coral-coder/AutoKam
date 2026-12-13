@@ -380,6 +380,11 @@ final class AudioMeter: ObservableObject {
     }
 
     func resetSilenceTimer() { lastSoundAt = Date() }
+
+    /// The meter stops for the rest of a take once the no-sound check is done: nothing to draw.
+    func clear() {
+        if !channels.isEmpty { channels = [] }
+    }
 }
 
 /// Where the camera is focusing, in preview (screen) coordinates.
@@ -599,6 +604,13 @@ final class CameraAppModel: ObservableObject {
     private var lastGestureForMac: (HandGesture, Date)?
     private var routeObserver: NSObjectProtocol?
     private var takeHadSoundWarning = false
+    /// During a take, the no-sound check runs until the mic hears something or two minutes
+    /// pass; then it and the sound meter stop for the rest of the take.
+    private var soundCheckDone = false
+    /// No sound in the take's first two minutes: the warning stays up for the rest of it.
+    private var soundCheckFailed = false
+    private var soundCheckFrom = Date.distantPast
+    private static let soundCheckSeconds: TimeInterval = 120
     private var started = false
 
     // Read on the capture queue.
@@ -759,14 +771,17 @@ final class CameraAppModel: ObservableObject {
             self?.routeChanged()
         }
         statusTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-            self?.checkWarnings()
-            self?.refreshAutoFocusTarget()
-            self?.sendStatus()
+            guard let self else { return }
+            self.checkWarnings()
+            // The focus box is drawn between takes only (no face reports during a take).
+            if self.phase != .recording { self.refreshAutoFocusTarget() }
+            self.sendStatus()
         }
         startMeter(every: 1.0 / 10)
     }
 
-    /// Reads the sound level: 10 times a second between takes, 4 during a take.
+    /// Reads the sound level: 10 times a second between takes, 4 during a take until the
+    /// no-sound check is done.
     private func startMeter(every interval: TimeInterval) {
         meterTimer?.invalidate()
         meterTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
@@ -1258,9 +1273,22 @@ final class CameraAppModel: ObservableObject {
         if settings.warnNoExternalMic && !meter.isExternal {
             warning = "No external mic — using the \(meter.micName)"
         }
-        if phase == .recording, let start = recordingStart,
-           Date().timeIntervalSince(max(start, meter.lastSoundAt)) > settings.silenceSeconds {
-            warning = "No sound detected — check the mic"
+        if phase == .recording, let start = recordingStart {
+            if !soundCheckDone {
+                let heard = meter.lastSoundAt > soundCheckFrom
+                if heard || Date().timeIntervalSince(start) > Self.soundCheckSeconds {
+                    // Done for this take: the mic heard her, or it's been two minutes. The
+                    // meter stops until the take ends.
+                    soundCheckDone = true
+                    soundCheckFailed = !heard
+                    meterTimer?.invalidate()
+                    meterTimer = nil
+                    meter.clear()
+                }
+            }
+            if soundCheckFailed || (!soundCheckDone && Date().timeIntervalSince(max(start, meter.lastSoundAt)) > settings.silenceSeconds) {
+                warning = "No sound detected — check the mic"
+            }
         }
         if let snoozed = snoozedWarning, snoozed.text == warning, Date() < snoozed.until {
             warning = nil
@@ -1315,7 +1343,12 @@ final class CameraAppModel: ObservableObject {
         filmingGate.paused = false
         // Between takes: the level line and the full-rate sound meter come back.
         if settings.showLevel { level.start() }
-        if self.started { startMeter(every: 1.0 / 10) }
+        if self.started {
+            startMeter(every: 1.0 / 10)
+            startFollowingPhoneTurns()
+        }
+        soundCheckDone = false
+        soundCheckFailed = false
         repeatWork?.cancel()
         repeatNotice = nil
         camera.stopTake { [weak self] result in
@@ -1410,7 +1443,9 @@ final class CameraAppModel: ObservableObject {
         gestures.onShowing = { [weak self] point in self?.showingChanged(point) }
         camera.onFaces = { [weak self] objects in self?.updateFaces(objects) }
         camera.onFocusAdjusting = { [weak self] adjusting in
-            if self?.focus.adjusting != adjusting { self?.focus.adjusting = adjusting }
+            // Only colours the focus box, which isn't drawn during a take.
+            guard let self, self.phase != .recording else { return }
+            if self.focus.adjusting != adjusting { self.focus.adjusting = adjusting }
         }
         gestures.enabled = settings.gesturesEnabled
         gestures.onProgress = { [weak self] progress in
@@ -1653,7 +1688,7 @@ final class CameraAppModel: ObservableObject {
         if old.hidePreviewWhileFilming != settings.hidePreviewWhileFilming { updateScreenPreview() }
         if old.showLevel != settings.showLevel {
             // The level line is off during takes either way (it starts again after).
-            if !settings.showLevel { level.stop() } else if phase == .recording { level.hideUntilMoved() } else { level.start() }
+            if !settings.showLevel || phase == .recording { level.stop() } else { level.start() }
         }
         if old.sendWhileFilming != settings.sendWhileFilming, phase == .recording, let take = currentTake {
             // Changed mid-take: send this take now, or hold everything until it stops.
@@ -1732,11 +1767,17 @@ final class CameraAppModel: ObservableObject {
         takeRunning.value = true
         camera.setFaceReports(false)
         focus.clear()
-        // The level line goes away while filming and comes back if the phone is moved.
-        if settings.showLevel { level.hideUntilMoved() }
+        // Checks that cleared before the take don't run during it: no level line or motion
+        // reading, no phone-turn reading (caught up when the take stops), and the sound meter
+        // only until the no-sound check is done.
+        level.stop()
+        turnSensor.stopAccelerometerUpdates()
         startMeter(every: 0.25)
         recordingStart = Date()
         meter.resetSilenceTimer()
+        soundCheckFrom = meter.lastSoundAt
+        soundCheckDone = false
+        soundCheckFailed = false
         phase = .recording
         flash(.red)
     }
@@ -2114,7 +2155,9 @@ final class CameraAppModel: ObservableObject {
             if wantsHands { gestures.process(seeing, orientation: orientation) }
             if wantsFace { checkFace(seeing, orientation: orientation) }
         }
-        checkPicture(pixelBuffer)
+        // The picture check (highlights, white spot, flags, colour) is done before the take;
+        // it doesn't run during one.
+        if !takeRunning.value { checkPicture(pixelBuffer) }
         // Live view only while the Mac has a use for it (its window is on screen, or it's
         // looking for products); a hidden window gets nothing, so nothing is encoded or sent.
         let macCap = macLiveViewFPS
