@@ -30,6 +30,7 @@ struct HelpMenuItem: View {
     var body: some View {
         Button("AutoKam Help") { openWindow(id: "help") }
             .keyboardShortcut("?", modifiers: .command)
+        Button("Tour of the Main Screen") { LayoutTour.shared.start() }
     }
 }
 
@@ -102,8 +103,8 @@ enum Help {
     static let topics: [HelpTopic] = Manual.topics + [
         HelpTopic(id: "macfinalcut", title: "More about Final Cut (Mac)", symbol: "gearshape.2", sections: [
             ("Copying into the library", "With **Copy takes into the library** on, Final Cut keeps its own copy of each take, and AutoKam offers to delete its copy once the project is in the library."),
-            ("Importing as you go", "**Also import each take as it arrives** and **Also rebuild the rough cut whenever a take is kept** are off by default, because Final Cut asks to confirm every time. **Send rough cut now** brings everything in with one confirm."),
-            ("Captions engine", "Takes are transcribed on this Mac. **Whisper large-v3 turbo** is the default (about 1.6 GB, downloaded once the first time, then works offline); Apple's built-in recognizer is the alternative and the automatic fallback. Turn captions off with **Caption every take on this Mac**."),
+            ("Importing as you go", "**Also import each take as it arrives** and **Also rebuild the rough cut whenever a take is kept** are off by default, because Final Cut asks to confirm every time. **Send rough cut to Final Cut** brings everything in with one confirm. These switches are in **Settings → Final Cut**."),
+            ("Captions engine", "Takes are transcribed on this Mac. **Whisper large-v3 turbo** is the default (about 1.6 GB, downloaded once the first time, then works offline); Apple's built-in recognizer is the alternative and the automatic fallback. Turn captions off with **Caption every take on this Mac** in **Settings → Captions**."),
             ("HDR takes", "Takes filmed with **HDR** on arrive tagged as Rec. 2020 HLG, and the rough cut project is made as **Wide Gamut HDR \u{2013} Rec. 2020 HLG**. The library itself must be set to Wide Gamut HDR once (select the library, then **Modify** in the inspector); in a Standard library HDR takes look blown out. On a normal monitor turn on **Show HDR as Tone Mapped** in the viewer's View menu."),
             ("Searching", "The search field above the take list finds takes by **what was said**, the **product**, the take name or the session. Use **Everything** to search all sessions."),
         ]),
@@ -111,20 +112,20 @@ enum Help {
             ("When it looks", "Only when you present a product: saying something like \"new product…\", \"I've got this…\", \"check this out\", \"I've been using…\", or holding it up so the phone focuses on it. Once the take arrives, the Mac takes a frame from the file a second after that moment. Takes without a product stay blank — nothing is made up."),
             ("How it identifies it", "On its own, with no keys or accounts. It reads the label in that frame (and a barcode if one shows), searches the free product databases INCIDecoder and Open Beauty Facts with the biggest print on the pack, and keeps the product whose name is actually printed on the label. What you say only breaks ties, because speech recognition often mishears brand names. Hold the label toward the camera for a second or two."),
             ("Barcodes (UPC)", "If the barcode shows in that frame, AutoKam reads it and looks the number up: Open Beauty Facts first (which has ingredients), then UPCitemdb and Open Products Facts for the name, with the ingredients found by that name. A barcode match is treated as certain. You can also type the number under the barcode into **Edit\u{2026}** on a take and press **Look up UPC**. The UPC is kept with the product."),
-            ("Optional: Google image search", "Not needed. For packs with little readable text you can add a Google Cloud key in the Ingredients box (enable **Cloud Vision API** and **Custom Search API**; search engine ID from programmablesearchengine.google.com). Those frames are then sent to Google."),
+            ("Optional: Google image search", "Not needed. For packs with little readable text you can add a Google Cloud key in **Settings → Ingredients** (enable **Cloud Vision API** and **Custom Search API**; search engine ID from programmablesearchengine.google.com). Those frames are then sent to Google."),
             ("Ingredients", "They usually come straight from the database that identified the product. Otherwise it searches each site in the **Ingredients** list in order (Sephora, Ulta, YesStyle, INCIDecoder, Skinsort to start — add any supplier), then the whole web, then Open Beauty Facts. The ingredients appear as a title in the rough cut where the gesture box is, when the product comes in."),
             ("Fixing a take", "Each take shows the product it found. **Edit…** to correct the name or ingredients, or search again under a name you type."),
             ("Product photos", "Drag photos onto the take list — each goes to the take whose product matches the text on the photo or its file name (or drop it on a specific take). In the rough cut the photo pops up in the gesture-box spot when the product is mentioned, then the ingredients."),
         ]),
         HelpTopic(id: "space", title: "Freeing space & deleting projects", symbol: "externaldrive", sections: [
             ("Projects", "Click **Projects** in the toolbar to see every session folder, how much space it uses and whether Final Cut has its own copy. The trash button deletes the entire project from this Mac after a warning — it can't be undone."),
-            ("Delete after import", "With **Copy takes into the library** on (Final Cut box), Final Cut copies each take into your library when it imports. Once a whole project is in the library and the shoot is over (a rough cut was sent, or you started a new session), AutoKam asks whether to delete its own copy."),
+            ("Delete after import", "With **Copy takes into the library** on (**Settings → Final Cut**), Final Cut copies each take into your library when it imports. Once a whole project is in the library and the shoot is over (a rough cut was sent, or you started a new session), AutoKam asks whether to delete its own copy."),
             ("Your Final Cut library is never touched", "AutoKam only reads the library to check its copies. It never deletes or changes anything in a Final Cut library, and refuses to delete a folder that holds one."),
             ("Takes imported earlier", "Takes imported before copying was on are used by Final Cut straight from the AutoKam folder. Projects shows these in orange; deleting them makes those clips show as missing in Final Cut. In Final Cut you can use **File → Consolidate Event Media** to copy them into the library first."),
         ]),
         HelpTopic(id: "mactrouble", title: "More troubleshooting (Mac)", symbol: "wrench.and.screwdriver", sections: [
             ("The phone doesn't find this Mac", "Keep AutoKam open on the Mac. Both need Wi‑Fi on; the same network is fastest. On the Mac, allow AutoKam in **System Settings → Privacy & Security → Local Network**."),
-            ("Final Cut asks which library", "Choose the library in the Final Cut box (**Choose Library…**). If you moved or renamed the library, choose it again."),
+            ("Final Cut asks which library", "Choose the library in **Settings → Final Cut** (**Choose Library…**). If you moved or renamed the library, choose it again."),
             ("No captions", "Allow AutoKam in **System Settings → Privacy & Security → Speech Recognition**. The first Whisper download needs internet."),
             ("A take has no sound", "The take shows \"No sound in this take\". Check the mic on the phone — the mic chip and meter on the phone screen show what it hears."),
             ("Transfers are slow", "Put the phone and Mac on the same Wi‑Fi (5 GHz / Wi‑Fi 6). 4K 60 at High makes big files; Quality → Standard on the phone makes them about a third smaller."),

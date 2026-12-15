@@ -13,7 +13,7 @@ enum Step: String, CaseIterable, Identifiable {
         case .partsAndTries: return "Each part can take a few tries. Goofed? Start a fresh try instead of redoing the line."
         case .productBox: return "Drag the label to move the yellow product box, and the corner to resize it."
         case .showProduct: return "Hold the product up inside the box, label to the camera. A box and its name appear."
-        case .sendRoughCut: return "On the Mac, click Send rough cut now, then Confirm once in Final Cut."
+        case .sendRoughCut: return "On the Mac, click Send rough cut to Final Cut, then Confirm once in Final Cut."
         case .swapTake: return "In Final Cut: click a part, press Y, pick another try, then click Done."
         case .captions: return "File \u{203A} Import \u{203A} Captions, then pick the video\u{2019}s .srt file."
         }
@@ -319,7 +319,7 @@ private struct StepDrawing {
         let screen = mac(60, 60, 520, 340)
         text("AutoKam", screen.minX + 16, screen.minY + 12, 18, bold: true)
         let send = CGRect(x: screen.minX + 16, y: screen.maxY - 56, width: 200, height: 36)
-        button("Send rough cut now", send, Self.tint(.keep), pressed: t > 1.5 && t < 1.8)
+        button("Send rough cut", send, Self.tint(.keep), pressed: t > 1.5 && t < 1.8)
         if t > 2.0 {
             // Final Cut asks once.
             let dialog = CGRect(x: screen.midX - 150, y: screen.minY + 60, width: 300, height: 140)

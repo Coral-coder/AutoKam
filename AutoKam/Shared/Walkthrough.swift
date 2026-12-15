@@ -14,7 +14,7 @@ enum Walkthrough {
         ]),
         WalkthroughPage(symbol: "desktopcomputer", title: "1 · Open AutoKam on the Mac", lines: [
             "Leave it open while you film. The iPhone finds it by itself, on the same Wi‑Fi or over a direct Wi‑Fi link.",
-            "The Mac shows a live view and has Record, Retake, Keep and Cut buttons if someone's helping.",
+            "The Mac shows a live view and one row of buttons, Redo, Record / Stop, Next part and Keep, if someone's helping.",
             "The dot at the top of the iPhone turns green and shows the Mac's name when it's connected.",
         ]),
         WalkthroughPage(symbol: "camera.viewfinder", title: "2 · Set up the shot", lines: [

@@ -4,52 +4,84 @@ import AppKit
 import Combine
 import MediaPlayer
 
-/// Back, play/pause and forward buttons under the record controls. Back redoes the take,
-/// play/pause starts and stops filming, forward keeps this part and goes to the next one.
-/// The phone decides what each does from what it's doing right then. Her small Bluetooth
-/// remote's Left Arrow, Right Arrow and Return do the same (see MediaKeys.watchKeys).
-struct MediaControlButtons: View {
+/// The filming buttons, one row, in the same order and with the same meaning as her Bluetooth
+/// remote: Redo (Left Arrow), Record / Stop (Return), Next part (Right Arrow), and Keep. The
+/// phone decides what each does from what it's doing right then (PhoneMediaControls.swift).
+/// Command-T, Command-R, Command-G and Command-K, and the older Option-Command keys, still work.
+struct FilmingControls: View {
     @ObservedObject var model: ReceiverModel
 
     var body: some View {
         let status = model.phoneStatus
         let recording = status?.recording ?? false
         let countingIn = status?.countdown != nil
-        HStack(spacing: 10) {
-            Button {
-                model.send(.back)
-            } label: {
-                Label("Redo take", systemImage: "backward.end.fill")
-                    .labelStyle(.iconOnly)
-                    .frame(maxWidth: .infinity)
-            }
-            .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
-            .help("Back: while filming, scrap this try and start the same part again. Not filming: start a take. Keys: Left Arrow, Option-Command-Left Arrow, or the back media key. Keys work only while AutoKam is the app in front.")
+        let busy = recording || countingIn
+        VStack(spacing: 4) {
+            HStack(spacing: 10) {
+                Button {
+                    model.send(.back)
+                } label: {
+                    Label("Redo", systemImage: "arrow.counterclockwise")
+                        .frame(maxWidth: .infinity)
+                }
+                .keyboardShortcut("t", modifiers: .command)
+                .help("While filming: scrap this try and start the same part again. Not filming: start a take. Remote: Left Arrow (Command-T).")
 
-            Button {
-                model.send(.playPause)
-            } label: {
-                Label(recording || countingIn ? "Stop" : "Start",
-                      systemImage: recording || countingIn ? "pause.fill" : "play.fill")
-                    .labelStyle(.iconOnly)
-                    .frame(maxWidth: .infinity)
-            }
-            .keyboardShortcut("p", modifiers: [.command, .option])
-            .help("Play/pause: start filming, or stop (also cancels a count-in). The take is not marked as a keeper. Keys: Return or Enter, Option-Command-P, or the play/pause media key. Keys work only while AutoKam is the app in front.")
+                Button {
+                    model.send(.playPause)
+                } label: {
+                    Label(busy ? "Stop" : "Record", systemImage: busy ? "stop.fill" : "record.circle")
+                        .frame(maxWidth: .infinity)
+                }
+                .keyboardShortcut("r", modifiers: .command)
+                .tint(.red)
+                .help("Start filming, or stop (also cancels a count-in). Stopping here doesn't mark the take as a keeper. Remote: Return (Command-R).")
 
-            Button {
-                model.send(.forward)
-            } label: {
-                Label("Next part", systemImage: "forward.end.fill")
-                    .labelStyle(.iconOnly)
-                    .frame(maxWidth: .infinity)
+                Button {
+                    model.send(.forward)
+                } label: {
+                    Label("Next part", systemImage: "forward.end.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .keyboardShortcut("g", modifiers: .command)
+                .help("While filming: keep this take and count in the next part. Not filming: move to the next part without filming. Remote: Right Arrow (Command-G).")
+
+                Button {
+                    model.send(.keep)
+                } label: {
+                    Label("Keep", systemImage: "hand.thumbsup.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .keyboardShortcut("k", modifiers: .command)
+                .tint(.green)
+                .help("While filming: keep this take and stop. Not filming: mark the last take as a keeper (Command-K).")
             }
-            .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
-            .help("Forward: while filming, keep this part and go to the next one (like the peace sign). Not filming: move to the next part without filming. Keys: Right Arrow, Option-Command-Right Arrow, or the forward media key. Keys work only while AutoKam is the app in front.")
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+
+            HStack(spacing: 10) {
+                Text("\u{2190}").frame(maxWidth: .infinity)
+                Text("Return").frame(maxWidth: .infinity)
+                Text("\u{2192}").frame(maxWidth: .infinity)
+                Text("").frame(maxWidth: .infinity)
+            }
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+            .accessibilityHidden(true)
         }
-        .buttonStyle(.bordered)
-        .controlSize(.large)
         .disabled(!model.hasPhone)
+        .background {
+            // The older Option-Command keys, kept so nothing she learned stops working.
+            Group {
+                Button("") { model.send(.back) }.keyboardShortcut(.leftArrow, modifiers: [.command, .option])
+                Button("") { model.send(.playPause) }.keyboardShortcut("p", modifiers: [.command, .option])
+                Button("") { model.send(.forward) }.keyboardShortcut(.rightArrow, modifiers: [.command, .option])
+            }
+            .frame(width: 0, height: 0)
+            .opacity(0)
+            .accessibilityHidden(true)
+            .disabled(!model.hasPhone)
+        }
         .onAppear { MediaKeys.shared.attach(model) }
     }
 }

@@ -44,6 +44,10 @@ struct AutoKamApp: App {
             HelpView()
         }
         .defaultSize(width: 860, height: 620)
+
+        Settings {
+            MacSettingsView(model: model)
+        }
     }
     #endif
 }

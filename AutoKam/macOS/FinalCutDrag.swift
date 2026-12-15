@@ -37,10 +37,8 @@ struct AppendFromLastSend: View {
             } else if let note = model.appendNote {
                 Text(note).font(.caption).foregroundStyle(.secondary)
             }
-            Text("How: 1. Open your edited project in Final Cut. 2. Drag the tile onto its timeline where the new takes should go, for example right after the last clip. 3. They land as one compound clip; double-click it to see the takes inside. Your edits stay as they are, and no new project is made.")
-                .font(.caption).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
         }
+        .help("Open your edited project in Final Cut and drag the tile onto its timeline where the new takes should go. They land as one compound clip (double-click it to see the takes). Your edits stay as they are, and no new project is made.")
         .task(id: model.appendKey) { await model.prepareAppendDrag() }
     }
 }
