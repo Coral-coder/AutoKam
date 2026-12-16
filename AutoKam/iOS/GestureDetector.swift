@@ -65,8 +65,13 @@ final class GestureDetector {
     private var misses = 0
     private var cooldownUntil: CFTimeInterval = 0
 
-    /// Gestures she's switched off in Settings.
-    var disabled: Set<HandGesture> = []
+    /// Gestures she's switched off in Settings. Set on the main queue and read on the vision
+    /// queue, so it's guarded by `lock`.
+    var disabled: Set<HandGesture> {
+        get { lock.lock(); defer { lock.unlock() }; return _disabled }
+        set { lock.lock(); _disabled = newValue; lock.unlock() }
+    }
+    private var _disabled: Set<HandGesture> = []
     /// Notice a hand holding something up to the camera (and ignore gestures meanwhile).
     var detectShowing = true
     /// Gestures need both hands making the same shape at once. One hand on its own (holding

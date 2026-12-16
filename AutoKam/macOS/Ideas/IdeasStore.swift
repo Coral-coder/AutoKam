@@ -78,22 +78,36 @@ final class IdeasStore: ObservableObject {
         }
     }
 
+    /// Asked to check while a check was running (the sources changed): one more follows it.
+    private var checkAgain = false
+
     /// Reads every feed that's on.
     func refresh() async {
-        guard !checking else { return }
+        guard !checking else { checkAgain = true; return }
         checking = true
-        defer { checking = false }
+        repeat {
+            checkAgain = false
+            await readFeeds()
+        } while checkAgain
+        checking = false
+    }
+
+    private func readFeeds() async {
         let now = Date()
         var found: [Idea] = []
         var failed: [String] = []
-        for (i, feed) in feeds.enumerated() where feed.on {
+        for feed in feeds where feed.on {
             var request = URLRequest(url: feed.url, timeoutInterval: 25)
             request.setValue("AutoKam/1.0 (feed reader)", forHTTPHeaderField: "User-Agent")
             request.setValue("application/rss+xml, application/atom+xml, application/xml;q=0.9, */*;q=0.5", forHTTPHeaderField: "Accept")
             if let etag = feed.etag { request.setValue(etag, forHTTPHeaderField: "If-None-Match") }
             if let modified = feed.lastModified { request.setValue(modified, forHTTPHeaderField: "If-Modified-Since") }
-            guard let (data, response) = try? await URLSession.shared.data(for: request),
-                  let http = response as? HTTPURLResponse else {
+            let answer = try? await URLSession.shared.data(for: request)
+            // The list can change while a feed is being read (Sources is open): a feed taken
+            // off the list or switched off meanwhile gives nothing, and it's found again by
+            // its id, not by where it was in the list.
+            guard let j = feeds.firstIndex(where: { $0.id == feed.id }), feeds[j].on else { continue }
+            guard let (data, response) = answer, let http = response as? HTTPURLResponse else {
                 failed.append(feed.name)
                 found += feedIdeas.filter { $0.sourceName == feed.name }
                 continue
@@ -108,8 +122,8 @@ final class IdeasStore: ObservableObject {
                 found += feedIdeas.filter { $0.sourceName == feed.name }
                 continue
             }
-            feeds[i].etag = http.value(forHTTPHeaderField: "ETag")
-            feeds[i].lastModified = http.value(forHTTPHeaderField: "Last-Modified")
+            feeds[j].etag = http.value(forHTTPHeaderField: "ETag")
+            feeds[j].lastModified = http.value(forHTTPHeaderField: "Last-Modified")
             let items = FeedParser.parse(data)
             if items.isEmpty { failed.append(feed.name) }
             found += IdeaMaker.ideas(from: items, feed: feed, words: words.map { $0.lowercased() }, now: now)

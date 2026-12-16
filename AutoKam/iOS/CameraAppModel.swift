@@ -1223,7 +1223,12 @@ final class CameraAppModel: ObservableObject {
     }
 
     func resetAllSettings() {
-        settings = CaptureSettings()
+        // Not mid-take: a reset can change the camera, which would rebuild it under the take.
+        guard phase == .idle else { return }
+        // Her notes aren't a setting (and the Mac shares them): they stay.
+        var fresh = CaptureSettings()
+        fresh.notes = settings.notes
+        settings = fresh
         showToast("Settings reset", color: .white)
     }
 
@@ -1302,6 +1307,9 @@ final class CameraAppModel: ObservableObject {
         audioWarning = nil
     }
 
+    /// The next take number of a session the Mac switched to while a take was being filmed.
+    private var sessionStartOwed: Int?
+
     /// `finished` runs on the main thread once the take's file is complete.
     func stopTake(good: Bool, gestureAt: Date? = nil, quiet: Bool = false, finished: (() -> Void)? = nil) {
         guard phase == .recording, let take = currentTake else {
@@ -1325,6 +1333,15 @@ final class CameraAppModel: ObservableObject {
         if let tried = take.segmentTake, take.segment == segment {
             segmentTake = tried + 1
             saveSegment()
+        }
+        if let owed = sessionStartOwed {
+            // The Mac moved to another session during this take (and didn't come back to
+            // this take's own): that session's numbering starts now.
+            sessionStartOwed = nil
+            if take.session != sessionName {
+                nextNumber = max(1, owed)
+                setSegment(1)
+            }
         }
         updateCaptureAngle(rawCaptureAngle)
         if good {
@@ -1358,6 +1375,10 @@ final class CameraAppModel: ObservableObject {
                 info.finished = true
                 info.totalBytes = result.bytes
                 info.duration = result.duration
+                // The recording failed partway but left a file: it's handled like a take cut
+                // off by the app closing (kept on this iPhone, sent as it is, and the Mac works
+                // out whether it plays), not reported as empty.
+                if !result.ok && result.bytes > 0 { info.interrupted = true }
                 info.good = info.good || good
                 if good, trim, let gestureAt, let started {
                     let end = gestureAt.timeIntervalSince(started) - self.settings.trimOffset
@@ -1400,7 +1421,24 @@ final class CameraAppModel: ObservableObject {
         info.good = good
         if !good { info.trimEnd = nil }
         store.update(info)
-        if info.finished && (!fromMac || info.trimEnd != oldTrim) { link.send(.takeInfo(info)) }
+        if info.finished && (!fromMac || info.trimEnd != oldTrim) {
+            if link.isConnected {
+                link.send(.takeInfo(info))
+            } else if store.take(id)?.synced == true {
+                // The Mac isn't there to hear it, and a take it already has isn't announced
+                // again when it connects: remembered, and sent then.
+                marksToSend.insert(id)
+                saveMarksToSend()
+            }
+        }
+    }
+
+    /// Takes already on the Mac whose keep mark changed while it wasn't connected.
+    private lazy var marksToSend: Set<UUID> = Set((UserDefaults.standard.stringArray(forKey: "marksToSend") ?? [])
+        .compactMap { UUID(uuidString: $0) })
+
+    private func saveMarksToSend() {
+        UserDefaults.standard.set(marksToSend.map(\.uuidString), forKey: "marksToSend")
     }
 
     func flipCamera() {
@@ -1420,6 +1458,8 @@ final class CameraAppModel: ObservableObject {
     }
 
     func deleteTake(_ id: UUID) {
+        // Not the take being filmed: its file is still being written.
+        guard store.take(id)?.info.finished == true else { return }
         store.remove(id)
     }
 
@@ -2281,9 +2321,21 @@ final class CameraAppModel: ObservableObject {
                 if phase != .recording {
                     nextNumber = max(1, nextTake)
                     setSegment(1)
+                } else {
+                    // The take being filmed belongs to the session before: the new session's
+                    // numbering starts once it stops.
+                    sessionStartOwed = nextTake
                 }
             } else if nextTake > nextNumber && phase != .recording {
                 nextNumber = nextTake
+            }
+        case let .sessionRenamed(old, new):
+            // The same session under a new name: the part, its tries and the take number
+            // carry on, and the takes still listed here go by the new name too.
+            store.renameSession(old, to: new)
+            if sessionName == old {
+                sessionName = new
+                UserDefaults.standard.set(new, forKey: "sessionName")
             }
         case let .version(revision):
             macRevision = revision
@@ -2365,7 +2417,17 @@ final class CameraAppModel: ObservableObject {
         for take in store.takes where !take.synced && take.info.finished && !take.fileDeleted {
             link.send(.takeInfo(take.info))
         }
+        // Keep marks changed while the Mac was away, on takes it already has.
+        if !marksToSend.isEmpty {
+            for id in marksToSend {
+                if let take = store.take(id), take.synced { link.send(.takeInfo(take.info)) }
+            }
+            marksToSend.removeAll()
+            saveMarksToSend()
+        }
         if let currentTake { link.send(.takeInfo(currentTake)) }
+        // A Mac that just connected has no status from this phone yet, even if nothing changed.
+        lastSentStatus = nil
         sendStatus()
     }
 
@@ -2438,10 +2500,12 @@ final class CameraAppModel: ObservableObject {
         let url = store.fileURL(for: id)
         guard FileManager.default.fileExists(atPath: url.path) else { return }
         uploading.insert(id)
-        markUploading(id, true)
         let link = self.link
         let gate = uploadGate, filming = filmingGate
         uploadQueue.async { [weak self] in
+            // Listed as "being sent" only once its turn comes: a take still queued behind
+            // another isn't counted as the one that was sending if the app closes.
+            DispatchQueue.main.async { self?.markUploading(id, true) }
             defer {
                 DispatchQueue.main.async {
                     guard let self else { return }

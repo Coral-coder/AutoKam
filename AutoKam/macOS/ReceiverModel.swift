@@ -110,6 +110,9 @@ final class ReceiverModel: ObservableObject {
     @Published private(set) var captionStatus: String?
     private var captioning = Set<UUID>()
     private var lookingUp = Set<UUID>()
+    /// The newest product lookup per take. An older one still running, or one she has since
+    /// overruled by typing the product in herself, doesn't write its answer.
+    private var lookupRun: [UUID: Int] = [:]
     @Published var lookUpProducts: Bool {
         didSet { UserDefaults.standard.set(lookUpProducts, forKey: "lookUpProducts") }
     }
@@ -396,9 +399,13 @@ final class ReceiverModel: ObservableObject {
             // segment stay together as before).
             if let split = group.last(where: { !($0.splits ?? []).isEmpty }),
                let clip = finalCutClip(split, useGoodCopy: split.info.good) {
-                let rest = group.filter { $0.id != split.id }.compactMap { finalCutClip($0, useGoodCopy: $0.info.good) }
+                var rest = group.filter { $0.id != split.id }.compactMap { finalCutClip($0, useGoodCopy: $0.info.good) }
                 for (k, piece) in splitParts(clip, at: split.splits ?? [], segment: segment).enumerated() {
-                    result.append(k == 0 && !rest.isEmpty ? [piece] + rest : [piece])
+                    // The split take's first part goes last in its section: Final Cut gets the
+                    // last kept take, otherwise the last one, as the pick, and the parts that
+                    // follow are this take's. The other tries carry the same chapter.
+                    if k == 0 { for i in rest.indices { rest[i].chapter = piece.chapter } }
+                    result.append(k == 0 && !rest.isEmpty ? rest + [piece] : [piece])
                 }
                 continue
             }
@@ -488,7 +495,12 @@ final class ReceiverModel: ObservableObject {
     /// Transcribes a take on this Mac, stores the caption lines and writes an .srt next to it.
     private func caption(_ id: UUID) {
         guard captionTakes, let take = takes.first(where: { $0.id == id }), take.captions == nil,
-              let path = take.finalPath else { return }
+              let path = take.finalPath else {
+            // No captions to make (they're off): the product lookup reads the take's pictures,
+            // so it still runs. It checks its own switch and that the take has a file.
+            findProduct(id)
+            return
+        }
         captioning.insert(id)
         let url = URL(fileURLWithPath: path)
         Task {
@@ -576,6 +588,10 @@ final class ReceiverModel: ObservableObject {
         guard let i = index(id), let path = takes[i].finalPath else { return }
         guard name != nil || upc != nil || (lookUpProducts && takes[i].product == nil) else { return }
         lookingUp.insert(id)
+        lookupRun[id, default: 0] += 1
+        let run = lookupRun[id]
+        // Looking the same product up again (by name or UPC) keeps where she mentions it.
+        let mentioned = takes[i].product?.mentionAt
         takes[i].productNote = upc != nil ? "Looking up UPC \(upc!)…" : name == nil ? "Looking for the product…" : "Looking up \(name!)…"
         let url = URL(fileURLWithPath: path)
         let transcript = takes[i].captions ?? []
@@ -597,13 +613,13 @@ final class ReceiverModel: ObservableObject {
             var note: String?
             if let upc {
                 if let hit = await ProductFinder.lookUpBarcode(upc) {
-                    found = ProductFinder.Identified(name: hit.name, at: transcript.first?.start ?? 0, pages: hit.page.map { [$0] } ?? [],
+                    found = ProductFinder.Identified(name: hit.name, at: mentioned ?? transcript.first?.start ?? 0, pages: hit.page.map { [$0] } ?? [],
                                                      ingredients: hit.ingredients, source: hit.page?.absoluteString, upc: hit.upc)
                 } else {
                     note = "No product found for UPC \(upc)"
                 }
             } else if let name {
-                found = ProductFinder.Identified(name: name, at: transcript.first?.start ?? 0, pages: [])
+                found = ProductFinder.Identified(name: name, at: mentioned ?? transcript.first?.start ?? 0, pages: [])
             } else {
                 found = await ProductFinder.identify(transcript: transcript, sightings: shots, movie: url, keys: keys, zone: zone)
             }
@@ -627,6 +643,9 @@ final class ReceiverModel: ObservableObject {
             let result = info
             let message = note
             await MainActor.run {
+                // A newer lookup for this take, or a product she typed in herself since, wins:
+                // this answer is dropped.
+                guard self.lookupRun[id] == run else { return }
                 self.lookingUp.remove(id)
                 if let j = self.index(id) {
                     if !keepOld { self.takes[j].product = result }
@@ -665,7 +684,11 @@ final class ReceiverModel: ObservableObject {
             takes[i].product = product
             takes[i].productNote = "Edited by hand"
         }
+        // A lookup still running for this take would write over what she just typed: drop it.
+        let wasLookingUp = lookingUp.remove(take.id) != nil
+        if wasLookingUp { lookupRun[take.id, default: 0] += 1 }
         persist()
+        if wasLookingUp { sendWaitingRoughCut() }
     }
 
     // MARK: - Product photos
@@ -907,7 +930,7 @@ final class ReceiverModel: ObservableObject {
     // MARK: - What the last send had
 
     /// One take as it went to Final Cut. A take counts as changed when any of this differs.
-    struct SentTake: Codable, Equatable {
+    struct SentTake: Codable, Hashable {
         var segment: Int?
         var segmentTake: Int?
         var good: Bool
@@ -971,11 +994,17 @@ final class ReceiverModel: ObservableObject {
         let session = sessionName
         guard let changed = changedSinceLastSend(session) else { return session + "|never" }
         let busy = takes.contains { changed.contains($0.id) && isBusy($0.id) }
-        return session + "|" + changed.map(\.uuidString).sorted().joined(separator: ",") + (busy ? "|busy" : "")
+        // Each changed take together with what would go in for it now, so a take that was
+        // already changed and changes again gets a new tile too.
+        let states = takes.filter { changed.contains($0.id) }
+            .map { $0.id.uuidString + ":" + String(sentState($0).hashValue) }.sorted()
+        return session + "|" + states.joined(separator: ",") + (busy ? "|busy" : "")
             + (chapterMarkers ? "|ch" : "")
     }
 
-    func prepareAppendDrag() async {
+    /// On the main thread, like everything else that reads the takes; only the reading of the
+    /// take files happens off it.
+    @MainActor func prepareAppendDrag() async {
         let key = appendKey
         let session = sessionName
         guard let changed = changedSinceLastSend(session) else {
@@ -1052,6 +1081,11 @@ final class ReceiverModel: ObservableObject {
         guard !trimmed.isEmpty, trimmed != sessionName else { return }
         sessionName = trimmed
         UserDefaults.standard.set(trimmed, forKey: "sessionName")
+        // A name in use as a session again is no longer an old name for a renamed one: takes
+        // filmed under it from here on stay in it.
+        if renamedSessions.removeValue(forKey: trimmed) != nil {
+            UserDefaults.standard.set(renamedSessions, forKey: "renamedSessions")
+        }
         broadcast(.session(name: trimmed, nextTake: nextTakeNumber(for: trimmed)))
     }
 
@@ -1179,6 +1213,22 @@ final class ReceiverModel: ObservableObject {
         }
         if takes.contains(where: { inFolder($0) && isBusy($0.id) }) {
             return "Captions or a product lookup are still running for this project. Try again in a moment."
+        }
+        // The offer and the Projects list were worked out earlier. Takes may have come in since,
+        // and "all copied into Final Cut" may no longer hold: look again before anything goes.
+        let listedPrefix = project.folder.standardizedFileURL.path + "/"
+        let now = takes.filter { $0.info.session == name || $0.finalPath?.hasPrefix(listedPrefix) == true }.count
+        if now != project.takeCount {
+            refreshProjects()
+            return "This project has changed since it was checked: \(project.takeCount) take\(project.takeCount == 1 ? "" : "s") then, \(now) now. Nothing was deleted."
+        }
+        if project.safeToDelete {
+            let fresh = Self.summarize(root: rootURL, library: fcpLibrary, current: sessionName, takes: takes,
+                                       only: project.folder.lastPathComponent).first
+            if fresh?.safeToDelete != true {
+                refreshProjects()
+                return "Not everything in this project is copied into your Final Cut library any more, so nothing was deleted."
+            }
         }
         do {
             try fm.removeItem(at: folder)
@@ -1358,6 +1408,11 @@ final class ReceiverModel: ObservableObject {
             // Phones from before versions were compared say 1 here.
             versionWarning = AppVersion.mismatch(other: version <= 1 ? 0 : version, otherName: "Your iPhone", thisName: "this Mac")
             peer.send(.version(revision: AppVersion.revision))
+            // A phone that was away while this session was renamed still has the old name: tell
+            // it first, so it doesn't take the new name for a new session.
+            for (old, new) in renamedSessions where new == sessionName && old != new {
+                peer.send(.sessionRenamed(old: old, new: new))
+            }
             peer.send(.session(name: sessionName, nextTake: nextTakeNumber(for: sessionName)))
             // The Mac's notes are the main copy; an empty box leaves the phone's alone.
             if !notes.isEmpty { peer.send(.notes(text: notes)) }
@@ -1424,7 +1479,7 @@ final class ReceiverModel: ObservableObject {
             takes[i].info = info
             if takes[i].saved {
                 if info.damaged == true, takes[i].problem == nil {
-                    takes[i].problem = "Cut off when the iPhone app closed and can't be played. The file is kept in All Takes."
+                    takes[i].problem = "Cut off on the iPhone (the app closed or the recording failed) and can't be played. The file is kept in All Takes."
                 }
                 if goodChanged { applyGood(info.id) }
                 peer.send(.takeStatus(id: info.id, have: takes[i].have, saved: true))
@@ -1554,7 +1609,11 @@ final class ReceiverModel: ObservableObject {
         do {
             try FileManager.default.moveItem(at: partial, to: destination)
         } catch {
-            finishFinalize(id, finalURL: nil, problem: "Couldn't save: \(error.localizedDescription)")
+            // Not saved, so the iPhone isn't told it is and keeps its copy. The file stays where
+            // it arrived; the next time the phone asks about this take the move is tried again.
+            finalizing.remove(id)
+            if let j = index(id) { takes[j].problem = "Couldn't save: \(error.localizedDescription)" }
+            persist()
             return
         }
         finishFinalize(id, finalURL: destination, problem: nil)
@@ -1570,14 +1629,14 @@ final class ReceiverModel: ObservableObject {
                     // Cut off by the app closing before the movie could be finished: kept, but
                     // nothing can play it, so it stays out of Final Cut and captions.
                     self.takes[j].info.damaged = true
-                    self.takes[j].problem = "Cut off when the iPhone app closed and can't be played. The file is kept in All Takes."
+                    self.takes[j].problem = "Cut off on the iPhone (the app closed or the recording failed) and can't be played. The file is kept in All Takes."
                     self.persist()
                     return
                 }
                 if !check.hasAudio {
                     self.takes[j].problem = "No sound in this take — check the mic"
                 } else if self.takes[j].info.interrupted == true {
-                    self.takes[j].problem = "Cut off when the iPhone app closed; saved up to that point."
+                    self.takes[j].problem = "Cut off on the iPhone (the app closed or the recording failed); saved up to that point."
                 }
                 self.persist()
                 self.sendTakeToFinalCut(id)
@@ -2044,12 +2103,17 @@ extension ReceiverModel {
         for i in takes.indices where takes[i].info.session == old { takes[i].info.session = new }
         for (k, v) in renamedSessions where v == old { renamedSessions[k] = new }
         renamedSessions[old] = new
+        // The new name is a session in its own right now, not an old name for another one.
+        renamedSessions[new] = nil
         UserDefaults.standard.set(renamedSessions, forKey: "renamedSessions")
         if let waiting = pendingImports.removeValue(forKey: old) { pendingImports[new] = waiting }
         if roughCutSent.remove(old) != nil { roughCutSent.insert(new) }
         if let sent = lastSends.removeValue(forKey: old) { recordSend(new, sent, append: false) }
         sessionName = new
         UserDefaults.standard.set(new, forKey: "sessionName")
+        // First that it's the same session under a new name, so the phone keeps its part and
+        // take numbers; then the name itself.
+        broadcast(.sessionRenamed(old: old, new: new))
         broadcast(.session(name: new, nextTake: nextTakeNumber(for: new)))
         persist()
         refreshProjects()

@@ -119,7 +119,7 @@ final class TakeWriter {
             return
         }
         self.completion = completion
-        guard writer != nil, stop.isValid else { close(); return }
+        guard writer != nil, stop.isValid, !failed else { close(); return }
         stopPTS = stop
         if lastPTS.isValid && CMTimeCompare(lastPTS, stop) >= 0 { close(); return }
         queue.asyncAfter(deadline: .now() + wait) { [self] in close() }
@@ -134,8 +134,13 @@ final class TakeWriter {
         let completion = self.completion ?? { _ in }
         self.completion = nil
         guard let writer, writer.status == .writing else {
-            writer?.cancelWriting()
-            completion(Result(bytes: 0, duration: 0, ok: false, audioBuffers: 0, droppedFrames: droppedFrames))
+            // The writer stopped by itself partway (it failed): what it wrote is still in the
+            // file. Give its real size, so the take is kept and sent like one cut off by the
+            // app closing, instead of being reported as empty (which gets it deleted).
+            let written = writer == nil ? 0 : TakeWriter.size(of: fileURL)
+            if written == 0 { writer?.cancelWriting() }
+            completion(Result(bytes: written, duration: 0, ok: false, audioBuffers: audioBuffers,
+                              droppedFrames: droppedFrames))
             return
         }
         var duration = 0.0
@@ -155,10 +160,15 @@ final class TakeWriter {
         let dropped = droppedFrames
         writer.finishWriting {
             let ok = writer.status == .completed
-            let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? 0
-            completion(Result(bytes: ok ? size : 0, duration: duration, ok: ok, audioBuffers: buffers,
+            // Not ok: the file still holds what was written before it failed, so its real size
+            // goes back either way (0 would get the take deleted as empty).
+            completion(Result(bytes: TakeWriter.size(of: url), duration: duration, ok: ok, audioBuffers: buffers,
                               droppedFrames: dropped))
         }
+    }
+
+    private static func size(of url: URL) -> Int64 {
+        (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? 0
     }
 
     // MARK: - Private

@@ -64,6 +64,13 @@ final class TakeStore: ObservableObject {
         save()
     }
 
+    /// The Mac renamed a session: the takes listed here go by the new name too.
+    func renameSession(_ old: String, to new: String) {
+        guard old != new, takes.contains(where: { $0.info.session == old }) else { return }
+        for i in takes.indices where takes[i].info.session == old { takes[i].info.session = new }
+        save()
+    }
+
     func remove(_ id: UUID) {
         try? FileManager.default.removeItem(at: fileURL(for: id))
         takes.removeAll { $0.id == id }
@@ -115,14 +122,15 @@ final class TakeStore: ObservableObject {
     }
 
     private func save() {
-        // Keep the list bounded: forget old takes that are safely on the Mac.
+        // Keep the list bounded: forget old takes that are safely on the Mac and no longer on
+        // this iPhone. A take whose file is still here stays listed (with "Delete from iPhone
+        // once on Mac" off, or a cut-off take kept on purpose): no file is ever deleted here.
         if takes.count > 300 {
             let excess = takes.count - 300
             var dropped = 0
             takes.removeAll { take in
-                guard dropped < excess, take.synced else { return false }
+                guard dropped < excess, take.synced, take.fileDeleted else { return false }
                 dropped += 1
-                if !take.fileDeleted { try? FileManager.default.removeItem(at: fileURL(for: take.id)) }
                 return true
             }
         }

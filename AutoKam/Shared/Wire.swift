@@ -190,6 +190,9 @@ enum Message: Codable {
     case hello(name: String, role: String, version: Int)
     /// Mac → iPhone: the session (folder) new takes go into and the next free take number.
     case session(name: String, nextTake: Int)
+    /// Mac → iPhone: a session was renamed (not switched). Sent before `session` with the new
+    /// name, so the phone keeps its part and take numbers.
+    case sessionRenamed(old: String, new: String)
     /// iPhone → Mac: a take was created or changed.
     case takeInfo(TakeInfo)
     /// iPhone → Mac: bytes of a take's file at `offset` (payload).

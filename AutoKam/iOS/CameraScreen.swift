@@ -196,17 +196,22 @@ struct CameraScreen: View {
         }
         .statusBarHidden()
         .onAppear { model.start() }
+        // Each of these is a screen of its own, so each hides the status bar itself.
         .sheet(isPresented: $showSettings) {
             SettingsView(model: model, link: link, store: store)
+                .statusBarHidden()
         }
         .sheet(isPresented: $showTakes) {
             TakesView(model: model, store: store)
+                .statusBarHidden()
         }
         .sheet(isPresented: $showManual) {
             ManualView { model.showWalkthrough = true }
+                .statusBarHidden()
         }
         .fullScreenCover(isPresented: $model.showWalkthrough) {
             WalkthroughView { model.walkthroughDone() }
+                .statusBarHidden()
         }
     }
 
@@ -794,6 +799,7 @@ struct SettingsView: View {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { model.showWalkthrough = true }
                     }
                     Button("Reset all settings", role: .destructive) { confirmReset = true }
+                        .disabled(model.phase != .idle)
                 }
             }
             .navigationTitle("Settings")
@@ -1158,8 +1164,11 @@ struct TakesView: View {
                         .buttonStyle(.borderless)
                     }
                     .swipeActions {
-                        Button(role: .destructive) { model.deleteTake(take.id) } label: {
-                            Label("Delete", systemImage: "trash")
+                        // Not on the take being filmed: its file is still being written.
+                        if take.info.finished {
+                            Button(role: .destructive) { model.deleteTake(take.id) } label: {
+                                Label("Delete", systemImage: "trash")
+                            }
                         }
                     }
                 }

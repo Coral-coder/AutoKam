@@ -533,7 +533,15 @@ enum ProductFinder {
         if let regex = try? NSRegularExpression(pattern: jsonPattern, options: [.caseInsensitive]),
            let match = regex.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
            let r = Range(match.range(at: 1), in: html) {
-            let raw = String(html[r]).replacingOccurrences(of: "\\\"", with: "\"").replacingOccurrences(of: "\\n", with: " ")
+            // The match is the inside of a JSON string: undo all of its escapes (\/ and \u00e9
+            // too), not only quotes and line breaks. Anything that isn't valid JSON is read
+            // the old way.
+            let captured = String(html[r])
+            let decoded = (try? JSONSerialization.jsonObject(with: Data(("\"" + captured + "\"").utf8),
+                                                             options: [.fragmentsAllowed])) as? String
+            let raw = (decoded ?? captured.replacingOccurrences(of: "\\\"", with: "\"").replacingOccurrences(of: "\\n", with: " "))
+                .replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "\r", with: " ")
+                .replacingOccurrences(of: "\t", with: " ")
             if let list = bestList(in: plainText(raw)) { return list }
         }
         let text = plainText(html)
