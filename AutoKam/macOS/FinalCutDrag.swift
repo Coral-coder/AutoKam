@@ -66,10 +66,20 @@ private struct FinalCutDragSource: NSViewRepresentable {
         private var pressed: NSEvent?
 
         /// Final Cut takes the highest versioned type it knows, else the generic one. The
-        /// document is FCPXML 1.10.
-        private static let types: [NSPasteboard.PasteboardType] = [
-            .init("com.apple.finalcutpro.xml.v1-10"), .init("com.apple.finalcutpro.xml"),
-        ]
+        /// document is FCPXML 1.10, or 1.11 when product photos carry a Color Conform (SDR to
+        /// HDR). Then the 1.11 type gets it as it is, and the 1.10 and generic types get the
+        /// same document without the Color Conform, for a Final Cut that doesn't read 1.11.
+        private static let v1_11 = NSPasteboard.PasteboardType("com.apple.finalcutpro.xml.v1-11")
+        private static let v1_10 = NSPasteboard.PasteboardType("com.apple.finalcutpro.xml.v1-10")
+        private static let generic = NSPasteboard.PasteboardType("com.apple.finalcutpro.xml")
+
+        private var payloads: [(type: NSPasteboard.PasteboardType, data: Data)] {
+            guard let text = String(data: xml, encoding: .utf8), FinalCut.usesColorConform(text) else {
+                return [(Self.v1_10, xml), (Self.generic, xml)]
+            }
+            let plain = Data(FinalCut.withoutColorConform(text).utf8)
+            return [(Self.v1_11, xml), (Self.v1_10, plain), (Self.generic, plain)]
+        }
 
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
@@ -81,7 +91,7 @@ private struct FinalCutDragSource: NSViewRepresentable {
             guard let start = pressed, !xml.isEmpty else { return }
             pressed = nil
             let item = NSPasteboardItem()
-            for type in Self.types { item.setData(xml, forType: type) }
+            for payload in payloads { item.setData(payload.data, forType: payload.type) }
             let dragging = NSDraggingItem(pasteboardWriter: item)
             let image = NSImage(systemSymbolName: "film.stack", accessibilityDescription: "Takes")
                 ?? NSImage(size: NSSize(width: 32, height: 32))

@@ -100,6 +100,9 @@ final class ReceiverModel: ObservableObject {
     /// Put a chapter marker at the start of each part in the rough cut (and list them in
     /// "Chapters and ad breaks.txt"). Off unless she turns it on.
     @Published var chapterMarkers: Bool { didSet { UserDefaults.standard.set(chapterMarkers, forKey: "chapterMarkers") } }
+    /// How product photos (standard, SDR pictures) go into an HDR rough cut: converted to HDR
+    /// by Final Cut (the default), or left as they are.
+    @Published var photoHDR: FinalCut.PhotoHDR { didSet { UserDefaults.standard.set(photoHDR.rawValue, forKey: "photoHDR") } }
     @Published var writeCaptionFiles: Bool {
         didSet {
             UserDefaults.standard.set(writeCaptionFiles, forKey: "writeCaptionFiles")
@@ -166,6 +169,8 @@ final class ReceiverModel: ObservableObject {
     /// cut is sent again once that one is there.
     private var roughCutAgain: String?
     let fcpInstalled = FinalCut.isInstalled
+    /// False only when this Mac's Final Cut is known to be too old to convert photos to HDR.
+    let fcpConvertsPhotos = FinalCut.readsColorConform
     private var displayAwake: NSObjectProtocol?
     private var appObservers: [NSObjectProtocol] = []
 
@@ -216,6 +221,7 @@ final class ReceiverModel: ObservableObject {
         captionTakes = defaults.object(forKey: "captionTakes") as? Bool ?? true
         writeCaptionFiles = defaults.object(forKey: "writeCaptionFiles") as? Bool ?? false
         chapterMarkers = defaults.object(forKey: "chapterMarkers") as? Bool ?? false
+        photoHDR = FinalCut.PhotoHDR(rawValue: defaults.string(forKey: "photoHDR") ?? "") ?? .standard
         captionEngine = Transcriber.Engine(rawValue: defaults.string(forKey: "captionEngine") ?? "") ?? .whisper
         lookUpProducts = defaults.object(forKey: "lookUpProducts") as? Bool ?? true
         shopDomains = defaults.stringArray(forKey: "shopDomains") ?? ProductFinder.defaultDomains
@@ -893,6 +899,7 @@ final class ReceiverModel: ObservableObject {
         let name = "\(session) — \(append ? "Added" : "Rough Cut") \(formatter.string(from: Date()))"
         let library = fcpLibrary
         let copy = fcpCopyMedia
+        let photos = photoHDR
         // The takes are all in this file, so nothing waits to be imported separately.
         pendingImports[session] = nil
         if pendingImports.isEmpty { importWork?.cancel() }
@@ -903,7 +910,7 @@ final class ReceiverModel: ObservableObject {
         Task {
             // The chapter and ad-break list is for the whole rough cut, so an append leaves it alone.
             let ok = await FinalCut.send(event: session, clips: [], timeline: (name, segments), library: library,
-                                         writeTo: folder, copyMedia: copy) { marks in
+                                         writeTo: folder, copyMedia: copy, photoHDR: photos) { marks in
                 if !append { Self.writeMarks(marks, cut: name, to: folder.deletingLastPathComponent()) }
             }
             let count = segments.reduce(0) { $0 + $1.count }
@@ -999,7 +1006,7 @@ final class ReceiverModel: ObservableObject {
         let states = takes.filter { changed.contains($0.id) }
             .map { $0.id.uuidString + ":" + String(sentState($0).hashValue) }.sorted()
         return session + "|" + states.joined(separator: ",") + (busy ? "|busy" : "")
-            + (chapterMarkers ? "|ch" : "")
+            + (chapterMarkers ? "|ch" : "") + "|" + photoHDR.rawValue
     }
 
     /// On the main thread, like everything else that reads the takes; only the reading of the
@@ -1026,7 +1033,7 @@ final class ReceiverModel: ObservableObject {
         formatter.dateFormat = "HH.mm.ss"
         let name = "\(session) Added \(formatter.string(from: Date()))"
         let xml = await FinalCut.document(event: session, clips: [], timeline: (name, segments), library: nil,
-                                          copyMedia: false, compound: true)
+                                          copyMedia: false, photoHDR: photoHDR, compound: true)
         await MainActor.run {
             // Something changed while it was being made: a newer one follows.
             guard key == self.appendKey else { return }

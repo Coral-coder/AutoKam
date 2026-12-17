@@ -884,6 +884,21 @@ private struct FinalCutSettings: View {
                     Text("Off: no chapter markers on the timeline and no chapter list in \u{201C}Chapters and ad breaks.txt\u{201D}. On: each part starts with a chapter marker named from your notes, for YouTube chapters.")
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Text("Product photos in an HDR rough cut")
+                        Spacer()
+                        Picker("", selection: $model.photoHDR) {
+                            ForEach(FinalCut.PhotoHDR.allCases) { Text($0.label).tag($0) }
+                        }
+                        .labelsHidden()
+                        .frame(maxWidth: 280)
+                        .disabled(!model.fcpConvertsPhotos)
+                    }
+                    Text(model.fcpConvertsPhotos
+                         ? "Your photos are standard (SDR) pictures. When your takes are HDR, AutoKam sets Final Cut's Color Conform on each photo (Manual, SDR to 75% or 100% HDR (HLG)), so you don't have to convert them by hand. You can still change it on any photo in Final Cut's Video inspector. It applies from the next send."
+                         : "Final Cut Pro on this Mac is older than 10.7, which can't take the conversion from AutoKam, so your photos go in as they are.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                     Toggle("Copy takes into the library (then AutoKam offers to delete its copy)", isOn: $model.fcpCopyMedia)
                     Toggle("Also import each take as it arrives (Final Cut asks every time)", isOn: $model.fcpImportTakes)
                     Toggle("Also rebuild the rough cut whenever a take is kept (Final Cut asks every time)", isOn: $model.fcpAutoTimeline)

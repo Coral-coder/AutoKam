@@ -13,6 +13,75 @@ enum FinalCut {
     static var appURL: URL? { NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) }
     static var isInstalled: Bool { appURL != nil }
 
+    /// Final Cut's version on this Mac, e.g. [13, 0, 1]. nil when it can't be read.
+    static var version: [Int]? {
+        guard let url = appURL,
+              let text = Bundle(url: url)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        else { return nil }
+        let parts = text.split(separator: ".").compactMap { Int($0.prefix { $0.isNumber }) }
+        return parts.isEmpty ? nil : parts
+    }
+
+    /// Color Conform travels in FCPXML 1.11, which Final Cut Pro 10.7 and later read (10.6 writes
+    /// 1.10, 10.8 writes 1.12). A version that can't be read counts as current.
+    static var readsColorConform: Bool {
+        guard let parts = version, let major = parts.first else { return true }
+        if major != 10 { return major > 10 }
+        return parts.count > 1 && parts[1] >= 7
+    }
+
+    /// How a product photo (a standard, SDR picture) goes into an HDR rough cut.
+    enum PhotoHDR: String, CaseIterable, Identifiable {
+        /// Final Cut converts it to HDR: the photo's white sits at 75% HLG, the level for
+        /// standard white in an HDR picture.
+        case standard
+        /// Final Cut converts it to HDR: the photo's white goes all the way to 100% HLG.
+        case bright
+        /// Left as it is, as before.
+        case off
+
+        var id: String { rawValue }
+
+        var label: String {
+            switch self {
+            case .standard: return "Convert to HDR (75%, standard white)"
+            case .bright: return "Convert to HDR (100%, brightest)"
+            case .off: return "Leave as they are"
+            }
+        }
+
+        /// Final Cut's name for the conversion in FCPXML (Color Conform, set by hand).
+        var conformType: String? {
+            switch self {
+            case .standard: return "conformSDRtoHLG75"
+            case .bright: return "conformSDRtoHLG100"
+            case .off: return nil
+            }
+        }
+    }
+
+    /// The Color Conform a still carries so Final Cut converts it from SDR to HDR (HLG). The two
+    /// peak values are required by the format and only used by PQ conversions.
+    private static func colorConform(_ type: String) -> String {
+        "<adjust-colorConform enabled=\"1\" autoOrManual=\"manual\" conformType=\"\(type)\" peakNitsOfPQSource=\"1000\" peakNitsOfSDRToPQSource=\"203\"/>"
+    }
+
+    private static let plainVersion = "<fcpxml version=\"1.10\">"
+    private static let conformVersion = "<fcpxml version=\"1.11\">"
+
+    /// Whether `document` carries a Color Conform (and so is FCPXML 1.11).
+    static func usesColorConform(_ document: String) -> Bool { document.contains(conformVersion) }
+
+    /// The same document as FCPXML 1.10, without the Color Conform: what went out before, for
+    /// a Final Cut that doesn't read 1.11.
+    static func withoutColorConform(_ document: String) -> String {
+        var plain = document.replacingOccurrences(of: conformVersion, with: plainVersion)
+        for type in PhotoHDR.allCases.compactMap(\.conformType) {
+            plain = plain.replacingOccurrences(of: colorConform(type), with: "")
+        }
+        return plain
+    }
+
     struct Clip {
         var url: URL
         var name: String
@@ -118,11 +187,11 @@ enum FinalCut {
     /// oldest to latest. Each segment is one item: a single take, or an audition with the kept
     /// (otherwise latest) take active and the others inside it.
     static func send(event: String, clips: [Clip], timeline: (name: String, segments: [[Clip]])?,
-                     library: URL?, writeTo folder: URL, copyMedia: Bool = true,
+                     library: URL?, writeTo folder: URL, copyMedia: Bool = true, photoHDR: PhotoHDR = .off,
                      marks: ((TimelineMarks) -> Void)? = nil) async -> Bool {
         guard let app = appURL,
               let document = await document(event: event, clips: clips, timeline: timeline, library: library,
-                                            copyMedia: copyMedia, marks: marks)
+                                            copyMedia: copyMedia, photoHDR: photoHDR, marks: marks)
         else { return false }
 
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -142,9 +211,12 @@ enum FinalCut {
     /// The FCPXML for `send`. `compound`: no event, project or library: the timeline becomes
     /// one compound clip on its own, for dragging onto a project that's open in Final Cut
     /// (Apple: clips dragged onto a timeline are inserted where they're dropped).
+    /// `photoHDR`: how product photos go into an HDR rough cut. When Final Cut is to convert
+    /// them, each photo carries a Color Conform and the document is FCPXML 1.11; in every other
+    /// case the document is FCPXML 1.10, exactly as before.
     static func document(event: String, clips: [Clip], timeline: (name: String, segments: [[Clip]])?,
-                         library: URL?, copyMedia: Bool = true, marks: ((TimelineMarks) -> Void)? = nil,
-                         compound: Bool = false) async -> String? {
+                         library: URL?, copyMedia: Bool = true, photoHDR: PhotoHDR = .off,
+                         marks: ((TimelineMarks) -> Void)? = nil, compound: Bool = false) async -> String? {
         var all: [Clip] = clips
         for clip in (timeline?.segments ?? []).flatMap({ $0 }) where !all.contains(where: { $0.url == clip.url }) { all.append(clip) }
         var media: [URL: Media] = [:]
@@ -183,7 +255,7 @@ enum FinalCut {
         }
 
         // Stills: one format and asset per photo.
-        var photoAssets: [URL: (id: String, width: Int, height: Int)] = [:]
+        var photoAssets: [URL: (id: String, width: Int, height: Int, hdr: Bool)] = [:]
         for clip in (timeline?.segments ?? []).flatMap({ $0 }) {
             guard let photo = clip.photo, photoAssets[photo.url] == nil,
                   let source = CGImageSourceCreateWithURL(photo.url as CFURL, nil),
@@ -197,8 +269,18 @@ enum FinalCut {
             let name = xml(photo.url.deletingPathExtension().lastPathComponent)
             let src = xml(photo.url.absoluteString)
             resources.append("<asset id=\"\(id)\" name=\"\(name)\" uid=\"\(src)\" start=\"0s\" duration=\"0s\" hasVideo=\"1\" format=\"\(formatID)\" videoSources=\"1\"><media-rep kind=\"original-media\" src=\"\(src)\"/></asset>")
-            photoAssets[photo.url] = (id, w, h)
+            // A picture that is already HDR (HLG or PQ) needs no conversion.
+            let hdr = CGImageSourceCreateImageAtIndex(source, 0, nil)?.colorSpace.map { CGColorSpaceUsesITUR_2100TF($0) } ?? false
+            photoAssets[photo.url] = (id, w, h, hdr)
         }
+
+        // Product photos are standard (SDR) pictures. In an HDR rough cut (the project is HDR as
+        // soon as one take is, see projectLead below) Final Cut converts each one itself when
+        // its still carries a Color Conform. Not when she turned that off, and not for a Final
+        // Cut too old to read it.
+        let hdrProject = (timeline?.segments ?? []).flatMap { $0 }.contains { media[$0.url]?.hdr == true }
+        let photoConform = hdrProject && readsColorConform ? photoHDR.conformType : nil
+        var conformed = false
 
         // Basic Title, for overlays.
         let needsTitle = (timeline?.segments ?? []).flatMap { $0 }.contains { $0.overlay != nil }
@@ -252,8 +334,15 @@ enum FinalCut {
                     let x = (Double(photo.box.midX) - 0.5) * (frameW / frameH) * 100
                     let y = (0.5 - Double(photo.box.midY)) * 100
                     let name = xml(photo.url.deletingPathExtension().lastPathComponent)
+                    // The Color Conform comes after the transform (Apple's FCPXML 1.11 DTD).
+                    var conform = ""
+                    if let photoConform, !still.hdr {
+                        conform = colorConform(photoConform)
+                        conformed = true
+                    }
                     inner += "<video ref=\"\(still.id)\" lane=\"3\" offset=\"\(s)/\(m.fps)s\" name=\"\(name)\" start=\"0s\" duration=\"\(e - s)/\(m.fps)s\">"
                         + "<adjust-transform position=\"\(String(format: "%.3f", x)) \(String(format: "%.3f", y))\" scale=\"\(String(format: "%.4f", scale)) \(String(format: "%.4f", scale))\"/>"
+                        + conform
                         + "</video>"
                 }
             }
@@ -383,7 +472,7 @@ enum FinalCut {
             return """
             <?xml version="1.0" encoding="UTF-8"?>
             <!DOCTYPE fcpxml>
-            <fcpxml version="1.10">
+            \(conformed ? conformVersion : plainVersion)
                 <resources>
                 \(resources.joined(separator: "\n"))
                 </resources>
@@ -401,7 +490,7 @@ enum FinalCut {
         return """
         <?xml version="1.0" encoding="UTF-8"?>
         <!DOCTYPE fcpxml>
-        <fcpxml version="1.10">
+        \(conformed ? conformVersion : plainVersion)
             \(copyMedia ? "<import-options><option key=\"copy assets\" value=\"1\"/></import-options>" : "")
             <resources>
             \(resources.joined(separator: "\n"))
