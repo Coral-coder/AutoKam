@@ -979,6 +979,62 @@ final class ReceiverModel: ObservableObject {
         return Set(ready.filter { sent[$0.id.uuidString] != sentState($0) }.map(\.id))
     }
 
+    // MARK: - Import photos (after the rough cut went)
+
+    /// Per session: photos already sent to Final Cut on their own with Import photos (file
+    /// paths), so the button only offers the ones that haven't gone. Kept on disk.
+    @Published private(set) var importedPhotos: [String: [String]] =
+        UserDefaults.standard.dictionary(forKey: "importedPhotos") as? [String: [String]] ?? [:]
+    @Published private(set) var photosImporting = false
+
+    private func saveImportedPhotos() { UserDefaults.standard.set(importedPhotos, forKey: "importedPhotos") }
+
+    /// Photos on the session's takes that haven't reached Final Cut: not in the last send and not
+    /// imported on their own. Empty until the rough cut has gone once.
+    func photosSinceRoughCut(_ session: String? = nil) -> [String] {
+        let session = session ?? sessionName
+        guard let sent = lastSends[session], !sent.isEmpty else { return [] }
+        let done = Set(importedPhotos[session] ?? [])
+        var photos: [String] = []
+        for take in takes where take.info.session == session {
+            guard let photo = take.photoPath, sent[take.id.uuidString]?.photo != photo, !done.contains(photo),
+                  !photos.contains(photo), FileManager.default.fileExists(atPath: photo) else { continue }
+            photos.append(photo)
+        }
+        return photos
+    }
+
+    /// Sends only the photos from `photosSinceRoughCut` to Final Cut, into the session's event,
+    /// with the same SDR to HDR setting as the rough cut. No takes, no project, nothing else.
+    func importPhotos() {
+        let session = sessionName
+        guard fcpInstalled else { fcpStatus = "Final Cut Pro isn't installed on this Mac."; return }
+        guard !photosImporting else { return }
+        let paths = photosSinceRoughCut(session)
+        guard !paths.isEmpty else { fcpStatus = "No new photos since the rough cut."; return }
+        let takeFiles = takes.filter { $0.info.session == session && $0.info.damaged != true }
+            .compactMap { $0.finalPath }.map { URL(fileURLWithPath: $0) }
+        let folder = sessionDirectory(for: session).appendingPathComponent(".finalcut", isDirectory: true)
+        let library = fcpLibrary
+        let copy = fcpCopyMedia
+        let hdr = photoHDR
+        photosImporting = true
+        Task {
+            let ok = await FinalCut.sendPhotos(event: session, photos: paths.map { URL(fileURLWithPath: $0) },
+                                               takes: takeFiles, library: library, writeTo: folder,
+                                               copyMedia: copy, photoHDR: hdr)
+            await MainActor.run {
+                self.photosImporting = false
+                if ok {
+                    self.importedPhotos[session, default: []].append(contentsOf: paths)
+                    self.saveImportedPhotos()
+                }
+                self.fcpStatus = ok ? "\(paths.count) photo\(paths.count == 1 ? "" : "s") imported into Final Cut → \(session)"
+                                    : "Couldn't send the photos to Final Cut"
+            }
+        }
+    }
+
     // MARK: - Append from last send (drag tile)
 
     /// The new and changed takes since the last send, ready to drag onto the project that's open
@@ -2102,6 +2158,7 @@ extension ReceiverModel {
                 takes[i].photoPath = takes[i].photoPath.map(moved)
                 takes[i].shots = takes[i].shots?.map { ProductShot(path: moved($0.path), at: $0.at) }
             }
+            importedPhotos[old] = importedPhotos[old]?.map(moved)
             let oldKey = from.standardizedFileURL.path
             sessionFileQueue.async { self.lastSessionFile[oldKey] = nil }
         }
@@ -2116,6 +2173,7 @@ extension ReceiverModel {
         if let waiting = pendingImports.removeValue(forKey: old) { pendingImports[new] = waiting }
         if roughCutSent.remove(old) != nil { roughCutSent.insert(new) }
         if let sent = lastSends.removeValue(forKey: old) { recordSend(new, sent, append: false) }
+        if let done = importedPhotos.removeValue(forKey: old) { importedPhotos[new] = done; saveImportedPhotos() }
         sessionName = new
         UserDefaults.standard.set(new, forKey: "sessionName")
         // First that it's the same session under a new name, so the phone keeps its part and

@@ -193,7 +193,11 @@ enum FinalCut {
               let document = await document(event: event, clips: clips, timeline: timeline, library: library,
                                             copyMedia: copyMedia, photoHDR: photoHDR, marks: marks)
         else { return false }
+        return await openInFinalCut(document, in: folder, with: app)
+    }
 
+    /// Writes `document` into `folder` and hands it to Final Cut, in the background.
+    private static func openInFinalCut(_ document: String, in folder: URL, with app: URL) async -> Bool {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let stamp = Int(Date().timeIntervalSince1970 * 1000)
         let file = folder.appendingPathComponent("autokam-\(stamp).fcpxml")
@@ -206,6 +210,76 @@ enum FinalCut {
                 continuation.resume(returning: error == nil)
             }
         }
+    }
+
+    /// Photos on their own, for photos she drops in after the rough cut went: one clip each in
+    /// `event` (the session's event), and nothing else (no takes, no project). `takes`: the
+    /// session's take files. When one of them is HDR, each photo carries the same Color Conform
+    /// it gets in the rough cut, so Final Cut converts it from SDR to HDR.
+    static func sendPhotos(event: String, photos: [URL], takes: [URL], library: URL?, writeTo folder: URL,
+                           copyMedia: Bool, photoHDR: PhotoHDR) async -> Bool {
+        guard let app = appURL,
+              let document = await photosDocument(event: event, photos: photos, takes: takes, library: library,
+                                                  copyMedia: copyMedia, photoHDR: photoHDR)
+        else { return false }
+        return await openInFinalCut(document, in: folder, with: app)
+    }
+
+    /// The FCPXML for `sendPhotos`. Each still is described as in the rough cut (same format and
+    /// asset), as a 4 second clip, the length a photo has in the rough cut. FCPXML 1.11 when a
+    /// photo carries a Color Conform, otherwise 1.10.
+    static func photosDocument(event: String, photos: [URL], takes: [URL], library: URL?,
+                               copyMedia: Bool, photoHDR: PhotoHDR) async -> String? {
+        var hdrProject = false
+        for url in takes {
+            if let m = await inspect(url), m.hdr { hdrProject = true; break }
+        }
+        let photoConform = hdrProject && readsColorConform ? photoHDR.conformType : nil
+        var resources: [String] = []
+        var clips: [String] = []
+        var next = 1
+        func newID() -> String { defer { next += 1 }; return "r\(next)" }
+        var conformed = false
+        for url in photos {
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+                  let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                  var w = props[kCGImagePropertyPixelWidth] as? Int, var h = props[kCGImagePropertyPixelHeight] as? Int
+            else { continue }
+            if let orientation = props[kCGImagePropertyOrientation] as? Int, orientation >= 5 { swap(&w, &h) }
+            let formatID = newID()
+            resources.append("<format id=\"\(formatID)\" name=\"FFVideoFormatRateUndefined\" width=\"\(w)\" height=\"\(h)\" colorSpace=\"1-13-1\"/>")
+            let id = newID()
+            let name = xml(url.deletingPathExtension().lastPathComponent)
+            let src = xml(url.absoluteString)
+            resources.append("<asset id=\"\(id)\" name=\"\(name)\" uid=\"\(src)\" start=\"0s\" duration=\"0s\" hasVideo=\"1\" format=\"\(formatID)\" videoSources=\"1\"><media-rep kind=\"original-media\" src=\"\(src)\"/></asset>")
+            // A picture that is already HDR (HLG or PQ) needs no conversion.
+            let hdr = CGImageSourceCreateImageAtIndex(source, 0, nil)?.colorSpace.map { CGColorSpaceUsesITUR_2100TF($0) } ?? false
+            var conform = ""
+            if let photoConform, !hdr {
+                conform = colorConform(photoConform)
+                conformed = true
+            }
+            clips.append("<asset-clip ref=\"\(id)\" name=\"\(name)\" start=\"0s\" duration=\"4s\" format=\"\(formatID)\">\(conform)</asset-clip>")
+        }
+        guard !clips.isEmpty else { return nil }
+        let eventXML = "<event name=\"\(xml(event))\">\n\(clips.joined(separator: "\n"))\n</event>"
+        // Final Cut matches the library by its exact URL, as a folder (ending in "/").
+        let body = library.map { lib -> String in
+            var location = URL(fileURLWithPath: lib.path, isDirectory: true).absoluteString
+            if !location.hasSuffix("/") { location += "/" }
+            return "<library location=\"\(xml(location))\">\n\(eventXML)\n</library>"
+        } ?? eventXML
+        return """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE fcpxml>
+        \(conformed ? conformVersion : plainVersion)
+            \(copyMedia ? "<import-options><option key=\"copy assets\" value=\"1\"/></import-options>" : "")
+            <resources>
+            \(resources.joined(separator: "\n"))
+            </resources>
+            \(body)
+        </fcpxml>
+        """
     }
 
     /// The FCPXML for `send`. `compound`: no event, project or library: the timeline becomes

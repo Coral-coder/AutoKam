@@ -660,6 +660,22 @@ private struct FinalCutCard: View {
                     }
                     if model.roughCutWasSent() {
                         AppendFromLastSend(model: model)
+                        let photos = model.photosSinceRoughCut().count
+                        if photos > 0 {
+                            HStack(spacing: 10) {
+                                Button {
+                                    model.importPhotos()
+                                } label: {
+                                    Label(model.photosImporting ? "Importing…" : "Import \(photos) photo\(photos == 1 ? "" : "s")",
+                                          systemImage: "photo.on.rectangle")
+                                }
+                                .disabled(model.photosImporting)
+                                .help("Puts only the photos you added since the rough cut into this session's event in Final Cut, with the same HDR setting as the rough cut. Nothing else changes.")
+                                Text("Added since the rough cut went")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
