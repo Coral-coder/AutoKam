@@ -798,13 +798,16 @@ private struct TakeRow: View {
         HStack(spacing: 12) {
             statusIcon
                 .frame(width: 22)
-            if let photo = take.photoPath, let image = NSImage(contentsOfFile: photo) {
-                Image(nsImage: image)
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
-                    .frame(width: 40, height: 40)
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
-                    .help("Product photo — shown in the edit when the product comes up")
+            // Every picture tagged to this clip.
+            ForEach(model.photoPaths(on: take), id: \.self) { photo in
+                if let image = NSImage(contentsOfFile: photo) {
+                    Image(nsImage: image)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .frame(width: 40, height: 40)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .help("\(model.heldPhotos.first { $0.path == photo }?.name ?? "Product photo"): shown in the edit on this clip")
+                }
             }
             VStack(alignment: .leading, spacing: 3) {
                 HStack {
@@ -887,8 +890,10 @@ private struct TakeRow: View {
             Button("Open") { model.open(take) }.disabled(take.finalPath == nil)
             Button("Show in Finder") { model.reveal(take) }
             Button("Product & Ingredients…") { editingProduct = true }
-            if take.photoPath != nil {
-                Button("Remove Product Photo") { model.removePhoto(take) }
+            ForEach(model.photoPaths(on: take), id: \.self) { photo in
+                Button("Remove \(model.heldPhotos.first { $0.path == photo }?.name ?? "Product Photo")") {
+                    model.removePhoto(photo, from: take)
+                }
             }
             if let transcript = take.transcript, !transcript.isEmpty {
                 Button("Copy Transcript") {

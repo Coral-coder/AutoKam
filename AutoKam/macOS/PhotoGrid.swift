@@ -78,6 +78,7 @@ private struct PhotoCell: View {
     @State private var draft = ""
     @State private var showIngredients = false
     @State private var ingredientsDraft = ""
+    @State private var showClips = false
     @FocusState private var naming: Bool
 
     var body: some View {
@@ -107,7 +108,7 @@ private struct PhotoCell: View {
                 .onChange(of: naming) { _, focused in if !focused { model.renameHeld(photo.id, to: draft, confirm: false) } }
             identity
             ingredients
-            Text(onTake).font(.caption).foregroundStyle(photo.takes.isEmpty ? .secondary : .primary)
+            clipChecks
         }
         .frame(width: size, alignment: .leading)
         .onAppear { draft = photo.name }
@@ -183,6 +184,37 @@ private struct PhotoCell: View {
     private var onTake: String {
         let names = photo.takes.compactMap { id in model.takes.first { $0.id == id }?.info.displayName }
         return names.isEmpty ? "Waiting for its take" : "On " + names.joined(separator: ", ")
+    }
+
+    /// Her ask (Dec 23): which clips this picture goes on, by checkbox. What's checked is what's
+    /// used, whatever is said on camera.
+    @ViewBuilder private var clipChecks: some View {
+        HStack(spacing: 4) {
+            Text(onTake).font(.caption).foregroundStyle(photo.takes.isEmpty ? .secondary : .primary)
+                .lineLimit(3)
+            Spacer(minLength: 0)
+            Button("Clips…") { showClips = true }
+                .buttonStyle(.link).font(.caption)
+                .disabled(model.clips(for: photo).isEmpty)
+                .help("Check the clips this picture goes on")
+                .popover(isPresented: $showClips) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("\(photo.name) goes on").font(.headline)
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 4) {
+                                ForEach(model.clips(for: photo)) { take in
+                                    Toggle(take.info.displayName, isOn: Binding(
+                                        get: { model.heldPhotos.first { $0.id == photo.id }?.takes.contains(take.id) == true },
+                                        set: { model.setPhoto(photo.id, on: take.id, $0) }))
+                                    .toggleStyle(.checkbox)
+                                }
+                            }
+                        }
+                        .frame(minWidth: 240, maxHeight: 360)
+                    }
+                    .padding()
+                }
+        }
     }
 }
 

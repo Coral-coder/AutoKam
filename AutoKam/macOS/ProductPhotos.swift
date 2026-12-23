@@ -47,6 +47,12 @@ struct HeldPhoto: Codable, Identifiable, Hashable {
     var takes: [UUID] = []
     /// Takes she took it off: it isn't put back on them by itself.
     var notOn: [UUID] = []
+    /// Takes she put it on herself (a checkbox in Photos, or dropped on the take). They stay
+    /// whatever is said and whatever its name becomes. nil: none (saved before these existed).
+    var byHand: [UUID]? = nil
+    /// Takes the app put it on because its name is said there. Checked again each time its
+    /// name changes. nil: none (saved before these existed).
+    var auto: [UUID]? = nil
     /// A finished card: the ingredients are printed on the picture (and were read off it). It
     /// goes into the video as it is, with no second list beside it. nil: not read yet.
     var isCard: Bool? = nil

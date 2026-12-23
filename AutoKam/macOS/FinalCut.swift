@@ -93,8 +93,9 @@ enum FinalCut {
         var captions: [Transcriber.Line] = []
         /// A text card (e.g. ingredients) shown over the clip.
         var overlay: Overlay? = nil
-        /// A still (e.g. a product photo) shown over the clip.
-        var photo: Photo? = nil
+        /// Stills (product photos) shown over the clip, each from its own time. More than one
+        /// can be on a clip (her ask, Dec 23: pictures she checks for a clip).
+        var photos: [Photo] = []
         /// Only this part of the file (seconds), for a take split into parts. nil: all of it.
         var from: Double? = nil
         var to: Double? = nil
@@ -331,7 +332,8 @@ enum FinalCut {
         // Stills: one format and asset per photo.
         var photoAssets: [URL: (id: String, width: Int, height: Int, hdr: Bool)] = [:]
         for clip in (timeline?.segments ?? []).flatMap({ $0 }) {
-            guard let photo = clip.photo, photoAssets[photo.url] == nil,
+            for photo in clip.photos {
+            guard photoAssets[photo.url] == nil,
                   let source = CGImageSourceCreateWithURL(photo.url as CFURL, nil),
                   let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
                   var w = props[kCGImagePropertyPixelWidth] as? Int, var h = props[kCGImagePropertyPixelHeight] as? Int
@@ -346,6 +348,7 @@ enum FinalCut {
             // A picture that is already HDR (HLG or PQ) needs no conversion.
             let hdr = CGImageSourceCreateImageAtIndex(source, 0, nil)?.colorSpace.map { CGColorSpaceUsesITUR_2100TF($0) } ?? false
             photoAssets[photo.url] = (id, w, h, hdr)
+            }
         }
 
         // Product photos are standard (SDR) pictures. In an HDR rough cut (the project is HDR as
@@ -404,7 +407,10 @@ enum FinalCut {
                         + "</title>"
                 }
             }
-            if !markers, let photo = clip.photo, let still = photoAssets[photo.url] {
+            // Each picture on its own lane above the clip (a later one over an earlier one
+            // where their times meet; nothing is cropped).
+            for (k, photo) in (markers ? [] : clip.photos).enumerated() {
+                guard let still = photoAssets[photo.url] else { continue }
                 let s = Int((photo.start * Double(m.fps)).rounded(.down))
                 if s >= first, s < first + count {
                     let e = min(first + count, s + max(1, Int((photo.duration * Double(m.fps)).rounded())))
@@ -426,7 +432,7 @@ enum FinalCut {
                         conform = colorConform(photoConform)
                         conformed = true
                     }
-                    inner += "<video ref=\"\(still.id)\" lane=\"3\" offset=\"\(s)/\(m.fps)s\" name=\"\(name)\" start=\"0s\" duration=\"\(e - s)/\(m.fps)s\">"
+                    inner += "<video ref=\"\(still.id)\" lane=\"\(3 + k)\" offset=\"\(s)/\(m.fps)s\" name=\"\(name)\" start=\"0s\" duration=\"\(e - s)/\(m.fps)s\">"
                         + "<adjust-transform position=\"\(String(format: "%.3f", x)) \(String(format: "%.3f", y))\" scale=\"\(String(format: "%.4f", scale)) \(String(format: "%.4f", scale))\"/>"
                         + conform
                         + "</video>"

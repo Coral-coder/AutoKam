@@ -389,25 +389,35 @@ final class ReceiverModel: ObservableObject {
         // that's already a finished card goes in as it is.
         let area = overlayBox
         let mention = take.product?.mentionAt ?? 0
-        var photo: FinalCut.Photo?
-        if let photoPath = take.photoPath {
+        // Her ask (Dec 23): a clip can have as many pictures as she puts on it.
+        let paths = photoPaths(on: take)
+        var photos: [FinalCut.Photo] = []
+        for photoPath in paths {
             let original = URL(fileURLWithPath: photoPath)
             let held = heldPhotos.first { Self.samePath($0.path, original) }
-            let list = [take.product?.ingredients, held?.ingredients].compactMap { $0 }.first { !$0.isEmpty }
+            // One picture: as before. Several: each with its own product's list (the take's
+            // own list only for the picture of that product).
+            let ownList = held?.ingredients.flatMap { $0.isEmpty ? nil : $0 }
+            let takeList = take.product.flatMap { $0.ingredients.isEmpty ? nil : $0.ingredients }
+            let isTakeProduct = held.map { $0.name == take.product?.name } ?? true
+            let list = paths.count == 1 ? (takeList ?? ownList) : (ownList ?? (isTakeProduct ? takeList : nil))
             let folder = sessionDirectory(for: take.info.session).appendingPathComponent("Product Cards", isDirectory: true)
             let still = ProductCard.still(for: original, ingredients: list, isCard: held?.isCard == true, folder: folder)
-            photo = FinalCut.Photo(url: still, start: mention, duration: Self.overlaySeconds, box: area)
+            // From when its name is said in the clip; otherwise from when the take's product
+            // comes up, as before.
+            let start = held.flatMap { Self.mention(of: $0, in: take) } ?? mention
+            photos.append(FinalCut.Photo(url: still, start: start, duration: Self.overlaySeconds, box: area))
         }
         var overlay: FinalCut.Overlay?
         // With no photo, the list goes in the same box as text.
-        if photo == nil, let product = take.product, !product.ingredients.isEmpty {
+        if photos.isEmpty, let product = take.product, !product.ingredients.isEmpty {
             overlay = FinalCut.Overlay(title: product.name, text: product.ingredients,
                                        start: mention, duration: Self.overlaySeconds, box: area)
         }
         return FinalCut.Clip(url: URL(fileURLWithPath: path), name: take.info.displayName,
                              uid: take.id.uuidString + (useGoodCopy && take.goodPath != nil ? "-good" : ""),
                              segment: take.info.segment, good: take.info.good, captions: take.captions ?? [],
-                             overlay: overlay, photo: photo)
+                             overlay: overlay, photos: photos)
     }
 
     /// Every saved take of a session grouped by segment (segments in order, takes oldest to
@@ -905,16 +915,61 @@ final class ReceiverModel: ObservableObject {
     }
 
     /// Takes the photo off the take. That take won't get it back by itself.
-    func removePhoto(_ take: ReceivedTake) {
+    func removePhoto(_ path: String, from take: ReceivedTake) {
         guard let i = index(take.id) else { return }
-        let path = takes[i].photoPath
-        takes[i].photoPath = nil
-        for k in heldPhotos.indices where heldPhotos[k].path == path {
-            heldPhotos[k].takes.removeAll { $0 == take.id }
-            if !heldPhotos[k].notOn.contains(take.id) { heldPhotos[k].notOn.append(take.id) }
+        if let held = heldPhotos.first(where: { $0.path == path }) {
+            setPhoto(held.id, on: take.id, false)
+            return
         }
+        if takes[i].photoPath == path { takes[i].photoPath = nil }
+        persist()
+    }
+
+    /// The pictures on a take, in the order they went on it.
+    func photoPaths(on take: ReceivedTake) -> [String] {
+        var paths = heldPhotos.filter { $0.takes.contains(take.id) }.map(\.path)
+        // A picture put on before Photos kept its list.
+        if let old = take.photoPath, !paths.contains(old), !heldPhotos.contains(where: { $0.path == old }),
+           FileManager.default.fileExists(atPath: old) { paths.insert(old, at: 0) }
+        return paths
+    }
+
+    /// The session's takes a picture can go on, oldest first.
+    func clips(for photo: HeldPhoto) -> [ReceivedTake] {
+        takes.filter { $0.info.session == photo.session && $0.info.damaged != true }
+            .sorted { $0.info.createdAt < $1.info.createdAt }
+    }
+
+    /// Her checkbox in Photos (Dec 23): the picture goes on that clip, or comes off it, whatever
+    /// is said in it. The first time she changes one, the clips it's on now become hers too, so
+    /// what she sees checked is what's used. One she unchecks never gets it back by itself.
+    func setPhoto(_ photoID: UUID, on takeID: UUID, _ on: Bool) {
+        guard let i = heldIndex(photoID), index(takeID) != nil else { return }
+        if heldPhotos[i].byHand == nil { heldPhotos[i].byHand = heldPhotos[i].takes }
+        heldPhotos[i].auto = []
+        if on {
+            if !heldPhotos[i].takes.contains(takeID) { heldPhotos[i].takes.append(takeID) }
+            if !(heldPhotos[i].byHand ?? []).contains(takeID) { heldPhotos[i].byHand?.append(takeID) }
+            heldPhotos[i].notOn.removeAll { $0 == takeID }
+        } else {
+            heldPhotos[i].takes.removeAll { $0 == takeID }
+            heldPhotos[i].byHand?.removeAll { $0 == takeID }
+            if !heldPhotos[i].notOn.contains(takeID) { heldPhotos[i].notOn.append(takeID) }
+        }
+        syncPhotoPath(takeID)
         saveHeldPhotos()
         persist()
+        if on { giveIngredients(heldPhotos[i], to: takeID) }
+    }
+
+    /// The take's own photo field follows its pictures (the first one), for older parts of
+    /// the app that read one.
+    private func syncPhotoPath(_ takeID: UUID) {
+        guard let j = index(takeID) else { return }
+        let paths = heldPhotos.filter { $0.takes.contains(takeID) }.map(\.path)
+        if let old = takes[j].photoPath, paths.contains(old) { return }
+        if let old = takes[j].photoPath, !heldPhotos.contains(where: { $0.path == old }), paths.isEmpty { return }
+        takes[j].photoPath = paths.first
     }
 
     /// A copy in the session's Product Photos folder (so Final Cut can always reach it).
@@ -1043,47 +1098,54 @@ final class ReceiverModel: ObservableObject {
         let photo = heldPhotos.remove(at: i)
         for take in photo.takes {
             if let j = index(take), takes[j].photoPath == photo.path { takes[j].photoPath = nil }
+            syncPhotoPath(take)
         }
         saveHeldPhotos()
         persist()
     }
 
-    /// Puts the photo on the take (one photo per take: another photo on it comes off).
+    /// Puts the photo on the take, by hand (dropped on it). Other pictures on it stay.
     func attach(_ photoID: UUID, to takeID: UUID) {
-        guard let i = heldIndex(photoID), let j = index(takeID) else { return }
-        takes[j].photoPath = heldPhotos[i].path
-        if !heldPhotos[i].takes.contains(takeID) { heldPhotos[i].takes.append(takeID) }
-        heldPhotos[i].notOn.removeAll { $0 == takeID }
-        for k in heldPhotos.indices where k != i { heldPhotos[k].takes.removeAll { $0 == takeID } }
-        saveHeldPhotos()
-        persist()
-        giveIngredients(heldPhotos[i], to: takeID)
+        setPhoto(photoID, on: takeID, true)
     }
 
-    /// Puts each held photo that isn't on a take yet on the take it clearly belongs to: the
-    /// take's product name or what she says in it shares enough of the photo's words, and no
-    /// other take does as well (tries of the same segment share it). Unsure: it stays held.
+    /// Puts each held photo on every take its name is said in (her ask, Dec 23): the take's
+    /// product name or what she says in it shares enough of the photo's words. Checked again
+    /// each time, so a new name moves it: takes it went on by its old name come off, takes she
+    /// checked by hand stay, takes she unchecked never get it back.
     private func matchHeldPhotos() {
         var placed = false
-        for i in heldPhotos.indices where heldPhotos[i].takes.isEmpty && heldPhotos[i].found != .looking {
+        var dirty = false
+        for i in heldPhotos.indices where heldPhotos[i].found != .looking {
             let photo = heldPhotos[i]
             let label = Set(photo.words).union(photo.nameIsProduct ? ProductFinder.photoWords(photo.name) : [])
-            guard !label.isEmpty else { continue }
-            var scored: [(take: ReceivedTake, score: Int)] = []
-            for take in takes where take.info.session == photo.session && take.saved && take.photoPath == nil
-                && take.info.damaged != true && !photo.notOn.contains(take.id) {
-                let named = ProductFinder.photoWords(take.product?.name ?? "").intersection(label).count
-                let said = ProductFinder.photoWords(take.transcript ?? "").intersection(label).count
-                guard named >= 2 || (named >= 1 && said >= 2) || said >= 3 else { continue }
-                scored.append((take, named * 3 + said))
+            var said: [UUID] = []
+            if !label.isEmpty {
+                for take in takes where take.info.session == photo.session && take.saved
+                    && take.info.damaged != true && !photo.notOn.contains(take.id) {
+                    let named = ProductFinder.photoWords(take.product?.name ?? "").intersection(label).count
+                    let heard = ProductFinder.photoWords(take.transcript ?? "").intersection(label).count
+                    guard named >= 2 || (named >= 1 && heard >= 2) || heard >= 3 else { continue }
+                    said.append(take.id)
+                }
             }
-            guard let top = scored.map(\.score).max() else { continue }
-            let best = scored.filter { $0.score == top }.map(\.take)
-            // A tie only stands when the takes are tries of one segment.
-            let segments = Set(best.map { $0.info.segment })
-            guard best.count == 1 || (segments.count == 1 && segments.first! != nil) else { continue }
-            for take in best { attach(photo.id, to: take.id) }
-            placed = true
+            let oldAuto = Set(photo.auto ?? [])
+            let hand = Set(photo.byHand ?? [])
+            var on = photo.takes.filter { !oldAuto.contains($0) || hand.contains($0) || said.contains($0) }
+            for id in said where !on.contains(id) { on.append(id) }
+            let newAuto = said.filter { !hand.contains($0) }
+            guard on != photo.takes || newAuto != (photo.auto ?? []) else { continue }
+            let changed = Set(on).symmetricDifference(photo.takes)
+            heldPhotos[i].takes = on
+            heldPhotos[i].auto = newAuto
+            for id in changed { syncPhotoPath(id) }
+            for id in on where !photo.takes.contains(id) { giveIngredients(heldPhotos[i], to: id) }
+            dirty = true
+            if !changed.isEmpty { placed = true }
+        }
+        if dirty {
+            saveHeldPhotos()
+            persist()
         }
         if placed {
             photoNote = "Photos went on their takes. See Photos."
@@ -1273,10 +1335,11 @@ final class ReceiverModel: ObservableObject {
     }
 
     private func sentState(_ take: ReceivedTake) -> SentTake {
-        SentTake(segment: take.info.segment, segmentTake: take.info.segmentTake, good: take.info.good,
+        let pictures = photoPaths(on: take)
+        return SentTake(segment: take.info.segment, segmentTake: take.info.segmentTake, good: take.info.good,
                  trimEnd: take.info.trimEnd, splits: take.splits,
                  file: take.info.good ? (take.goodPath ?? take.finalPath) : take.finalPath,
-                 photo: take.photoPath, product: take.productNote)
+                 photo: pictures.isEmpty ? nil : pictures.joined(separator: "\n"), product: take.productNote)
     }
 
     /// Per session: each take that has gone to Final Cut, as it was then (take id → state).
@@ -1325,9 +1388,12 @@ final class ReceiverModel: ObservableObject {
             .sorted { $0.info.createdAt < $1.info.createdAt }
         check.takes = inCut.count
         for take in inCut {
-            if let path = take.photoPath {
-                let photo = heldPhotos.first { $0.path == path }?.name ?? URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
-                check.photos.append((take.info.displayName, photo))
+            let paths = photoPaths(on: take)
+            if !paths.isEmpty {
+                let names = paths.map { path in
+                    heldPhotos.first { $0.path == path }?.name ?? URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
+                }
+                check.photos.append((take.info.displayName, names.joined(separator: ", ")))
             } else {
                 check.noPhoto.append(take.info.displayName)
             }
@@ -1373,9 +1439,11 @@ final class ReceiverModel: ObservableObject {
         let done = Set(importedPhotos[session] ?? [])
         var photos: [String] = []
         for take in takes where take.info.session == session {
-            guard let photo = take.photoPath, sent[take.id.uuidString]?.photo != photo, !done.contains(photo),
-                  !photos.contains(photo), FileManager.default.fileExists(atPath: photo) else { continue }
-            photos.append(photo)
+            let went = Set((sent[take.id.uuidString]?.photo ?? "").components(separatedBy: "\n"))
+            for photo in photoPaths(on: take) where !went.contains(photo) && !done.contains(photo)
+                && !photos.contains(photo) && FileManager.default.fileExists(atPath: photo) {
+                photos.append(photo)
+            }
         }
         return photos
     }
