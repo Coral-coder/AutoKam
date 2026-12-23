@@ -403,14 +403,21 @@ final class ReceiverModel: ObservableObject {
             let list = paths.count == 1 ? (takeList ?? ownList) : (ownList ?? (isTakeProduct ? takeList : nil))
             let folder = sessionDirectory(for: take.info.session).appendingPathComponent("Product Cards", isDirectory: true)
             let still = ProductCard.still(for: original, ingredients: list, isCard: held?.isCard == true, folder: folder)
-            // From when its name is said in the clip; otherwise from when the take's product
-            // comes up, as before.
-            let start = held.flatMap { Self.mention(of: $0, in: take) } ?? mention
+            // Her rule (Dec 23): it pops in where its name is said in this clip. Not said: it
+            // stays on the clip but doesn't show. (A picture put on before Photos kept its list
+            // has no name: it shows from when the take's product comes up, as before.)
+            let start: Double
+            if let held {
+                guard let said = Self.nameSaid(held.name, in: take) else { continue }
+                start = said
+            } else {
+                start = mention
+            }
             photos.append(FinalCut.Photo(url: still, start: start, duration: Self.overlaySeconds, box: area))
         }
         var overlay: FinalCut.Overlay?
         // With no photo, the list goes in the same box as text.
-        if photos.isEmpty, let product = take.product, !product.ingredients.isEmpty {
+        if paths.isEmpty, let product = take.product, !product.ingredients.isEmpty {
             overlay = FinalCut.Overlay(title: product.name, text: product.ingredients,
                                        start: mention, duration: Self.overlaySeconds, box: area)
         }
@@ -604,7 +611,7 @@ final class ReceiverModel: ObservableObject {
                     return
                 }
                 if heard == nil {
-                    self.captionStatus = "Couldn't read the words in \(name) after \(Self.captionTries) tries, so its photo shows from the start of the take."
+                    self.captionStatus = "Couldn't read the words in \(name) after \(Self.captionTries) tries, so no picture's name can be heard in it and none show there."
                 }
                 self.captioning.remove(id)
                 if let j = self.index(id) {
@@ -1109,8 +1116,8 @@ final class ReceiverModel: ObservableObject {
         setPhoto(photoID, on: takeID, true)
     }
 
-    /// Puts each held photo on every take its name is said in (her ask, Dec 23): the take's
-    /// product name or what she says in it shares enough of the photo's words. Checked again
+    /// Puts each held photo on every take its name is said in (her ask, Dec 23), word for word
+    /// as the name stands (see nameSaid). Checked again
     /// each time, so a new name moves it: takes it went on by its old name come off, takes she
     /// checked by hand stay, takes she unchecked never get it back.
     private func matchHeldPhotos() {
@@ -1118,16 +1125,12 @@ final class ReceiverModel: ObservableObject {
         var dirty = false
         for i in heldPhotos.indices where heldPhotos[i].found != .looking {
             let photo = heldPhotos[i]
-            let label = Set(photo.words).union(photo.nameIsProduct ? ProductFinder.photoWords(photo.name) : [])
+            // Her rule (Dec 23): the picture's name, as it stands, is said in the take.
             var said: [UUID] = []
-            if !label.isEmpty {
-                for take in takes where take.info.session == photo.session && take.saved
-                    && take.info.damaged != true && !photo.notOn.contains(take.id) {
-                    let named = ProductFinder.photoWords(take.product?.name ?? "").intersection(label).count
-                    let heard = ProductFinder.photoWords(take.transcript ?? "").intersection(label).count
-                    guard named >= 2 || (named >= 1 && heard >= 2) || heard >= 3 else { continue }
-                    said.append(take.id)
-                }
+            for take in takes where take.info.session == photo.session && take.saved
+                && take.info.damaged != true && !photo.notOn.contains(take.id)
+                && Self.nameSaid(photo.name, in: take) != nil {
+                said.append(take.id)
             }
             let oldAuto = Set(photo.auto ?? [])
             let hand = Set(photo.byHand ?? [])
@@ -1173,10 +1176,38 @@ final class ReceiverModel: ObservableObject {
         persist()
     }
 
-    /// When she first says one of the product's words in the take.
+    /// Her rule (Dec 23): a picture's name is its trigger. Where its name, as it stands, is
+    /// first said in the take, word for word: the start of the caption line it's said in. nil:
+    /// not said (or the take has no words yet). An earlier name, or other words read off the
+    /// picture, never count.
+    static func nameSaid(_ name: String, in take: ReceivedTake) -> Double? {
+        let wanted = spokenWords(name)
+        guard !wanted.isEmpty, let lines = take.captions, !lines.isEmpty else { return nil }
+        var heard: [(word: String, at: Double)] = []
+        for line in lines { for word in spokenWords(line.text) { heard.append((word, line.start)) } }
+        guard heard.count >= wanted.count else { return nil }
+        for i in 0...(heard.count - wanted.count)
+        where (0..<wanted.count).allSatisfy({ heard[i + $0].word == wanted[$0] }) {
+            return heard[i].at
+        }
+        return nil
+    }
+
+    /// Words as they're compared: no case, accents or punctuation.
+    private static func spokenWords(_ text: String) -> [String] {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+            .lowercased()
+            .split { !$0.isLetter && !$0.isNumber }
+            .map(String.init)
+    }
+
     private static func mention(of photo: HeldPhoto, in take: ReceivedTake) -> Double? {
-        let name = ProductFinder.photoWords(photo.name)
-        return take.captions?.first { !ProductFinder.photoWords($0.text).intersection(name).isEmpty }?.start
+        nameSaid(photo.name, in: take)
+    }
+
+    /// The pictures on the take whose names aren't said in it (they stay on it, but don't show).
+    func unsaidPhotos(on take: ReceivedTake) -> [HeldPhoto] {
+        heldPhotos.filter { $0.takes.contains(take.id) && Self.nameSaid($0.name, in: take) == nil }
     }
 
     func addDomain(_ raw: String) {
@@ -1399,6 +1430,11 @@ final class ReceiverModel: ObservableObject {
             }
         }
         check.waiting = sessionHeldPhotos.filter { $0.takes.isEmpty }.map(\.name)
+        for take in inCut where !isBusy(take.id) {
+            for photo in unsaidPhotos(on: take) {
+                check.issues.append("\(photo.name) on \(take.info.displayName): \"\(photo.name)\" isn't said there, so it won't show.")
+            }
+        }
         if inCut.isEmpty { check.issues.append("No takes have arrived on this Mac yet.") }
         let arriving = takes.filter { $0.info.session == session && !$0.saved && $0.info.damaged != true }.count
         if arriving > 0 { check.issues.append("\(arriving) take\(arriving == 1 ? " is" : "s are") still arriving from the iPhone and won't be in it.") }

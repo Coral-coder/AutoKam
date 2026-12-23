@@ -200,13 +200,21 @@ private struct PhotoCell: View {
                 .popover(isPresented: $showClips) {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("\(photo.name) goes on").font(.headline)
+                        Text("It shows where \"\(photo.name)\" is said in the clip.").font(.caption).foregroundStyle(.secondary)
                         ScrollView {
                             VStack(alignment: .leading, spacing: 4) {
                                 ForEach(model.clips(for: photo)) { take in
-                                    Toggle(take.info.displayName, isOn: Binding(
-                                        get: { model.heldPhotos.first { $0.id == photo.id }?.takes.contains(take.id) == true },
-                                        set: { model.setPhoto(photo.id, on: take.id, $0) }))
-                                    .toggleStyle(.checkbox)
+                                    HStack(spacing: 6) {
+                                        Toggle(take.info.displayName, isOn: Binding(
+                                            get: { model.heldPhotos.first { $0.id == photo.id }?.takes.contains(take.id) == true },
+                                            set: { model.setPhoto(photo.id, on: take.id, $0) }))
+                                        .toggleStyle(.checkbox)
+                                        // The name is the trigger: where it's said is where it shows.
+                                        if photo.takes.contains(take.id), take.captions != nil,
+                                           ReceiverModel.nameSaid(photo.name, in: take) == nil {
+                                            Text("\"\(photo.name)\" isn't said here").font(.caption).foregroundStyle(.orange)
+                                        }
+                                    }
                                 }
                             }
                         }
