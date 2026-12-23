@@ -254,7 +254,13 @@ final class ReceiverModel: ObservableObject {
         captionTakes = defaults.object(forKey: "captionTakes") as? Bool ?? true
         writeCaptionFiles = defaults.object(forKey: "writeCaptionFiles") as? Bool ?? false
         chapterMarkers = defaults.object(forKey: "chapterMarkers") as? Bool ?? false
-        photoHDR = FinalCut.PhotoHDR(rawValue: defaults.string(forKey: "photoHDR") ?? "") ?? .standard
+        // Her rule (Dec 23): photos go in at 100% HLG. 75% was the old default, so a Mac on it
+        // moves to 100% once; a later pick in Settings stands.
+        if !defaults.bool(forKey: "photoHDR100"), defaults.string(forKey: "photoHDR") == FinalCut.PhotoHDR.standard.rawValue {
+            defaults.set(FinalCut.PhotoHDR.bright.rawValue, forKey: "photoHDR")
+        }
+        defaults.set(true, forKey: "photoHDR100")
+        photoHDR = FinalCut.PhotoHDR(rawValue: defaults.string(forKey: "photoHDR") ?? "") ?? .bright
         // A new setting: build 40's two separate boxes (photoBox, ingredientsBox) don't carry over.
         overlayBox = Self.loadBox("overlayBox")
         // Dec 2026: chapter markers and .srt caption files off on every Mac once, also where
