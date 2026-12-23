@@ -4,6 +4,7 @@ import AppKit
 import AVFoundation
 import Network
 import ImageIO
+import UniformTypeIdentifiers
 import Vision
 
 struct ReceivedTake: Identifiable, Codable, Hashable {
@@ -103,22 +104,13 @@ final class ReceiverModel: ObservableObject {
     /// How product photos (standard, SDR pictures) go into an HDR rough cut: converted to HDR
     /// by Final Cut (the default), or left as they are.
     @Published var photoHDR: FinalCut.PhotoHDR { didSet { UserDefaults.standard.set(photoHDR.rawValue, forKey: "photoHDR") } }
-    /// Where the product photo and its ingredients go in the picture (0-1, from the top left),
-    /// set in Settings > Final Cut, where she moves and scales it. Her layout (Dec 23): the
-    /// photo in the left half of this box, the ingredients list in its own box in the right
-    /// half; the whole photo and the whole list always fit inside.
+    /// Where the product card goes in the picture (0-1, from the top left), set in Settings >
+    /// Final Cut, where she moves and scales it. The whole card fits inside, from its top-left
+    /// corner, never cut or cropped.
     @Published var overlayBox: CGRect { didSet { Self.saveBox(overlayBox, "overlayBox") } }
-    /// The left third of the picture (a third of the width, its top two thirds).
-    static let defaultOverlayBox = CGRect(x: 0, y: 0, width: 1.0 / 3, height: 2.0 / 3)
-
-    /// The photo's and the list's parts of `overlayBox`: left and right halves, a small gap
-    /// between them.
-    static func overlayParts(_ box: CGRect) -> (photo: CGRect, list: CGRect) {
-        let gap = box.width * 0.03
-        let half = (box.width - gap) / 2
-        return (CGRect(x: box.minX, y: box.minY, width: half, height: box.height),
-                CGRect(x: box.minX + half + gap, y: box.minY, width: half, height: box.height))
-    }
+    /// Her default (Dec 23): the left third, a small margin from the left and top edges
+    /// (2% of the frame's height on both, for a 16:9 frame), to two thirds of the height.
+    static let defaultOverlayBox = CGRect(x: 0.02 * 9 / 16, y: 0.02, width: 1.0 / 3 - 0.02 * 9 / 16, height: 2.0 / 3 - 0.02)
 
     private static func saveBox(_ box: CGRect, _ key: String) {
         UserDefaults.standard.set([box.minX, box.minY, box.width, box.height].map { Double($0) }, forKey: key)
@@ -392,19 +384,25 @@ final class ReceiverModel: ObservableObject {
 
     private func finalCutClip(_ take: ReceivedTake, useGoodCopy: Bool) -> FinalCut.Clip? {
         guard let path = useGoodCopy ? (take.goodPath ?? take.finalPath) : take.finalPath else { return nil }
-        // Her layout (Dec 23): the photo with its ingredients list beside it, both on screen
-        // together from when she mentions the product, each in the box drawn in Settings (the
-        // whole photo, keeping its proportions, and the whole list fit inside).
-        let (photoArea, listArea) = Self.overlayParts(overlayBox)
+        // Her layout (Dec 23): one card, the product on the left and its whole ingredient list
+        // beside it, from when she mentions the product, in the box set in Settings. A photo
+        // that's already a finished card goes in as it is.
+        let area = overlayBox
         let mention = take.product?.mentionAt ?? 0
         var photo: FinalCut.Photo?
         if let photoPath = take.photoPath {
-            photo = FinalCut.Photo(url: URL(fileURLWithPath: photoPath), start: mention, duration: Self.overlaySeconds, box: photoArea)
+            let original = URL(fileURLWithPath: photoPath)
+            let held = heldPhotos.first { Self.samePath($0.path, original) }
+            let list = take.product?.ingredients ?? held?.ingredients
+            let folder = sessionDirectory(for: take.info.session).appendingPathComponent("Product Cards", isDirectory: true)
+            let still = ProductCard.still(for: original, ingredients: list, isCard: held?.isCard == true, folder: folder)
+            photo = FinalCut.Photo(url: still, start: mention, duration: Self.overlaySeconds, box: area)
         }
         var overlay: FinalCut.Overlay?
-        if let product = take.product, !product.ingredients.isEmpty {
+        // With no photo, the list goes in the same box as text.
+        if photo == nil, let product = take.product, !product.ingredients.isEmpty {
             overlay = FinalCut.Overlay(title: product.name, text: product.ingredients,
-                                       start: mention, duration: Self.overlaySeconds, box: listArea)
+                                       start: mention, duration: Self.overlaySeconds, box: area)
         }
         return FinalCut.Clip(url: URL(fileURLWithPath: path), name: take.info.displayName,
                              uid: take.id.uuidString + (useGoodCopy && take.goodPath != nil ? "-good" : ""),
@@ -799,14 +797,72 @@ final class ReceiverModel: ObservableObject {
     /// This session's held photos, in the order they were dropped.
     var sessionHeldPhotos: [HeldPhoto] { heldPhotos.filter { $0.session == sessionName } }
 
+    /// Videos she drags in (filmed before, or anywhere else) become takes of this session, the
+    /// same as filmed ones: listed in the take list, listened to for photo timing and matching,
+    /// matched to her photos and sent to Final Cut whole. A copy goes into the session's All
+    /// Takes folder; her file is never changed, trimmed or converted.
+    func importVideos(_ urls: [URL]) {
+        let session = sessionName
+        let allDir = sessionDirectory(for: session).appendingPathComponent("All Takes", isDirectory: true)
+        try? FileManager.default.createDirectory(at: allDir, withIntermediateDirectories: true)
+        var added = 0
+        for url in urls {
+            let name = url.deletingPathExtension().lastPathComponent
+            let destination = Self.uniqueURL(in: allDir, name: name, ext: url.pathExtension.isEmpty ? "mov" : url.pathExtension)
+            guard (try? FileManager.default.copyItem(at: url, to: destination)) != nil else { continue }
+            let size = (try? FileManager.default.attributesOfItem(atPath: destination.path)[.size] as? NSNumber)?.int64Value ?? 0
+            var info = TakeInfo(id: UUID(), number: 0, session: session, createdAt: Date(), finished: true,
+                                totalBytes: size, duration: 0, good: false, trimEnd: nil)
+            info.importedName = destination.deletingPathExtension().lastPathComponent
+            var take = ReceivedTake(info: info, partialPath: destination.path)
+            take.have = size
+            take.saved = true
+            take.finalPath = destination.path
+            takes.append(take)
+            added += 1
+            let id = info.id
+            Task {
+                let check = await Remux.inspect(destination)
+                await MainActor.run {
+                    guard let j = self.index(id) else { return }
+                    if check.duration > 0 {
+                        self.takes[j].info.duration = check.duration
+                        self.takes[j].measuredDuration = check.duration
+                    } else {
+                        self.takes[j].info.damaged = true
+                        self.takes[j].problem = "This Mac can't play this video. The copy is kept in All Takes."
+                        self.persist()
+                        return
+                    }
+                    if !check.hasAudio { self.takes[j].problem = "No sound in this video" }
+                    self.persist()
+                    self.sendTakeToFinalCut(id)
+                    self.caption(id)
+                }
+            }
+        }
+        persist()
+        photoNote = added == 0 ? "Couldn't copy the video" : "\(added) video\(added == 1 ? "" : "s") added as takes"
+    }
+
     /// Photos dragged in. Dropped on a take, they go on that take. Dropped anywhere else (also
     /// before anything is filmed), each is held for the session: it's identified and its
     /// ingredients looked up straight away, and it goes on the take whose product or words
     /// match once that take is on this Mac.
     func addPhotos(_ urls: [URL], to take: ReceivedTake? = nil) {
-        let kinds: Set<String> = ["jpg", "jpeg", "png", "heic", "heif", "tif", "tiff", "webp"]
-        let images = urls.filter { kinds.contains($0.pathExtension.lowercased()) }
-        guard !images.isEmpty else { photoNote = "Drop photos (JPEG, PNG, HEIC…)"; return }
+        // Videos dropped in (old ones she filmed before) become takes of this session.
+        let videos = urls.filter { UTType(filenameExtension: $0.pathExtension)?.conforms(to: .movie) == true }
+        if !videos.isEmpty { importVideos(videos) }
+        let rest = urls.filter { !videos.contains($0) }
+        guard !rest.isEmpty else { return }
+        // Any picture this Mac can open, whatever its format (read by what the file holds).
+        let images = rest.filter { ProductCard.isPicture($0) }
+        let refused = rest.filter { !images.contains($0) }.map(\.lastPathComponent)
+        guard !images.isEmpty else {
+            photoNote = "This Mac can't open \(refused.joined(separator: ", ")) as a picture or a video."
+            return
+        }
+        if !refused.isEmpty { photoNote = "This Mac can't open \(refused.joined(separator: ", ")) as a picture." }
         if let take {
             var placed = false
             for url in images {
@@ -891,6 +947,12 @@ final class ReceiverModel: ObservableObject {
                 var photo = self.heldPhotos[j]
                 photo.words = Array(Set(photo.words).union(result.words))
                 photo.upc = result.upc ?? photo.upc
+                photo.isCard = result.isCard
+                // A card's own printed list is the list, named or not (what she typed stays).
+                if result.isCard, let list = result.ingredients, photo.ingredientsSource != "typed" {
+                    photo.ingredients = list
+                    photo.ingredientsSource = result.source
+                }
                 if photo.found != .typed {
                     // She named it while it was being read: her name stays.
                     if let name = result.name {
@@ -909,6 +971,9 @@ final class ReceiverModel: ObservableObject {
                 self.heldPhotos[j] = photo
                 self.saveHeldPhotos()
                 if photo.nameIsProduct && photo.ingredients == nil && !photo.ingredientsLooking { self.lookUpHeldIngredients(id) }
+                if !result.isCard, result.name == nil, photo.found == .notFound {
+                    self.photoNote = "\(photo.fileName): no product name could be read on it. Name it in Photos."
+                }
                 for take in photo.takes { self.giveIngredients(photo, to: take) }
                 self.matchHeldPhotos()
             }
@@ -1029,7 +1094,7 @@ final class ReceiverModel: ObservableObject {
     /// The photo's product and ingredients go to the take when the take has none of its own
     /// (or what it has came from a photo). A list that wasn't found stays empty.
     private func giveIngredients(_ photo: HeldPhoto, to id: UUID) {
-        guard photo.nameIsProduct, let j = index(id), !lookingUp.contains(id) else { return }
+        guard photo.nameIsProduct || photo.isCard == true, let j = index(id), !lookingUp.contains(id) else { return }
         let current = takes[j].product
         let fromPhoto = takes[j].productNote?.hasPrefix("From the photo") == true
         guard current == nil || current!.ingredients.isEmpty || fromPhoto else { return }
@@ -1039,6 +1104,8 @@ final class ReceiverModel: ObservableObject {
         product.upc = photo.upc ?? current?.upc
         // The take's own product name stays when it found one.
         if let current, !fromPhoto, !current.name.isEmpty { product.name = current.name }
+        // A card that wasn't identified: its file name isn't a product name.
+        if !photo.nameIsProduct { product.name = current?.name ?? "" }
         takes[j].product = product
         takes[j].productNote = "From the photo · ingredients from \(photo.sourceLabel ?? "the web")"
         persist()
@@ -1327,9 +1394,17 @@ final class ReceiverModel: ObservableObject {
         let library = fcpLibrary
         let copy = fcpCopyMedia
         let hdr = photoHDR
+        // The same picture the rough cut uses: her card as it is, a plain photo drawn into
+        // the card with its ingredients, any format Final Cut doesn't take as a PNG copy.
+        let cards = sessionDirectory(for: session).appendingPathComponent("Product Cards", isDirectory: true)
+        let stills = paths.map { path -> URL in
+            let url = URL(fileURLWithPath: path)
+            let held = heldPhotos.first { Self.samePath($0.path, url) }
+            return ProductCard.still(for: url, ingredients: held?.ingredients, isCard: held?.isCard == true, folder: cards)
+        }
         photosImporting = true
         Task {
-            let ok = await FinalCut.sendPhotos(event: session, photos: paths.map { URL(fileURLWithPath: $0) },
+            let ok = await FinalCut.sendPhotos(event: session, photos: stills,
                                                takes: takeFiles, library: library, writeTo: folder,
                                                copyMedia: copy, photoHDR: hdr)
             await MainActor.run {

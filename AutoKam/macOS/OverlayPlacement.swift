@@ -1,10 +1,10 @@
 #if os(macOS)
 import SwiftUI
 
-/// Settings > Final Cut: where the product photo and its ingredients go in the picture. One
-/// box: the photo on its left, the ingredients list in its own box on its right. Drag on the
-/// frame to draw it, drag it to move it, drag its corner to scale it. Shown over a frame from
-/// her latest take, or an empty outline of the frame when there's none yet.
+/// Settings > Final Cut: where the product card (the product with its ingredients beside it)
+/// goes in the picture. Drag on the frame to draw its box, drag the box to move it, drag its
+/// corner to scale it. Shown over a frame from her latest take, or an empty outline of the
+/// frame when there's none yet.
 struct OverlayPlacement: View {
     @ObservedObject var model: ReceiverModel
     @State private var frame: CGImage?
@@ -18,10 +18,10 @@ struct OverlayPlacement: View {
         let height = width / aspect
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Where the photo and its ingredients go").font(.headline)
+                Text("Where the product card goes").font(.headline)
                 Spacer()
                 Button("Reset") { model.resetOverlayBox() }
-                    .help("Back to the left third of the picture")
+                    .help("Back to the left third of the picture, a small margin from the left and top")
             }
             Text("Drag on the picture to draw the box, drag the box to move it, or drag its corner to make it bigger or smaller.")
                 .font(.caption).foregroundStyle(.secondary)
@@ -37,7 +37,7 @@ struct OverlayPlacement: View {
             }
             .frame(width: width, height: height)
             .clipped()
-            Text("The whole photo and the whole ingredients list always go in, fitted inside their halves: nothing is cut or cropped. It applies from the next send.")
+            Text("The whole card always goes in, fitted inside the box from its top-left corner: nothing is cut or cropped. It applies from the next send.")
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -71,10 +71,8 @@ struct OverlayPlacement: View {
 
     private func box(width: CGFloat, height: CGFloat) -> some View {
         let r = model.overlayBox
-        let (photo, list) = ReceiverModel.overlayParts(r)
         return ZStack(alignment: .topLeading) {
-            part(photo, "Photo", .blue, in: r, width: width, height: height)
-            part(list, "Ingredients", .orange, in: r, width: width, height: height)
+            part(r, "Product card", .orange, in: r, width: width, height: height)
             Rectangle().strokeBorder(Color.white, lineWidth: 2)
                 .frame(width: r.width * width, height: r.height * height)
                 .contentShape(Rectangle())

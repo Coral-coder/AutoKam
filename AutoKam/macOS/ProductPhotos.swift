@@ -2,6 +2,7 @@
 import Foundation
 import ImageIO
 import CoreGraphics
+import Vision
 
 /// A product photo she dropped in, held in the session until its take is filmed. It's
 /// identified straight away, its ingredients are looked up, and it goes on the take whose
@@ -46,6 +47,9 @@ struct HeldPhoto: Codable, Identifiable, Hashable {
     var takes: [UUID] = []
     /// Takes she took it off: it isn't put back on them by itself.
     var notOn: [UUID] = []
+    /// A finished card: the ingredients are printed on the picture (and were read off it). It
+    /// goes into the video as it is, with no second list beside it. nil: not read yet.
+    var isCard: Bool? = nil
 
     /// The name is the product's (from the pack or what she typed), not just the file's.
     var nameIsProduct: Bool { found == .barcode || found == .database || found == .typed }
@@ -54,6 +58,7 @@ struct HeldPhoto: Codable, Identifiable, Hashable {
     var sourceLabel: String? {
         guard let source = ingredientsSource else { return nil }
         if source.contains("dailymed.nlm.nih.gov") { return "FDA label (DailyMed)" }
+        if source == "the photo" { return "printed on the photo" }
         return URL(string: source)?.host.map { $0.hasPrefix("www.") ? String($0.dropFirst(4)) : $0 } ?? source
     }
 }
@@ -70,6 +75,74 @@ extension ProductFinder {
         var source: String?
         var upc: String?
         var words: [String]
+        /// The photo is a finished card: the ingredients are printed on it (and `ingredients`
+        /// holds them, read off the picture). It goes into the video as it is.
+        var isCard = false
+    }
+
+    /// A line of text read off a picture, with where it is (Vision's box: 0-1, origin bottom left).
+    struct ReadLine {
+        var text: String
+        var box: CGRect
+    }
+
+    /// All the text on a picture, small print included (Vision's default skips text under
+    /// about a 32nd of the picture's height, which is how a brand name printed small on a
+    /// bottle went unread).
+    static func allText(_ image: CGImage) -> [ReadLine] {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false
+        request.minimumTextHeight = 0.004
+        try? VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+        return (request.results ?? []).compactMap { obs in
+            guard let c = obs.topCandidates(1).first, c.confidence > 0.3 else { return nil }
+            let t = c.string.trimmingCharacters(in: .whitespacesAndNewlines)
+            return t.count >= 2 ? ReadLine(text: t, box: obs.boundingBox) : nil
+        }
+    }
+
+    /// A line that's part of a printed ingredient list: commas between short names.
+    private static func isListLine(_ text: String) -> Bool {
+        let items = text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        return items.count >= 2 || (text.hasSuffix(",") && text.count > 3)
+    }
+
+    /// A price or size line ("$58/", "1 fl oz", "$65/0.5 fl oz", "30 ml").
+    private static func isPriceOrSize(_ text: String) -> Bool {
+        let t = text.lowercased()
+        return t.contains("$") || t.contains("€") || t.contains("£")
+            || t.range(of: #"\b\d+([.,]\d+)?\s*(fl\.?\s*oz|oz|ml|g|mg)\b"#, options: .regularExpression) != nil
+    }
+
+    /// The lines of the ingredient list printed on a picture: the lines with commas and every
+    /// line inside the area they cover (so the bottle's own small print beside the list isn't
+    /// taken into it). Empty when there's no such list.
+    static func listBlock(_ lines: [ReadLine]) -> [ReadLine] {
+        let listed = lines.filter { isListLine($0.text) }
+        guard listed.count >= 2 else { return [] }
+        let minX = listed.map(\.box.minX).min()!, maxX = listed.map(\.box.maxX).max()!
+        let minY = listed.map(\.box.minY).min()!, maxY = listed.map(\.box.maxY).max()!
+        return lines.filter {
+            $0.box.midX >= minX && $0.box.midX <= maxX && $0.box.midY >= minY && $0.box.midY <= maxY
+                && !isPriceOrSize($0.text)
+        }
+    }
+
+    /// The ingredient list printed on a picture, whole, in reading order (top to bottom, then
+    /// left to right). nil when there's no such list.
+    static func printedIngredients(_ lines: [ReadLine]) -> String? {
+        let ordered = listBlock(lines).sorted {
+            abs($0.box.midY - $1.box.midY) > min($0.box.height, $1.box.height) / 2 ? $0.box.midY > $1.box.midY : $0.box.minX < $1.box.minX
+        }
+        var text = ""
+        for line in ordered.map(\.text) {
+            if text.isEmpty { text = line; continue }
+            // A word broken across lines ("Poly-" / "sorbate") joins up; otherwise a space.
+            if text.hasSuffix("-") && !text.hasSuffix(" -") { text += line } else { text += " " + line }
+        }
+        let items = text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        return items.count >= 6 ? items.joined(separator: ", ") : nil
     }
 
     /// Reads one product photo: the barcode first, then the label text against the product
@@ -82,21 +155,42 @@ extension ProductFinder {
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
             return PhotoIdentity(name: nil, found: .notFound, words: Array(words))
         }
-        let label = labelText(image)
+        // Her photos can be finished cards: the product, a price and size, and the whole ingredient
+        // list printed in big type. Before, only the 10 tallest lines were read, which on a card
+        // are the ingredient list and the price, never the product name printed small on the
+        // pack, so the database search looked for ingredients and found nothing.
+        let read = allText(image)
+        let printed = printedIngredients(read)
+        // The product's own words: everything that isn't the ingredient list or a price/size,
+        // biggest first.
+        let block = Set(listBlock(read).map(\.text))
+        let nameLines = read.filter { !block.contains($0.text) && !isListLine($0.text) && !isPriceOrSize($0.text) }
+            .sorted { $0.box.height > $1.box.height }.map(\.text)
+        let label = Array(nameLines.prefix(12))
         words.formUnion(photoWords(label.joined(separator: " ")))
+        var result = PhotoIdentity(name: nil, found: .notFound, words: Array(words))
+        result.isCard = printed != nil
+        result.ingredients = printed
+        if printed != nil { result.source = "the photo" }
         let code = barcode(in: image)
+        result.upc = code
         if let code, let hit = await lookUpBarcode(code) {
-            return PhotoIdentity(name: hit.name, found: .barcode, ingredients: nonEmpty(hit.ingredients),
-                                 source: hit.page?.absoluteString, upc: hit.upc, words: Array(words))
+            result.name = hit.name
+            result.found = .barcode
+            result.upc = hit.upc ?? code
+            if printed == nil { result.ingredients = nonEmpty(hit.ingredients); result.source = hit.page?.absoluteString }
+            return result
         }
-        if let match = await matchInDatabases(label: label, spoken: "") {
+        if !label.isEmpty, let match = await matchInDatabases(label: label, spoken: "") {
             if match.confidence >= 0.9 {
-                return PhotoIdentity(name: match.name, found: .database, ingredients: nonEmpty(match.ingredients),
-                                     source: match.page?.absoluteString, upc: code, words: Array(words))
+                result.name = match.name
+                result.found = .database
+                if printed == nil { result.ingredients = nonEmpty(match.ingredients); result.source = match.page?.absoluteString }
+            } else {
+                result.maybe = match.name
             }
-            return PhotoIdentity(name: nil, found: .notFound, maybe: match.name, upc: code, words: Array(words))
         }
-        return PhotoIdentity(name: nil, found: .notFound, upc: code, words: Array(words))
+        return result
     }
 
     private static func nonEmpty(_ text: String?) -> String? {

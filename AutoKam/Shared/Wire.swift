@@ -117,8 +117,11 @@ struct TakeInfo: Codable, Identifiable, Hashable {
     var damaged: Bool? = nil
     /// Where the product box was, in the recorded picture: x, y, width, height (0–1, top-left).
     var productZone: [Double]? = nil
+    /// A video she dragged onto the Mac (not filmed by AutoKam): its own file name.
+    var importedName: String? = nil
 
     var displayName: String {
+        if let importedName { return importedName }
         if let segment, let segmentTake {
             return String(format: "Seg %02d - Take %02d", segment, segmentTake)
         }

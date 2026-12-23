@@ -260,8 +260,8 @@ private struct PhonePane: View {
                 }
                 .frame(maxHeight: .infinity)
             } else {
+                // Mac View off: no empty space where the picture was; the notes below take it.
                 if let note = model.repeatNote { repeatBadge(note) }
-                Spacer(minLength: 0)
             }
 
             FilmingControls(model: model)
@@ -274,7 +274,7 @@ private struct PhonePane: View {
                 VStack(alignment: .leading, spacing: 6) {
                     TextEditor(text: $model.notes)
                         .font(.body)
-                        .frame(minHeight: 80, maxHeight: 160)
+                        .frame(minHeight: 80, maxHeight: model.macView ? 160 : .infinity)
                     let parts = FilmingNotes.parts(model.notes).count
                     Text(parts == 0
                          ? "One paragraph per part, with a blank line between parts. The phone shows the part you're on."
@@ -287,6 +287,7 @@ private struct PhonePane: View {
             } label: {
                 Text("Notes to read while filming").font(.headline)
             }
+            .frame(maxHeight: model.macView ? nil : .infinity, alignment: .top)
             .layoutTourTarget("notes")
         }
         .padding()
@@ -579,7 +580,7 @@ private struct TakesPane: View {
                     Image(systemName: "film.stack").font(.system(size: 40))
                     Text("No takes yet").font(.headline)
                     Text("Takes show up here while they're being recorded.")
-                    Text("Drop your product photos here any time, before filming too.")
+                    Text("Drop your product photos here any time, before filming too, and old videos to use as takes.")
                     Spacer()
                 }
                 .foregroundStyle(.secondary)
@@ -593,7 +594,7 @@ private struct TakesPane: View {
                     if dropTargeted {
                         RoundedRectangle(cornerRadius: 10)
                             .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 3, dash: [8, 6]))
-                            .overlay(Text("Drop product photos: each one waits for its take")
+                            .overlay(Text("Drop product photos or videos: each photo waits for its take, each video becomes a take")
                                 .font(.headline).padding(8)
                                 .background(.regularMaterial, in: Capsule()))
                             .allowsHitTesting(false)
@@ -612,7 +613,7 @@ private struct TakesPane: View {
                     if dropTargeted {
                         RoundedRectangle(cornerRadius: 10)
                             .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 3, dash: [8, 6]))
-                            .overlay(Text("Drop product photos: each one goes on its take")
+                            .overlay(Text("Drop product photos or videos: photos go on their takes, videos become takes")
                                 .font(.headline).padding(8)
                                 .background(.regularMaterial, in: Capsule()))
                             .allowsHitTesting(false)
