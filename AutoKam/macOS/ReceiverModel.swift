@@ -103,6 +103,9 @@ final class ReceiverModel: ObservableObject {
     /// How product photos (standard, SDR pictures) go into an HDR rough cut: converted to HDR
     /// by Final Cut (the default), or left as they are.
     @Published var photoHDR: FinalCut.PhotoHDR { didSet { UserDefaults.standard.set(photoHDR.rawValue, forKey: "photoHDR") } }
+    /// The rough cut starts each take 1 second before its first words (the files are never
+    /// cut). On unless she turns it off.
+    @Published var startAtWords: Bool { didSet { UserDefaults.standard.set(startAtWords, forKey: "startAtWords") } }
     @Published var writeCaptionFiles: Bool {
         didSet {
             UserDefaults.standard.set(writeCaptionFiles, forKey: "writeCaptionFiles")
@@ -222,6 +225,16 @@ final class ReceiverModel: ObservableObject {
         writeCaptionFiles = defaults.object(forKey: "writeCaptionFiles") as? Bool ?? false
         chapterMarkers = defaults.object(forKey: "chapterMarkers") as? Bool ?? false
         photoHDR = FinalCut.PhotoHDR(rawValue: defaults.string(forKey: "photoHDR") ?? "") ?? .standard
+        startAtWords = defaults.object(forKey: "startAtWords") as? Bool ?? true
+        // Dec 2026: chapter markers and .srt caption files off on every Mac once, also where
+        // they'd been turned on. She can turn them back on in Settings.
+        if !defaults.bool(forKey: "chaptersAndCaptionFilesOffDec2026") {
+            defaults.set(true, forKey: "chaptersAndCaptionFilesOffDec2026")
+            chapterMarkers = false
+            writeCaptionFiles = false
+            defaults.set(false, forKey: "chapterMarkers")
+            defaults.set(false, forKey: "writeCaptionFiles")
+        }
         captionEngine = Transcriber.Engine(rawValue: defaults.string(forKey: "captionEngine") ?? "") ?? .whisper
         lookUpProducts = defaults.object(forKey: "lookUpProducts") as? Bool ?? true
         shopDomains = defaults.stringArray(forKey: "shopDomains") ?? ProductFinder.defaultDomains
@@ -337,8 +350,9 @@ final class ReceiverModel: ObservableObject {
 
     private func finalCutClip(_ take: ReceivedTake, useGoodCopy: Bool) -> FinalCut.Clip? {
         guard let path = useGoodCopy ? (take.goodPath ?? take.finalPath) : take.finalPath else { return nil }
-        let z = take.info.zone ?? [0.55, 0, 0.45, 0.4]
-        let box = CGRect(x: z[0], y: z[1], width: z[2], height: z[3])
+        // The photo, then the ingredients, in the top-left ninth of the picture (a third of the
+        // width by a third of the height; the photo keeps its own proportions inside it).
+        let box = CGRect(x: 0, y: 0, width: 1.0 / 3, height: 1.0 / 3)
         let mention = take.product?.mentionAt ?? 0
         // The photo first (4 s from when she mentions the product), then the ingredients.
         var photo: FinalCut.Photo?
@@ -427,7 +441,18 @@ final class ReceiverModel: ObservableObject {
             guard !points.isEmpty else { result.append([clip]); continue }
             for piece in splitParts(clip, at: points, segment: 0) { result.append([piece]) }
         }
-        return result
+        return startAtWords ? result.map { $0.map(Self.startedAtWords) } : result
+    }
+
+    /// The clip starting 1 second before its first words, when it starts the take (not a later
+    /// part) and has words. No words, or words within the first second: as it is.
+    private static func startedAtWords(_ clip: FinalCut.Clip) -> FinalCut.Clip {
+        guard clip.from == nil, let first = clip.captions.map(\.start).min() else { return clip }
+        let start = first - 1
+        guard start > 0.05, start < (clip.to ?? .infinity) - 1 else { return clip }
+        var trimmed = clip
+        trimmed.headTrim = start
+        return trimmed
     }
 
     /// "Chapters and ad breaks.txt" in the session folder: the rough cut's chapter and ad-break
@@ -505,6 +530,7 @@ final class ReceiverModel: ObservableObject {
             // No captions to make (they're off): the product lookup reads the take's pictures,
             // so it still runs. It checks its own switch and that the take has a file.
             findProduct(id)
+            matchHeldPhotos()
             return
         }
         captioning.insert(id)
@@ -529,6 +555,7 @@ final class ReceiverModel: ObservableObject {
                     self.checkRepeats(self.takes[j])
                 }
                 self.findProduct(id)
+                self.matchHeldPhotos()
                 self.sendWaitingRoughCut()
             }
         }
@@ -658,6 +685,10 @@ final class ReceiverModel: ObservableObject {
                     self.takes[j].productNote = message
                     self.persist()
                 }
+                // A photo held for this product can go on the take now, and give it the
+                // ingredients the take's own lookup didn't find.
+                self.matchHeldPhotos()
+                if let photo = self.heldPhotos.first(where: { $0.takes.contains(id) }) { self.giveIngredients(photo, to: id) }
                 self.sendWaitingRoughCut()
             }
         }
@@ -701,96 +732,271 @@ final class ReceiverModel: ObservableObject {
 
     @Published private(set) var photoNote: String?
 
-    /// Photos dragged in. With a take they go on that take; otherwise each is matched to the
-    /// take whose product (or what she said) best fits the text on the photo and its name.
+    /// Photos dropped in for any session, held until their take is filmed. Kept on disk.
+    @Published private(set) var heldPhotos: [HeldPhoto] = {
+        guard let data = UserDefaults.standard.data(forKey: "heldPhotos"),
+              let saved = try? JSONDecoder().decode([HeldPhoto].self, from: data) else { return [] }
+        return saved
+    }()
+    /// Goes up each time photos are dropped, so the screen opens the photo window.
+    @Published private(set) var photoWindowRequest = 0
+
+    private func saveHeldPhotos() {
+        if let data = try? JSONEncoder().encode(heldPhotos) { UserDefaults.standard.set(data, forKey: "heldPhotos") }
+    }
+
+    /// This session's held photos, in the order they were dropped.
+    var sessionHeldPhotos: [HeldPhoto] { heldPhotos.filter { $0.session == sessionName } }
+
+    /// Photos dragged in. Dropped on a take, they go on that take. Dropped anywhere else (also
+    /// before anything is filmed), each is held for the session: it's identified and its
+    /// ingredients looked up straight away, and it goes on the take whose product or words
+    /// match once that take is on this Mac.
     func addPhotos(_ urls: [URL], to take: ReceivedTake? = nil) {
         let kinds: Set<String> = ["jpg", "jpeg", "png", "heic", "heif", "tif", "tiff", "webp"]
         let images = urls.filter { kinds.contains($0.pathExtension.lowercased()) }
         guard !images.isEmpty else { photoNote = "Drop photos (JPEG, PNG, HEIC…)"; return }
-        Task {
-            var placed: [String] = []
-            var unplaced: [String] = []
+        if let take {
+            var placed = false
             for url in images {
-                var target = take
-                if target == nil {
-                    let words = await Self.photoWords(url)
-                    target = await MainActor.run { self.bestTake(for: words) }
+                // One of the held photos, dragged from the photo window.
+                if let held = heldPhotos.first(where: { Self.samePath($0.path, url) }) {
+                    attach(held.id, to: take.id)
+                    placed = true
+                    continue
                 }
-                guard let chosen = target else { unplaced.append(url.lastPathComponent); continue }
-                let copied = await MainActor.run { self.copyPhoto(url, for: chosen) }
-                guard let copied else { unplaced.append(url.lastPathComponent); continue }
-                await MainActor.run {
-                    if let j = self.index(chosen.id) { self.takes[j].photoPath = copied.path }
-                    self.persist()
-                }
-                placed.append("\(url.lastPathComponent) → \(chosen.info.displayName)")
+                guard let copied = copyHeldPhoto(url, session: take.info.session) else { continue }
+                let name = url.deletingPathExtension().lastPathComponent
+                let photo = HeldPhoto(session: take.info.session, path: copied.path, fileName: name, name: name,
+                                      words: Array(ProductFinder.photoWords(name)))
+                heldPhotos.append(photo)
+                attach(photo.id, to: take.id)
+                identifyHeld(photo.id)
+                placed = true
             }
-            let placedList = placed
-            let unplacedList = unplaced
-            await MainActor.run {
-                var note = placedList.joined(separator: ", ")
-                if !unplacedList.isEmpty {
-                    note += (note.isEmpty ? "" : ". ") + "Couldn't tell which take for \(unplacedList.joined(separator: ", ")) — drop it on the take"
-                }
-                self.photoNote = note
-                if !placedList.isEmpty && self.fcpAutoTimeline { self.sendRoughCut() }
-            }
+            saveHeldPhotos()
+            photoNote = placed ? "Photo on \(take.info.displayName)" : "Couldn't copy the photo"
+            if placed && fcpAutoTimeline { sendRoughCut() }
+            return
         }
+        let session = sessionName
+        var added = 0
+        for url in images {
+            // Dragged back in from the photo window: already held.
+            if heldPhotos.contains(where: { Self.samePath($0.path, url) }) { continue }
+            guard let copied = copyHeldPhoto(url, session: session) else { continue }
+            let name = url.deletingPathExtension().lastPathComponent
+            let photo = HeldPhoto(session: session, path: copied.path, fileName: name, name: name,
+                                  words: Array(ProductFinder.photoWords(name)))
+            heldPhotos.append(photo)
+            identifyHeld(photo.id)
+            added += 1
+        }
+        saveHeldPhotos()
+        photoNote = added == 0 ? "Couldn't copy the photos" : "\(added) photo\(added == 1 ? "" : "s") added. Each goes on its take once that's filmed."
+        photoWindowRequest += 1
     }
 
+    /// Takes the photo off the take. That take won't get it back by itself.
     func removePhoto(_ take: ReceivedTake) {
         guard let i = index(take.id) else { return }
+        let path = takes[i].photoPath
         takes[i].photoPath = nil
+        for k in heldPhotos.indices where heldPhotos[k].path == path {
+            heldPhotos[k].takes.removeAll { $0 == take.id }
+            if !heldPhotos[k].notOn.contains(take.id) { heldPhotos[k].notOn.append(take.id) }
+        }
+        saveHeldPhotos()
         persist()
     }
 
-    /// Words on the photo (label text) and in its file name.
-    private static func photoWords(_ url: URL) async -> Set<String> {
-        var text = url.deletingPathExtension().lastPathComponent
-            .replacingOccurrences(of: "[-_.]", with: " ", options: .regularExpression)
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        if let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-           let image = CGImageSourceCreateImageAtIndex(source, 0, nil) {
-            let request = VNRecognizeTextRequest()
-            request.recognitionLevel = .accurate
-            try? VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
-            text += " " + (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
-        }
-        return words(text)
-    }
-
-    private static func words(_ text: String) -> Set<String> {
-        Set(text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { $0.count >= 3 })
-    }
-
-    /// The take in this session whose product name (weighted) and transcript share the most
-    /// words with the photo; ties go to the latest take.
-    private func bestTake(for photo: Set<String>) -> ReceivedTake? {
-        var best: ReceivedTake?
-        var bestScore = 0
-        for take in takes where take.info.session == sessionName && take.saved {
-            let name = Self.words(take.product?.name ?? "")
-            let said = Self.words(take.transcript ?? "")
-            let score = name.intersection(photo).count * 3 + said.intersection(photo).count
-            guard score > 0 else { continue }
-            if score > bestScore || (score == bestScore && take.info.createdAt > (best?.info.createdAt ?? .distantPast)) {
-                best = take
-                bestScore = score
-            }
-        }
-        return best
-    }
-
-    /// Copies the photo into the session's Product Photos folder (so Final Cut can always reach it).
-    private func copyPhoto(_ url: URL, for take: ReceivedTake) -> URL? {
-        let folder = sessionDirectory(for: take.info.session).appendingPathComponent("Product Photos", isDirectory: true)
+    /// A copy in the session's Product Photos folder (so Final Cut can always reach it).
+    private func copyHeldPhoto(_ url: URL, session: String) -> URL? {
+        let folder = sessionDirectory(for: session).appendingPathComponent("Product Photos", isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let name = "\(take.info.displayName) — \(url.deletingPathExtension().lastPathComponent)"
-        let destination = Self.uniqueURL(in: folder, name: name, ext: url.pathExtension.lowercased())
+        let destination = Self.uniqueURL(in: folder, name: url.deletingPathExtension().lastPathComponent,
+                                         ext: url.pathExtension.lowercased())
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         return (try? FileManager.default.copyItem(at: url, to: destination)) != nil ? destination : nil
+    }
+
+    private func heldIndex(_ id: UUID) -> Int? { heldPhotos.firstIndex { $0.id == id } }
+
+    private static func samePath(_ path: String, _ url: URL) -> Bool {
+        URL(fileURLWithPath: path).standardizedFileURL.path == url.standardizedFileURL.path
+    }
+
+    /// Reads the photo (barcode, then label against the product databases), then looks up
+    /// the ingredients when the product is sure, then tries to match it to a take.
+    private func identifyHeld(_ id: UUID) {
+        guard let i = heldIndex(id) else { return }
+        if heldPhotos[i].found != .typed { heldPhotos[i].found = .looking }
+        let url = URL(fileURLWithPath: heldPhotos[i].path)
+        Task {
+            let result = await ProductFinder.identifyPhoto(url)
+            await MainActor.run {
+                guard let j = self.heldIndex(id) else { return }
+                var photo = self.heldPhotos[j]
+                photo.words = Array(Set(photo.words).union(result.words))
+                photo.upc = result.upc ?? photo.upc
+                if photo.found != .typed {
+                    // She named it while it was being read: her name stays.
+                    if let name = result.name {
+                        photo.name = name
+                        photo.found = result.found
+                        photo.maybe = nil
+                        if let list = result.ingredients {
+                            photo.ingredients = list
+                            photo.ingredientsSource = result.source
+                        }
+                    } else {
+                        photo.found = .notFound
+                        photo.maybe = result.maybe
+                    }
+                }
+                self.heldPhotos[j] = photo
+                self.saveHeldPhotos()
+                if photo.nameIsProduct && photo.ingredients == nil && !photo.ingredientsLooking { self.lookUpHeldIngredients(id) }
+                for take in photo.takes { self.giveIngredients(photo, to: take) }
+                self.matchHeldPhotos()
+            }
+        }
+    }
+
+    /// The ingredients for the photo's product: the brand's site, other sites, then the FDA
+    /// label. Not found: left empty, never filled in.
+    private func lookUpHeldIngredients(_ id: UUID) {
+        guard let i = heldIndex(id), heldPhotos[i].nameIsProduct else { return }
+        let name = heldPhotos[i].name
+        heldPhotos[i].ingredientsLooking = true
+        let domains = shopDomains
+        Task {
+            let info = await ProductFinder.lookUp(name, domains: domains, keys: SearchKeys.load())
+            await MainActor.run {
+                // Renamed since: the lookup for the new name wins.
+                guard let j = self.heldIndex(id), self.heldPhotos[j].name == name else { return }
+                self.heldPhotos[j].ingredientsLooking = false
+                let list = info?.ingredients.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                self.heldPhotos[j].ingredients = list.isEmpty ? nil : list
+                self.heldPhotos[j].ingredientsSource = list.isEmpty ? nil : info?.source
+                self.saveHeldPhotos()
+                let photo = self.heldPhotos[j]
+                for take in photo.takes { self.giveIngredients(photo, to: take) }
+            }
+        }
+    }
+
+    /// She named the product (or corrected it): it's looked up again under that name.
+    /// `confirm`: she pressed Return, so an unchanged name counts as hers too (the file name
+    /// as the product's name).
+    func renameHeld(_ id: UUID, to text: String, confirm: Bool = true) {
+        guard let i = heldIndex(id) else { return }
+        let name = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        if name == heldPhotos[i].name && (!confirm || heldPhotos[i].found == .typed) { return }
+        heldPhotos[i].name = name
+        heldPhotos[i].found = .typed
+        heldPhotos[i].maybe = nil
+        heldPhotos[i].ingredients = nil
+        heldPhotos[i].ingredientsSource = nil
+        heldPhotos[i].words = Array(Set(heldPhotos[i].words).union(ProductFinder.photoWords(name)))
+        saveHeldPhotos()
+        lookUpHeldIngredients(id)
+        let photo = heldPhotos[i]
+        for take in photo.takes { giveIngredients(photo, to: take) }
+        matchHeldPhotos()
+    }
+
+    /// She typed ingredients for the photo's product herself.
+    func setHeldIngredients(_ id: UUID, to text: String) {
+        guard let i = heldIndex(id) else { return }
+        let list = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        heldPhotos[i].ingredients = list.isEmpty ? nil : list
+        heldPhotos[i].ingredientsSource = list.isEmpty ? nil : "typed"
+        heldPhotos[i].ingredientsLooking = false
+        saveHeldPhotos()
+        let photo = heldPhotos[i]
+        for take in photo.takes { giveIngredients(photo, to: take) }
+    }
+
+    /// Takes the photo out of the session's photos (and off any take). Its copy stays in the
+    /// session's Product Photos folder.
+    func removeHeld(_ id: UUID) {
+        guard let i = heldIndex(id) else { return }
+        let photo = heldPhotos.remove(at: i)
+        for take in photo.takes {
+            if let j = index(take), takes[j].photoPath == photo.path { takes[j].photoPath = nil }
+        }
+        saveHeldPhotos()
+        persist()
+    }
+
+    /// Puts the photo on the take (one photo per take: another photo on it comes off).
+    func attach(_ photoID: UUID, to takeID: UUID) {
+        guard let i = heldIndex(photoID), let j = index(takeID) else { return }
+        takes[j].photoPath = heldPhotos[i].path
+        if !heldPhotos[i].takes.contains(takeID) { heldPhotos[i].takes.append(takeID) }
+        heldPhotos[i].notOn.removeAll { $0 == takeID }
+        for k in heldPhotos.indices where k != i { heldPhotos[k].takes.removeAll { $0 == takeID } }
+        saveHeldPhotos()
+        persist()
+        giveIngredients(heldPhotos[i], to: takeID)
+    }
+
+    /// Puts each held photo that isn't on a take yet on the take it clearly belongs to: the
+    /// take's product name or what she says in it shares enough of the photo's words, and no
+    /// other take does as well (tries of the same segment share it). Unsure: it stays held.
+    private func matchHeldPhotos() {
+        var placed = false
+        for i in heldPhotos.indices where heldPhotos[i].takes.isEmpty && heldPhotos[i].found != .looking {
+            let photo = heldPhotos[i]
+            let label = Set(photo.words).union(photo.nameIsProduct ? ProductFinder.photoWords(photo.name) : [])
+            guard !label.isEmpty else { continue }
+            var scored: [(take: ReceivedTake, score: Int)] = []
+            for take in takes where take.info.session == photo.session && take.saved && take.photoPath == nil
+                && take.info.damaged != true && !photo.notOn.contains(take.id) {
+                let named = ProductFinder.photoWords(take.product?.name ?? "").intersection(label).count
+                let said = ProductFinder.photoWords(take.transcript ?? "").intersection(label).count
+                guard named >= 2 || (named >= 1 && said >= 2) || said >= 3 else { continue }
+                scored.append((take, named * 3 + said))
+            }
+            guard let top = scored.map(\.score).max() else { continue }
+            let best = scored.filter { $0.score == top }.map(\.take)
+            // A tie only stands when the takes are tries of one segment.
+            let segments = Set(best.map { $0.info.segment })
+            guard best.count == 1 || (segments.count == 1 && segments.first! != nil) else { continue }
+            for take in best { attach(photo.id, to: take.id) }
+            placed = true
+        }
+        if placed {
+            photoNote = "Photos went on their takes. See Photos."
+            if fcpAutoTimeline { sendRoughCut() }
+        }
+    }
+
+    /// The photo's product and ingredients go to the take when the take has none of its own
+    /// (or what it has came from a photo). A list that wasn't found stays empty.
+    private func giveIngredients(_ photo: HeldPhoto, to id: UUID) {
+        guard photo.nameIsProduct, let j = index(id), !lookingUp.contains(id) else { return }
+        let current = takes[j].product
+        let fromPhoto = takes[j].productNote?.hasPrefix("From the photo") == true
+        guard current == nil || current!.ingredients.isEmpty || fromPhoto else { return }
+        guard let list = photo.ingredients else { return }
+        var product = ProductInfo(name: photo.name, ingredients: list, source: photo.ingredientsSource,
+                                  mentionAt: current?.mentionAt ?? Self.mention(of: photo, in: takes[j]))
+        product.upc = photo.upc ?? current?.upc
+        // The take's own product name stays when it found one.
+        if let current, !fromPhoto, !current.name.isEmpty { product.name = current.name }
+        takes[j].product = product
+        takes[j].productNote = "From the photo · ingredients from \(photo.sourceLabel ?? "the web")"
+        persist()
+    }
+
+    /// When she first says one of the product's words in the take.
+    private static func mention(of photo: HeldPhoto, in take: ReceivedTake) -> Double? {
+        let name = ProductFinder.photoWords(photo.name)
+        return take.captions?.first { !ProductFinder.photoWords($0.text).intersection(name).isEmpty }?.start
     }
 
     func addDomain(_ raw: String) {
@@ -979,6 +1185,58 @@ final class ReceiverModel: ObservableObject {
         return Set(ready.filter { sent[$0.id.uuidString] != sentState($0) }.map(\.id))
     }
 
+    // MARK: - Before the rough cut goes (the send pop-up)
+
+    /// What the rough cut will hold, for the pop-up before it's sent.
+    struct SendCheck {
+        var takes = 0
+        /// Takes with a photo: take name, photo name.
+        var photos: [(take: String, photo: String)] = []
+        /// Takes in the rough cut with no photo.
+        var noPhoto: [String] = []
+        /// This session's photos that aren't on any take.
+        var waiting: [String] = []
+        /// Things to fix first.
+        var issues: [String] = []
+    }
+
+    func sendCheck() -> SendCheck {
+        let session = sessionName
+        var check = SendCheck()
+        let inCut = takes.filter { $0.info.session == session && $0.saved && $0.finalPath != nil && $0.info.damaged != true }
+            .sorted { $0.info.createdAt < $1.info.createdAt }
+        check.takes = inCut.count
+        for take in inCut {
+            if let path = take.photoPath {
+                let photo = heldPhotos.first { $0.path == path }?.name ?? URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
+                check.photos.append((take.info.displayName, photo))
+            } else {
+                check.noPhoto.append(take.info.displayName)
+            }
+        }
+        check.waiting = sessionHeldPhotos.filter { $0.takes.isEmpty }.map(\.name)
+        if inCut.isEmpty { check.issues.append("No takes have arrived on this Mac yet.") }
+        let arriving = takes.filter { $0.info.session == session && !$0.saved && $0.info.damaged != true }.count
+        if arriving > 0 { check.issues.append("\(arriving) take\(arriving == 1 ? " is" : "s are") still arriving from the iPhone and won't be in it.") }
+        let busy = inCut.filter { isBusy($0.id) }.count
+        if busy > 0 { check.issues.append("\(busy) take\(busy == 1 ? " is" : "s are") still being listened to or looked up. The rough cut waits for them.") }
+        for take in inCut where !isBusy(take.id) {
+            if take.product == nil {
+                check.issues.append("\(take.info.displayName): no product found.")
+            } else if take.product?.ingredients.isEmpty == true {
+                check.issues.append("\(take.info.displayName): no ingredients for \(take.product!.name).")
+            }
+        }
+        for photo in sessionHeldPhotos {
+            if photo.found == .looking { check.issues.append("\(photo.name): still being read.") }
+            else if photo.found == .notFound { check.issues.append("\(photo.name): product not identified. Give it a name in Photos.") }
+            else if photo.ingredientsLooking { check.issues.append("\(photo.name): ingredients still being looked up.") }
+            else if photo.ingredients == nil { check.issues.append("\(photo.name): no ingredients found.") }
+        }
+        if fcpLibrary == nil { check.issues.append("No Final Cut library chosen yet. You'll be asked to choose one before it goes.") }
+        return check
+    }
+
     // MARK: - Import photos (after the rough cut went)
 
     /// Per session: photos already sent to Final Cut on their own with Import photos (file
@@ -1062,7 +1320,7 @@ final class ReceiverModel: ObservableObject {
         let states = takes.filter { changed.contains($0.id) }
             .map { $0.id.uuidString + ":" + String(sentState($0).hashValue) }.sorted()
         return session + "|" + states.joined(separator: ",") + (busy ? "|busy" : "")
-            + (chapterMarkers ? "|ch" : "") + "|" + photoHDR.rawValue
+            + (chapterMarkers ? "|ch" : "") + "|" + photoHDR.rawValue + (startAtWords ? "|words" : "")
     }
 
     /// On the main thread, like everything else that reads the takes; only the reading of the
@@ -2159,6 +2417,7 @@ extension ReceiverModel {
                 takes[i].shots = takes[i].shots?.map { ProductShot(path: moved($0.path), at: $0.at) }
             }
             importedPhotos[old] = importedPhotos[old]?.map(moved)
+            for k in heldPhotos.indices where heldPhotos[k].session == old { heldPhotos[k].path = moved(heldPhotos[k].path) }
             let oldKey = from.standardizedFileURL.path
             sessionFileQueue.async { self.lastSessionFile[oldKey] = nil }
         }
@@ -2174,6 +2433,8 @@ extension ReceiverModel {
         if roughCutSent.remove(old) != nil { roughCutSent.insert(new) }
         if let sent = lastSends.removeValue(forKey: old) { recordSend(new, sent, append: false) }
         if let done = importedPhotos.removeValue(forKey: old) { importedPhotos[new] = done; saveImportedPhotos() }
+        for k in heldPhotos.indices where heldPhotos[k].session == old { heldPhotos[k].session = new }
+        saveHeldPhotos()
         sessionName = new
         UserDefaults.standard.set(new, forKey: "sessionName")
         // First that it's the same session under a new name, so the phone keeps its part and

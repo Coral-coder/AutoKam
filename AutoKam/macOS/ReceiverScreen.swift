@@ -4,6 +4,7 @@ import AppKit
 
 struct ReceiverScreen: View {
     @ObservedObject var model: ReceiverModel
+    @Environment(\.openWindow) private var openWindow
     @ObservedObject private var tour = LayoutTour.shared
     @AppStorage("walkthroughSeen") private var walkthroughSeen = false
     @State private var showWalkthrough = false
@@ -22,6 +23,8 @@ struct ReceiverScreen: View {
         // Steps that point at the toolbar or the menu bar have nothing in the panes to show,
         // so their card sits over the whole window.
         .overlay { LayoutTourFloatingCard() }
+        // Photos dropped in: the photo window comes up to show them.
+        .onChange(of: model.photoWindowRequest) { _, _ in openWindow(id: "photos") }
         .toolbar {
             ToolbarItem {
                 Button { showProjects = true } label: {
@@ -471,6 +474,7 @@ private struct TakesPane: View {
     @State private var showAll = false
     @State private var renameProblem: String?
     @FocusState private var nameFocused: Bool
+    @Environment(\.openWindow) private var openWindow
 
     private func rename() {
         guard draftSession != model.sessionName else { return }
@@ -537,6 +541,14 @@ private struct TakesPane: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .fixedSize()
+                Button {
+                    openWindow(id: "photos")
+                } label: {
+                    let count = model.sessionHeldPhotos.count
+                    Label(count == 0 ? "Photos" : "Photos (\(count))", systemImage: "photo.on.rectangle")
+                }
+                .fixedSize()
+                .help("Your product photos for this session: what each one is, its ingredients and its take")
                 Menu {
                     Button("Open All Takes") { model.openSessionFolder() }
                     Button("Open Good Takes") { model.openGoodFolder() }
@@ -567,10 +579,26 @@ private struct TakesPane: View {
                     Image(systemName: "film.stack").font(.system(size: 40))
                     Text("No takes yet").font(.headline)
                     Text("Takes show up here while they're being recorded.")
+                    Text("Drop your product photos here any time, before filming too.")
                     Spacer()
                 }
                 .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .dropDestination(for: URL.self) { urls, _ in
+                    model.addPhotos(urls)
+                    return true
+                } isTargeted: { dropTargeted = $0 }
+                .overlay {
+                    if dropTargeted {
+                        RoundedRectangle(cornerRadius: 10)
+                            .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 3, dash: [8, 6]))
+                            .overlay(Text("Drop product photos: each one waits for its take")
+                                .font(.headline).padding(8)
+                                .background(.regularMaterial, in: Capsule()))
+                            .allowsHitTesting(false)
+                    }
+                }
             } else {
                 List(list) { take in
                     TakeRow(model: model, take: take, showSession: showAll)
@@ -584,7 +612,7 @@ private struct TakesPane: View {
                     if dropTargeted {
                         RoundedRectangle(cornerRadius: 10)
                             .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 3, dash: [8, 6]))
-                            .overlay(Text("Drop product photos — they go to the matching take")
+                            .overlay(Text("Drop product photos: each one goes on its take")
                                 .font(.headline).padding(8)
                                 .background(.regularMaterial, in: Capsule()))
                             .allowsHitTesting(false)
@@ -615,6 +643,8 @@ private struct TakesPane: View {
 /// and the drag tile after a send. Everything else about Final Cut is in Settings.
 private struct FinalCutCard: View {
     @ObservedObject var model: ReceiverModel
+    /// The pop-up before the rough cut goes.
+    @State private var check: ReceiverModel.SendCheck?
 
     var body: some View {
         GroupBox {
@@ -632,7 +662,7 @@ private struct FinalCutCard: View {
                     }
                     HStack(spacing: 10) {
                         Button {
-                            model.sendRoughCut()
+                            check = model.sendCheck()
                         } label: {
                             Label(model.roughCutSending ? "Sending…" : model.roughCutWasSent() ? "Resend rough cut" : "Send rough cut to Final Cut",
                                   systemImage: "film")
@@ -687,6 +717,72 @@ private struct FinalCutCard: View {
             }
         } label: {
             Text("Final Cut Pro").font(.headline)
+        }
+        .sheet(isPresented: Binding(get: { check != nil }, set: { if !$0 { check = nil } })) {
+            if let check {
+                SendCheckSheet(check: check, resend: model.roughCutWasSent()) {
+                    self.check = nil
+                    model.sendRoughCut()
+                } cancel: {
+                    self.check = nil
+                }
+            }
+        }
+    }
+}
+
+/// Before the rough cut goes: which photos are on which takes, which takes have none, the
+/// photos still waiting for a take, and anything to fix first.
+private struct SendCheckSheet: View {
+    let check: ReceiverModel.SendCheck
+    let resend: Bool
+    let send: () -> Void
+    let cancel: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(resend ? "Send the rough cut again?" : "Send the rough cut to Final Cut?").font(.title3.bold())
+            Text("\(check.takes) take\(check.takes == 1 ? "" : "s") from this session.").foregroundStyle(.secondary)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if check.photos.isEmpty {
+                        Label("No photos are on any take.", systemImage: "photo").foregroundStyle(.orange)
+                    } else {
+                        section("Photos on takes", systemImage: "photo",
+                                lines: check.photos.map { "\($0.take): \($0.photo)" })
+                    }
+                    if !check.noPhoto.isEmpty, !check.photos.isEmpty {
+                        section("Takes with no photo", systemImage: "photo.badge.exclamationmark", lines: check.noPhoto)
+                    }
+                    if !check.waiting.isEmpty {
+                        section("Photos not on a take yet", systemImage: "hourglass", lines: check.waiting, tint: .orange)
+                    }
+                    if check.issues.isEmpty {
+                        Label("Nothing to fix.", systemImage: "checkmark.circle").foregroundStyle(.green)
+                    } else {
+                        section("To fix first", systemImage: "exclamationmark.triangle", lines: check.issues, tint: .orange)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxHeight: 360)
+            HStack {
+                Spacer()
+                Button("Not Yet", action: cancel).keyboardShortcut(.cancelAction)
+                Button(resend ? "Send Again" : "Send to Final Cut", action: send).keyboardShortcut(.defaultAction)
+                    .disabled(check.takes == 0)
+            }
+        }
+        .padding(20)
+        .frame(width: 520)
+    }
+
+    private func section(_ title: String, systemImage: String, lines: [String], tint: Color = .primary) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label(title, systemImage: systemImage).font(.headline).foregroundStyle(tint)
+            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                Text("• " + line).fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 }
@@ -913,6 +1009,10 @@ private struct FinalCutSettings: View {
                     Text(model.fcpConvertsPhotos
                          ? "Your photos are standard (SDR) pictures. When your takes are HDR, AutoKam sets Final Cut's Color Conform on each photo (Manual, SDR to 75% or 100% HDR (HLG)), so you don't have to convert them by hand. You can still change it on any photo in Final Cut's Video inspector. It applies from the next send."
                          : "Final Cut Pro on this Mac is older than 10.7, which can't take the conversion from AutoKam, so your photos go in as they are.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Toggle("Start each take 1 second before the first words (the files aren't cut)", isOn: $model.startAtWords)
+                    Text("Leaves the lead-in before you start talking out of the rough cut. The whole take stays in Final Cut, so you can drag a clip's start back out. A take with no words starts at the top.")
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Toggle("Copy takes into the library (then AutoKam offers to delete its copy)", isOn: $model.fcpCopyMedia)

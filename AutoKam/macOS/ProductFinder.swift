@@ -472,8 +472,10 @@ enum ProductFinder {
 
     // MARK: Ingredients
 
-    /// Ingredient list for a product: shop pages Google matched to the picture, then a web
-    /// search on each listed site, then the open web, then Open Beauty Facts.
+    /// Ingredient list for a product: the brand's own site first, then the product databases,
+    /// shop pages Google matched to the picture, a web search on each listed site, the open
+    /// web and Open Beauty Facts, and last the FDA label on DailyMed (over-the-counter drugs
+    /// such as sunscreens only).
     static func lookUp(_ product: String, domains: [String], keys: SearchKeys, hintPages: [URL] = []) async -> ProductInfo? {
         func onList(_ url: URL) -> Bool {
             guard let host = url.host else { return false }
@@ -485,7 +487,11 @@ enum ProductFinder {
                   let ingredients = extractIngredients(fromHTML: html) else { return nil }
             return ProductInfo(name: product, ingredients: ingredients, source: url.absoluteString)
         }
-        // The free product databases first (no keys): the product whose name matches.
+        // The brand's own site: the most reliable list.
+        for page in await brandPages(product, keys: keys).prefix(3) {
+            if let found = await tryPage(page) { return found }
+        }
+        // The free product databases (no keys): the product whose name matches.
         let wanted = words(product)
         async let inci = inciSearch(product)
         async let obf = obfSearch(product)
@@ -512,7 +518,8 @@ enum ProductFinder {
         for page in await WebSearch.links("\"\(product)\" ingredients", site: nil, keys: keys).prefix(4) {
             if let found = await tryPage(page) { return found }
         }
-        return await openBeautyFacts(product)
+        if let found = await openBeautyFacts(product) { return found }
+        return await dailyMed(product)
     }
 
     static func fetch(_ url: URL) async -> String? {
@@ -590,7 +597,11 @@ enum ProductFinder {
         guard let url = components.url, let body = await fetch(url), let data = body.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let products = json["products"] as? [[String: Any]] else { return nil }
+        // Only a product whose own name matches (a search hit can be another product).
+        let wanted = photoWords(product)
         for item in products {
+            let name = photoWords((item["product_name"] as? String) ?? "")
+            guard !wanted.isEmpty, name.intersection(wanted).count >= min(2, wanted.count) else { continue }
             if let ingredients = (item["ingredients_text_en"] as? String) ?? (item["ingredients_text"] as? String),
                ingredients.count > 20 {
                 let code = item["code"] as? String

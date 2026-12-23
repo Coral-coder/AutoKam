@@ -40,6 +40,11 @@ struct AutoKamApp: App {
         }
         .defaultSize(width: 1240, height: 780)
 
+        Window("Product Photos", id: "photos") {
+            PhotoGridView(model: model)
+        }
+        .defaultSize(width: 900, height: 640)
+
         Window("AutoKam Help", id: "help") {
             HelpView()
         }

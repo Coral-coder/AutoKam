@@ -520,11 +520,17 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         }
     }
 
-    /// Starts writing a take to `fileURL` on the phone.
-    func startTake(fileURL: URL, config: TakeWriter.Config) {
+    /// Starts writing a take to `fileURL` on the phone. `settle`: seconds from now before the
+    /// first frame is taken (the count-in's last beep stays out of the take).
+    func startTake(fileURL: URL, config: TakeWriter.Config, settle: Double = 0) {
+        let from = settle > 0
+            ? CMTimeAdd(CMClockGetTime(session.synchronizationClock ?? CMClockGetHostTimeClock()),
+                        CMTime(seconds: settle, preferredTimescale: 600))
+            : CMTime.invalid
         captureQueue.async { [self] in
             let fresh = TakeWriter(fileURL: fileURL, config: config)
-            fresh.notBefore = lastStop
+            // Never before the end of the take before, which may still be finishing.
+            fresh.notBefore = from.isValid && (!lastStop.isValid || CMTimeCompare(from, lastStop) > 0) ? from : lastStop
             takeDrops = 0
             fresh.onDrop = { [weak self] in self?.frameLost() }
             writer = fresh
@@ -549,6 +555,26 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             finishing.append(current)
             current.finish(at: stop, wait: wait, queue: captureQueue) { [weak self] result in
                 completion(result)
+                self?.captureQueue.async { self?.finishing.removeAll { $0.isClosed } }
+            }
+            finishing.removeAll { $0.isClosed }
+        }
+    }
+
+    /// Drops the take being written (a count-in that was cancelled in its last second):
+    /// nothing more goes into it and its file is deleted.
+    func cancelTake(fileURL: URL) {
+        let stop = CMClockGetTime(session.synchronizationClock ?? CMClockGetHostTimeClock())
+        captureQueue.async { [self] in
+            guard let current = writer else {
+                try? FileManager.default.removeItem(at: fileURL)
+                return
+            }
+            writer = nil
+            lastStop = stop
+            finishing.append(current)
+            current.finish(at: stop, wait: 0.3, queue: captureQueue) { [weak self] _ in
+                try? FileManager.default.removeItem(at: fileURL)
                 self?.captureQueue.async { self?.finishing.removeAll { $0.isClosed } }
             }
             finishing.removeAll { $0.isClosed }

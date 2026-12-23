@@ -98,6 +98,10 @@ enum FinalCut {
         /// Only this part of the file (seconds), for a take split into parts. nil: all of it.
         var from: Double? = nil
         var to: Double? = nil
+        /// Where the rough cut starts this clip when it isn't a later part (`from` is nil):
+        /// the lead-in before the first words is left out. The file itself is never cut, so
+        /// the edge can be dragged back in Final Cut.
+        var headTrim: Double? = nil
         /// The chapter this clip starts (a chapter marker on its first frame).
         var chapter: String? = nil
     }
@@ -140,7 +144,7 @@ enum FinalCut {
 
     /// The first frame and how many, of the part of the file the clip uses.
     private static func frames(of clip: Clip, _ m: Media) -> (first: Int, count: Int) {
-        let first = min(m.frames - 1, max(0, Int(((clip.from ?? 0) * Double(m.fps)).rounded())))
+        let first = min(m.frames - 1, max(0, Int(((clip.from ?? clip.headTrim ?? 0) * Double(m.fps)).rounded())))
         let last = clip.to.map { min(m.frames, max(first + 1, Int(($0 * Double(m.fps)).rounded()))) } ?? m.frames
         return (first, max(1, last - first))
     }
@@ -386,7 +390,12 @@ enum FinalCut {
                     let x = (Double(overlay.box.midX) - 0.5) * aspect * 100
                     let y = (0.5 - Double(overlay.box.midY)) * 100
                     let fontSize = max(18, Int(Double(m.height) * 0.022))
-                    let body = xml(overlay.title.uppercased() + "\n" + wrap(overlay.text, width: 34, maxLines: 14))
+                    // As much of the list as fits in its box (a long list ends in "…").
+                    let boxW = Double(overlay.box.width) * Double(m.width)
+                    let boxH = Double(overlay.box.height) * Double(m.height)
+                    let perLine = max(12, Int(boxW / (Double(fontSize) * 0.55)))
+                    let lineCount = max(3, Int(boxH / (Double(fontSize) * 1.25)) - 1)
+                    let body = xml(overlay.title.uppercased() + "\n" + wrap(overlay.text, width: perLine, maxLines: lineCount))
                         .replacingOccurrences(of: "\n", with: "&#xA;")
                     inner += "<title ref=\"\(titleEffect)\" lane=\"2\" offset=\"\(s)/\(m.fps)s\" name=\"\(xml(overlay.title))\" start=\"0s\" duration=\"\(e - s)/\(m.fps)s\">"
                         + "<text><text-style ref=\"\(style)\">\(body)</text-style></text>"
@@ -473,7 +482,7 @@ enum FinalCut {
             var candidates: [(row: Int, at: Double, cut: Double, score: Double, why: String)] = []
             for (r, row) in rows.enumerated() {
                 let pick = row.ordered[0]
-                let start = pick.from ?? 0
+                let start = pick.from ?? pick.headTrim ?? 0
                 if r > 0 {
                     candidates.append((row: r, at: start, cut: seconds(row.position), score: 3, why: "Ad break? Between parts"))
                 }
@@ -503,7 +512,7 @@ enum FinalCut {
                     // between-parts mark at its own first frame.
                     var breaks: [Double: String] = [:]
                     for c in chosen where c.row == r {
-                        if i == 0 { breaks[c.at] = c.why } else if c.why.hasSuffix("parts") { breaks[clip.from ?? 0] = c.why }
+                        if i == 0 { breaks[c.at] = c.why } else if c.why.hasSuffix("parts") { breaks[clip.from ?? clip.headTrim ?? 0] = c.why }
                     }
                     if let item = assetClip(clip, offset: offset, markers: false, extraMarkers: breaks) { items.append(item) }
                 }

@@ -868,6 +868,7 @@ final class CameraAppModel: ObservableObject {
         if seconds > 0 {
             phase = .countdown(seconds)
             beep()
+            if seconds == 1 { startLeadIn() }
             countdownTimer?.invalidate()
             countdownTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
                 self?.tick()
@@ -881,6 +882,43 @@ final class CameraAppModel: ObservableObject {
         countdownTimer?.invalidate()
         countdownTimer = nil
         if case .countdown = phase { phase = .idle }
+        // Filming had started for the lead-in: that file goes, and the Mac never heard of it.
+        if let lead = leadIn {
+            leadIn = nil
+            camera.cancelTake(fileURL: store.fileURL(for: lead.id))
+        }
+    }
+
+    /// The take's file starts in the count-in's last second, just after its beep, so each take
+    /// opens with a short lead-in (the first frames settle there) instead of starting on the
+    /// first word. Only the file: the take itself (its number, the Mac's row) starts when the
+    /// count ends.
+    private var leadIn: (id: UUID, at: Date)?
+    /// When the count ended and the take began (the lead-in is before it), for the gesture
+    /// lockout at the start of a take.
+    private var countEndedAt: Date?
+    /// How long after the last beep the file starts (the beep is 0.09 s), so the lead-in is
+    /// about 0.8 s.
+    private static let leadInSettle = 0.2
+
+    private func startLeadIn() {
+        guard leadIn == nil else { return }
+        let id = UUID()
+        let (angle, config) = takeConfig()
+        camera.setRotation(angle)
+        camera.startTake(fileURL: store.fileURL(for: id), config: config, settle: Self.leadInSettle)
+        leadIn = (id, Date().addingTimeInterval(Self.leadInSettle))
+    }
+
+    /// The rotation and file settings for the next take.
+    private func takeConfig() -> (angle: CGFloat, config: TakeWriter.Config) {
+        let angle = captureAngle
+        let fps = activeMode?.fps ?? settings.fps
+        let width = activeMode?.width ?? (settings.uhd ? 3840 : 1920)
+        let hdr = activeMode?.hdr ?? false
+        let config = TakeWriter.Config(hevc: settings.hevc || hdr, rotation: angle, fps: fps,
+                                       bitrate: videoBitrate(width: width, fps: fps), hdr: hdr)
+        return (angle, config)
     }
 
     func retake() {
@@ -1119,8 +1157,9 @@ final class CameraAppModel: ObservableObject {
             number = currentTake?.number ?? droppedTakeNumber
             stopTake(good: false, quiet: true)
         case .countdown:
-            // Lost at the very end of the take before (the next one is only counting in).
-            number = droppedTakeNumber
+            // Lost at the very end of the take before (the next one is only counting in), or
+            // in the next take's lead-in.
+            number = leadIn == nil ? droppedTakeNumber : nextNumber
             cancelCountdown()
         case .idle:
             number = droppedTakeNumber
@@ -1767,13 +1806,16 @@ final class CameraAppModel: ObservableObject {
         } else {
             phase = .countdown(n - 1)
             beep()
+            if n - 1 == 1 { startLeadIn() }
         }
     }
 
     private func beginRecording() {
         droppedTakeNumber = nextNumber
         takeHeatPeak = heatLevel
-        var info = TakeInfo(id: UUID(), number: nextNumber, session: sessionName, createdAt: Date(),
+        let lead = leadIn
+        leadIn = nil
+        var info = TakeInfo(id: lead?.id ?? UUID(), number: nextNumber, session: sessionName, createdAt: Date(),
                             finished: false, totalBytes: 0, duration: 0, good: false, trimEnd: nil,
                             segment: segment, segmentTake: segmentTake)
         // The gesture box in the recorded (unmirrored) picture, for placing titles in the edit.
@@ -1788,16 +1830,14 @@ final class CameraAppModel: ObservableObject {
         store.add(info)
         link.send(.takeInfo(info))
 
-        let angle = captureAngle
-        camera.setRotation(angle)
-        let fps = activeMode?.fps ?? settings.fps
-        let width = activeMode?.width ?? (settings.uhd ? 3840 : 1920)
-        let hdr = activeMode?.hdr ?? false
-        let config = TakeWriter.Config(hevc: settings.hevc || hdr, rotation: angle, fps: fps,
-                                       bitrate: videoBitrate(width: width, fps: fps), hdr: hdr)
         filmingGate.paused = !settings.sendWhileFilming
         pausedLiveSent = 0
-        camera.startTake(fileURL: store.fileURL(for: info.id), config: config)
+        if lead == nil {
+            // No count-in (or a count of 0): the file starts now.
+            let (angle, config) = takeConfig()
+            camera.setRotation(angle)
+            camera.startTake(fileURL: store.fileURL(for: info.id), config: config)
+        }
         startLiveSend(info.id)
         // Less for the phone to do while filming: live view at 5 a second, no level line,
         // and the sound meter 4 times a second.
@@ -1813,7 +1853,10 @@ final class CameraAppModel: ObservableObject {
         level.stop()
         turnSensor.stopAccelerometerUpdates()
         startMeter(every: 0.25)
-        recordingStart = Date()
+        // When the file started: times into the take (her stop sign, the Mac's voice
+        // commands) are counted from the file's first frame.
+        recordingStart = lead?.at ?? Date()
+        countEndedAt = Date()
         meter.resetSilenceTimer()
         soundCheckFrom = meter.lastSoundAt
         soundCheckDone = false
@@ -2266,7 +2309,7 @@ final class CameraAppModel: ObservableObject {
         if watchingTake && phase != .recording { return }
         // Right after a take starts her hand may still be coming down from the last gesture;
         // don't let that end the new take.
-        if phase == .recording, let start = recordingStart, Date().timeIntervalSince(start) < settings.lockoutSeconds { return }
+        if phase == .recording, let start = countEndedAt, Date().timeIntervalSince(start) < settings.lockoutSeconds { return }
         let action: String
         switch self.action(for: gesture) {
         case .start:
