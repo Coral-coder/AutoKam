@@ -389,13 +389,17 @@ enum FinalCut {
                     let aspect = Double(m.width) / Double(max(m.height, 1))
                     let x = (Double(overlay.box.midX) - 0.5) * aspect * 100
                     let y = (0.5 - Double(overlay.box.midY)) * 100
-                    let fontSize = max(18, Int(Double(m.height) * 0.022))
-                    // As much of the list as fits in its box (a long list ends in "…").
+                    // The whole list, never cut: at the usual size when it fits its box, otherwise
+                    // the text gets smaller until all of it fits.
                     let boxW = Double(overlay.box.width) * Double(m.width)
                     let boxH = Double(overlay.box.height) * Double(m.height)
-                    let perLine = max(12, Int(boxW / (Double(fontSize) * 0.55)))
-                    let lineCount = max(3, Int(boxH / (Double(fontSize) * 1.25)) - 1)
-                    let body = xml(overlay.title.uppercased() + "\n" + wrap(overlay.text, width: perLine, maxLines: lineCount))
+                    var fontSize = max(18, Int(Double(m.height) * 0.022))
+                    var lines = wrap(overlay.text, width: max(8, Int(boxW / (Double(fontSize) * 0.55))))
+                    while fontSize > 4 && Double(lines.count + 1) * Double(fontSize) * 1.25 > boxH {
+                        fontSize -= 1
+                        lines = wrap(overlay.text, width: max(8, Int(boxW / (Double(fontSize) * 0.55))))
+                    }
+                    let body = xml(overlay.title.uppercased() + "\n" + lines.joined(separator: "\n"))
                         .replacingOccurrences(of: "\n", with: "&#xA;")
                     inner += "<title ref=\"\(titleEffect)\" lane=\"2\" offset=\"\(s)/\(m.fps)s\" name=\"\(xml(overlay.title))\" start=\"0s\" duration=\"\(e - s)/\(m.fps)s\">"
                         + "<text><text-style ref=\"\(style)\">\(body)</text-style></text>"
@@ -414,8 +418,11 @@ enum FinalCut {
                     let fittedW = aspect > frameW / frameH ? frameW : frameH * aspect
                     let fittedH = aspect > frameW / frameH ? frameW / aspect : frameH
                     let scale = min(Double(photo.box.width) * frameW / fittedW, Double(photo.box.height) * frameH / fittedH)
-                    let x = (Double(photo.box.midX) - 0.5) * (frameW / frameH) * 100
-                    let y = (0.5 - Double(photo.box.midY)) * 100
+                    // The whole photo, at the box's top-left corner (FCP places by its centre).
+                    let centreX = Double(photo.box.minX) * frameW + fittedW * scale / 2
+                    let centreY = Double(photo.box.minY) * frameH + fittedH * scale / 2
+                    let x = (centreX / frameW - 0.5) * (frameW / frameH) * 100
+                    let y = (0.5 - centreY / frameH) * 100
                     let name = xml(photo.url.deletingPathExtension().lastPathComponent)
                     // The Color Conform comes after the transform (Apple's FCPXML 1.11 DTD).
                     var conform = ""
@@ -629,8 +636,8 @@ enum FinalCut {
         return copied
     }
 
-    /// Wraps text to lines of about `width` characters, at most `maxLines` (ending with …).
-    private static func wrap(_ text: String, width: Int, maxLines: Int) -> String {
+    /// Wraps text to lines of about `width` characters. Nothing is left out.
+    private static func wrap(_ text: String, width: Int) -> [String] {
         var lines: [String] = []
         var line = ""
         for word in text.split(separator: " ") {
@@ -641,11 +648,7 @@ enum FinalCut {
             line += (line.isEmpty ? "" : " ") + word
         }
         if !line.isEmpty { lines.append(line) }
-        if lines.count > maxLines {
-            lines = Array(lines.prefix(maxLines))
-            lines[maxLines - 1] += " …"
-        }
-        return lines.joined(separator: "\n")
+        return lines
     }
 
     private static func xml(_ text: String) -> String {

@@ -106,6 +106,38 @@ final class ReceiverModel: ObservableObject {
     /// The rough cut starts each take 1 second before its first words (the files are never
     /// cut). On unless she turns it off.
     @Published var startAtWords: Bool { didSet { UserDefaults.standard.set(startAtWords, forKey: "startAtWords") } }
+    /// Where the product photo and the ingredients go in the picture (0-1, from the top left),
+    /// drawn in Settings > Final Cut. The whole photo and the whole list always fit inside.
+    @Published var photoBox: CGRect { didSet { Self.saveBox(photoBox, "photoBox") } }
+    @Published var ingredientsBox: CGRect { didSet { Self.saveBox(ingredientsBox, "ingredientsBox") } }
+    /// The top left and left middle ninths: a third of the width, two thirds of the height.
+    static let defaultOverlayBox = CGRect(x: 0, y: 0, width: 1.0 / 3, height: 2.0 / 3)
+
+    private static func saveBox(_ box: CGRect, _ key: String) {
+        UserDefaults.standard.set([box.minX, box.minY, box.width, box.height].map { Double($0) }, forKey: key)
+    }
+
+    private static func loadBox(_ key: String) -> CGRect {
+        guard let v = UserDefaults.standard.array(forKey: key) as? [Double], v.count == 4, v[2] > 0.01, v[3] > 0.01 else {
+            return defaultOverlayBox
+        }
+        return CGRect(x: v[0], y: v[1], width: v[2], height: v[3])
+    }
+
+    func resetOverlayBoxes() {
+        photoBox = Self.defaultOverlayBox
+        ingredientsBox = Self.defaultOverlayBox
+    }
+
+    /// A frame from the latest take (for drawing the boxes over). nil with no take on this Mac.
+    func latestFrame() async -> CGImage? {
+        guard let path = takes.filter({ $0.saved && $0.finalPath != nil }).max(by: { $0.info.createdAt < $1.info.createdAt })?.finalPath
+        else { return nil }
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: URL(fileURLWithPath: path)))
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 1280, height: 1280)
+        return try? await generator.image(at: CMTime(seconds: 1, preferredTimescale: 600)).image
+    }
     @Published var writeCaptionFiles: Bool {
         didSet {
             UserDefaults.standard.set(writeCaptionFiles, forKey: "writeCaptionFiles")
@@ -226,6 +258,8 @@ final class ReceiverModel: ObservableObject {
         chapterMarkers = defaults.object(forKey: "chapterMarkers") as? Bool ?? false
         photoHDR = FinalCut.PhotoHDR(rawValue: defaults.string(forKey: "photoHDR") ?? "") ?? .standard
         startAtWords = defaults.object(forKey: "startAtWords") as? Bool ?? true
+        photoBox = Self.loadBox("photoBox")
+        ingredientsBox = Self.loadBox("ingredientsBox")
         // Dec 2026: chapter markers and .srt caption files off on every Mac once, also where
         // they'd been turned on. She can turn them back on in Settings.
         if !defaults.bool(forKey: "chaptersAndCaptionFilesOffDec2026") {
@@ -350,19 +384,20 @@ final class ReceiverModel: ObservableObject {
 
     private func finalCutClip(_ take: ReceivedTake, useGoodCopy: Bool) -> FinalCut.Clip? {
         guard let path = useGoodCopy ? (take.goodPath ?? take.finalPath) : take.finalPath else { return nil }
-        // The photo, then the ingredients, in the top-left ninth of the picture (a third of the
-        // width by a third of the height; the photo keeps its own proportions inside it).
-        let box = CGRect(x: 0, y: 0, width: 1.0 / 3, height: 1.0 / 3)
+        // The photo, then the ingredients, each in the box she drew in Settings (the whole photo,
+        // keeping its proportions, and the whole list fit inside).
+        let photoArea = photoBox
+        let listArea = ingredientsBox
         let mention = take.product?.mentionAt ?? 0
         // The photo first (4 s from when she mentions the product), then the ingredients.
         var photo: FinalCut.Photo?
         if let photoPath = take.photoPath {
-            photo = FinalCut.Photo(url: URL(fileURLWithPath: photoPath), start: mention, duration: 4, box: box)
+            photo = FinalCut.Photo(url: URL(fileURLWithPath: photoPath), start: mention, duration: 4, box: photoArea)
         }
         var overlay: FinalCut.Overlay?
         if let product = take.product, !product.ingredients.isEmpty {
             overlay = FinalCut.Overlay(title: product.name, text: product.ingredients,
-                                       start: mention + (photo == nil ? 0 : 4), duration: 8, box: box)
+                                       start: mention + (photo == nil ? 0 : 4), duration: 8, box: listArea)
         }
         return FinalCut.Clip(url: URL(fileURLWithPath: path), name: take.info.displayName,
                              uid: take.id.uuidString + (useGoodCopy && take.goodPath != nil ? "-good" : ""),
@@ -1320,7 +1355,7 @@ final class ReceiverModel: ObservableObject {
         let states = takes.filter { changed.contains($0.id) }
             .map { $0.id.uuidString + ":" + String(sentState($0).hashValue) }.sorted()
         return session + "|" + states.joined(separator: ",") + (busy ? "|busy" : "")
-            + (chapterMarkers ? "|ch" : "") + "|" + photoHDR.rawValue + (startAtWords ? "|words" : "")
+            + (chapterMarkers ? "|ch" : "") + "|" + photoHDR.rawValue + (startAtWords ? "|words" : "") + "|\(photoBox)|\(ingredientsBox)"
     }
 
     /// On the main thread, like everything else that reads the takes; only the reading of the
