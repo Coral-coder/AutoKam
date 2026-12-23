@@ -393,7 +393,7 @@ final class ReceiverModel: ObservableObject {
         if let photoPath = take.photoPath {
             let original = URL(fileURLWithPath: photoPath)
             let held = heldPhotos.first { Self.samePath($0.path, original) }
-            let list = take.product?.ingredients ?? held?.ingredients
+            let list = [take.product?.ingredients, held?.ingredients].compactMap { $0 }.first { !$0.isEmpty }
             let folder = sessionDirectory(for: take.info.session).appendingPathComponent("Product Cards", isDirectory: true)
             let still = ProductCard.still(for: original, ingredients: list, isCard: held?.isCard == true, folder: folder)
             photo = FinalCut.Photo(url: still, start: mention, duration: Self.overlaySeconds, box: area)
