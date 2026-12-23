@@ -103,12 +103,22 @@ final class ReceiverModel: ObservableObject {
     /// How product photos (standard, SDR pictures) go into an HDR rough cut: converted to HDR
     /// by Final Cut (the default), or left as they are.
     @Published var photoHDR: FinalCut.PhotoHDR { didSet { UserDefaults.standard.set(photoHDR.rawValue, forKey: "photoHDR") } }
-    /// Where the product photo and the ingredients go in the picture (0-1, from the top left),
-    /// drawn in Settings > Final Cut. The whole photo and the whole list always fit inside.
-    @Published var photoBox: CGRect { didSet { Self.saveBox(photoBox, "photoBox") } }
-    @Published var ingredientsBox: CGRect { didSet { Self.saveBox(ingredientsBox, "ingredientsBox") } }
-    /// The top left and left middle ninths: a third of the width, two thirds of the height.
+    /// Where the product photo and its ingredients go in the picture (0-1, from the top left),
+    /// set in Settings > Final Cut, where she moves and scales it. Her layout (Dec 23): the
+    /// photo in the left half of this box, the ingredients list in its own box in the right
+    /// half; the whole photo and the whole list always fit inside.
+    @Published var overlayBox: CGRect { didSet { Self.saveBox(overlayBox, "overlayBox") } }
+    /// The left third of the picture (a third of the width, its top two thirds).
     static let defaultOverlayBox = CGRect(x: 0, y: 0, width: 1.0 / 3, height: 2.0 / 3)
+
+    /// The photo's and the list's parts of `overlayBox`: left and right halves, a small gap
+    /// between them.
+    static func overlayParts(_ box: CGRect) -> (photo: CGRect, list: CGRect) {
+        let gap = box.width * 0.03
+        let half = (box.width - gap) / 2
+        return (CGRect(x: box.minX, y: box.minY, width: half, height: box.height),
+                CGRect(x: box.minX + half + gap, y: box.minY, width: half, height: box.height))
+    }
 
     private static func saveBox(_ box: CGRect, _ key: String) {
         UserDefaults.standard.set([box.minX, box.minY, box.width, box.height].map { Double($0) }, forKey: key)
@@ -121,9 +131,8 @@ final class ReceiverModel: ObservableObject {
         return CGRect(x: v[0], y: v[1], width: v[2], height: v[3])
     }
 
-    func resetOverlayBoxes() {
-        photoBox = Self.defaultOverlayBox
-        ingredientsBox = Self.defaultOverlayBox
+    func resetOverlayBox() {
+        overlayBox = Self.defaultOverlayBox
     }
 
     /// A frame from the latest take (for drawing the boxes over). nil with no take on this Mac.
@@ -254,8 +263,8 @@ final class ReceiverModel: ObservableObject {
         writeCaptionFiles = defaults.object(forKey: "writeCaptionFiles") as? Bool ?? false
         chapterMarkers = defaults.object(forKey: "chapterMarkers") as? Bool ?? false
         photoHDR = FinalCut.PhotoHDR(rawValue: defaults.string(forKey: "photoHDR") ?? "") ?? .standard
-        photoBox = Self.loadBox("photoBox")
-        ingredientsBox = Self.loadBox("ingredientsBox")
+        // A new setting: build 40's two separate boxes (photoBox, ingredientsBox) don't carry over.
+        overlayBox = Self.loadBox("overlayBox")
         // Dec 2026: chapter markers and .srt caption files off on every Mac once, also where
         // they'd been turned on. She can turn them back on in Settings.
         if !defaults.bool(forKey: "chaptersAndCaptionFilesOffDec2026") {
@@ -378,22 +387,24 @@ final class ReceiverModel: ObservableObject {
         flushImports() // anything that was waiting goes in now
     }
 
+    /// How long the photo and its ingredients stay up (the list's length before; the photo had 4 s).
+    private static let overlaySeconds = 8.0
+
     private func finalCutClip(_ take: ReceivedTake, useGoodCopy: Bool) -> FinalCut.Clip? {
         guard let path = useGoodCopy ? (take.goodPath ?? take.finalPath) : take.finalPath else { return nil }
-        // The photo, then the ingredients, each in the box she drew in Settings (the whole photo,
-        // keeping its proportions, and the whole list fit inside).
-        let photoArea = photoBox
-        let listArea = ingredientsBox
+        // Her layout (Dec 23): the photo with its ingredients list beside it, both on screen
+        // together from when she mentions the product, each in the box drawn in Settings (the
+        // whole photo, keeping its proportions, and the whole list fit inside).
+        let (photoArea, listArea) = Self.overlayParts(overlayBox)
         let mention = take.product?.mentionAt ?? 0
-        // The photo first (4 s from when she mentions the product), then the ingredients.
         var photo: FinalCut.Photo?
         if let photoPath = take.photoPath {
-            photo = FinalCut.Photo(url: URL(fileURLWithPath: photoPath), start: mention, duration: 4, box: photoArea)
+            photo = FinalCut.Photo(url: URL(fileURLWithPath: photoPath), start: mention, duration: Self.overlaySeconds, box: photoArea)
         }
         var overlay: FinalCut.Overlay?
         if let product = take.product, !product.ingredients.isEmpty {
             overlay = FinalCut.Overlay(title: product.name, text: product.ingredients,
-                                       start: mention + (photo == nil ? 0 : 4), duration: 8, box: listArea)
+                                       start: mention, duration: Self.overlaySeconds, box: listArea)
         }
         return FinalCut.Clip(url: URL(fileURLWithPath: path), name: take.info.displayName,
                              uid: take.id.uuidString + (useGoodCopy && take.goodPath != nil ? "-good" : ""),
@@ -545,8 +556,13 @@ final class ReceiverModel: ObservableObject {
         persist()
     }
 
+    /// Times a failed transcription is tried before the take is left without words.
+    private static let captionTries = 3
+
     /// Transcribes a take on this Mac, stores the caption lines and writes an .srt next to it.
-    private func caption(_ id: UUID) {
+    /// The words are only for timing the product photo and matching photos to takes; nothing
+    /// is cut by them. A failed try is tried again (`captionTries` in all).
+    private func caption(_ id: UUID, attempt: Int = 1) {
         guard captionTakes, let take = takes.first(where: { $0.id == id }), take.captions == nil,
               let path = take.finalPath else {
             // No captions to make (they're off): the product lookup reads the take's pictures,
@@ -569,6 +585,19 @@ final class ReceiverModel: ObservableObject {
                 return line.text.isEmpty ? nil : line
             }
             await MainActor.run {
+                let name = self.takes.first(where: { $0.id == id })?.info.displayName ?? "A take"
+                if heard == nil, attempt < Self.captionTries {
+                    // It failed (not "no words"): try again shortly. The take stays waiting.
+                    self.captionStatus = "Couldn't read the words in \(name) (try \(attempt) of \(Self.captionTries)). Trying again."
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 20 * Double(attempt)) { [weak self] in
+                        self?.captioning.remove(id)
+                        self?.caption(id, attempt: attempt + 1)
+                    }
+                    return
+                }
+                if heard == nil {
+                    self.captionStatus = "Couldn't read the words in \(name) after \(Self.captionTries) tries, so its photo shows from the start of the take."
+                }
                 self.captioning.remove(id)
                 if let j = self.index(id) {
                     self.takes[j].captions = lines ?? []
@@ -1342,7 +1371,7 @@ final class ReceiverModel: ObservableObject {
         let states = takes.filter { changed.contains($0.id) }
             .map { $0.id.uuidString + ":" + String(sentState($0).hashValue) }.sorted()
         return session + "|" + states.joined(separator: ",") + (busy ? "|busy" : "")
-            + (chapterMarkers ? "|ch" : "") + "|" + photoHDR.rawValue + "|\(photoBox)|\(ingredientsBox)"
+            + (chapterMarkers ? "|ch" : "") + "|" + photoHDR.rawValue + "|\(overlayBox)"
     }
 
     /// On the main thread, like everything else that reads the takes; only the reading of the

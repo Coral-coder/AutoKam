@@ -359,17 +359,24 @@ enum ProductFinder {
 
     /// The ingredient list on an INCIDecoder product page.
     static func inciIngredients(fromHTML html: String) -> String? {
-        guard let start = html.range(of: "id=\"showmore-section-ingredlist-short\"") else { return nil }
-        var section = html[start.upperBound...]
-        if let next = section.range(of: "id=\"showmore-section") { section = section[..<next.lowerBound] }
-        var names: [String] = []
-        for part in section.components(separatedBy: "class=\"ingred-link").dropFirst() {
-            guard let open = part.firstIndex(of: ">"), let close = part[open...].firstIndex(of: "<") else { continue }
-            let name = plainText(String(part[part.index(after: open)..<close]))
-                .replacingOccurrences(of: "\u{200B}", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !name.isEmpty, !names.contains(name) { names.append(name) }
+        // Every ingredient-list section on the page (the short one and any longer one); the one
+        // with the most ingredients wins, so a list shown shortened isn't taken for the whole.
+        var best: [String] = []
+        var search = html.startIndex
+        while let start = html.range(of: "id=\"showmore-section-ingredlist", range: search ..< html.endIndex) {
+            search = start.upperBound
+            var section = html[start.upperBound...]
+            if let next = section.range(of: "id=\"showmore-section") { section = section[..<next.lowerBound] }
+            var names: [String] = []
+            for part in section.components(separatedBy: "class=\"ingred-link").dropFirst() {
+                guard let open = part.firstIndex(of: ">"), let close = part[open...].firstIndex(of: "<") else { continue }
+                let name = plainText(String(part[part.index(after: open)..<close]))
+                    .replacingOccurrences(of: "\u{200B}", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !name.isEmpty, !names.contains(name) { names.append(name) }
+            }
+            if names.count > best.count { best = names }
         }
-        return names.count >= 3 ? names.joined(separator: ", ") : nil
+        return best.count >= 3 ? best.joined(separator: ", ") : nil
     }
 
     private static func obfProducts(_ url: URL) async -> [[String: Any]] {
@@ -536,7 +543,7 @@ enum ProductFinder {
     /// in the text after an "Ingredients" heading.
     static func extractIngredients(fromHTML html: String) -> String? {
         if let list = inciIngredients(fromHTML: html) { return list }
-        let jsonPattern = #""(?:ingredients?|ingredientDesc|ingredientList|ingredients_text)"\s*:\s*"((?:[^"\\]|\\.){40,4000})""#
+        let jsonPattern = #""(?:ingredients?|ingredientDesc|ingredientList|ingredients_text)"\s*:\s*"((?:[^"\\]|\\.){40,})""#
         if let regex = try? NSRegularExpression(pattern: jsonPattern, options: [.caseInsensitive]),
            let match = regex.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
            let r = Range(match.range(at: 1), in: html) {
@@ -554,22 +561,38 @@ enum ProductFinder {
         let text = plainText(html)
         var search = text.startIndex
         while let found = text.range(of: "ingredients", options: .caseInsensitive, range: search ..< text.endIndex) {
-            let end = text.index(found.upperBound, offsetBy: 3000, limitedBy: text.endIndex) ?? text.endIndex
-            if let list = bestList(in: String(text[found.upperBound ..< end])) { return list }
+            // Everything after the heading (no length limit), so a long list comes in whole.
+            if let list = bestList(in: String(text[found.upperBound...])) { return list }
             search = found.upperBound
         }
         return nil
     }
 
-    /// The first run of text that looks like an ingredient list (many commas, short items).
-    private static func bestList(in text: String) -> String? {
+    /// The first run of text that looks like an ingredient list (many commas, short items),
+    /// whole: a line is never cut at a full stop inside the list (as in "Tocopherol. May
+    /// contain: Mica, ..."), only text before the list on its line is left out.
+    static func bestList(in text: String) -> String? {
         let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ":-–")))
-        let sentences = cleaned.components(separatedBy: CharacterSet(charactersIn: "\n.")).map { $0.trimmingCharacters(in: .whitespaces) }
-        for candidate in sentences {
-            let items = candidate.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
-            if items.count >= 6, items.allSatisfy({ $0.count <= 60 }) {
-                return items.joined(separator: ", ")
+        for line in cleaned.components(separatedBy: "\n") {
+            let items = line.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+            guard items.count >= 6 else { continue }
+            // The longest stretch of short items on the line.
+            var bestRange = 0..<0, runStart = 0
+            for (i, item) in items.enumerated() {
+                if item.isEmpty || item.count > 80 {
+                    runStart = i + 1
+                } else if i + 1 - runStart > bestRange.count {
+                    bestRange = runStart ..< i + 1
+                }
             }
+            guard bestRange.count >= 6 else { continue }
+            var list = Array(items[bestRange])
+            // Words ahead of the list in its first item ("Ingredients: Water", "... skin. Aqua").
+            if let colon = list[0].range(of: ":", options: .backwards) {
+                list[0] = String(list[0][colon.upperBound...]).trimmingCharacters(in: .whitespaces)
+            }
+            if list[0].isEmpty { list.removeFirst() }
+            if list.count >= 6 { return list.joined(separator: ", ") }
         }
         return nil
     }

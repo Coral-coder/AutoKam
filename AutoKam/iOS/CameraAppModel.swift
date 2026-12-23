@@ -904,7 +904,7 @@ final class CameraAppModel: ObservableObject {
     /// The count's "1" lasts a second: the file starts when it ends.
     private static let leadInSettle = 1.0
 
-    private func startLeadIn(settle: Double = leadInSettle) {
+    private func startLeadIn(settle: Double = CameraAppModel.leadInSettle) {
         guard leadIn == nil else { return }
         let id = UUID()
         let (angle, config) = takeConfig()

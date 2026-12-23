@@ -82,6 +82,8 @@ final class TakeWriter {
                 if writer != nil {
                     writer?.cancelWriting()
                     writer = nil
+                    videoInput = nil
+                    audioInput = nil
                     try? FileManager.default.removeItem(at: fileURL)
                 }
                 guard setUp(dimensions: dims, start: pts) else {
