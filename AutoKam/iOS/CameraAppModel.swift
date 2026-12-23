@@ -865,7 +865,8 @@ final class CameraAppModel: ObservableObject {
         if seconds > 0 {
             phase = .countdown(seconds)
             beep()
-            if seconds == 1 { startLeadIn() }
+            // Her ask (Dec 23): record through the count; the take starts at its zero.
+            startLeadIn(zeroIn: Double(seconds))
             countdownTimer?.invalidate()
             countdownTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
                 self?.tick()
@@ -874,7 +875,7 @@ final class CameraAppModel: ObservableObject {
             // Right away: recording starts the moment the file is ready to take frames, and
             // the screen says recording only then.
             phase = .countdown(0)
-            startLeadIn(settle: 0)
+            startLeadIn(zeroIn: nil)
             beginWhenReady = true
         }
     }
@@ -891,31 +892,29 @@ final class CameraAppModel: ObservableObject {
         }
     }
 
-    /// Her rule (Dec 23): the take is recording the instant the count ends, and the count isn't
-    /// filmed. So on the count's "1" the file and its encoders are built and started, set to
-    /// take frames from the moment the count ends; the take itself (its number, the Mac's
-    /// row, "recording" on screen) starts then too. With no count, the take starts the moment
-    /// the file is ready, and the screen says recording only then.
+    /// Her rule (Dec 23, 2:33 PM): record through the count, and the take starts exactly at its
+    /// zero. So when the count starts, the file and its encoders are built and started and
+    /// picture and sound go in from then; the file plays from the count's end (what's before it
+    /// stays in the file, unplayed). Only that cut, by the clock: never by speech or silence.
+    /// The take itself (its number, the Mac's row, "recording" on screen) starts at zero. With
+    /// no count, the take starts the moment the file is ready, and the screen says recording
+    /// only then.
     private var leadIn: (id: UUID, at: Date, ready: Bool)?
     /// The count ended (or there's no count) before the file was ready: start the take when it is.
     private var beginWhenReady = false
     /// When the count ended and the take began, for the gesture lockout at the start of a take.
     private var countEndedAt: Date?
-    /// The count's "1" lasts a second: the file starts when it ends.
-    private static let leadInSettle = 1.0
-
-    private func startLeadIn(settle: Double = CameraAppModel.leadInSettle) {
+    private func startLeadIn(zeroIn: Double?) {
         guard leadIn == nil else { return }
         let id = UUID()
         let (angle, config) = takeConfig()
         camera.setRotation(angle)
-        leadIn = (id, Date().addingTimeInterval(settle), false)
-        camera.startTake(fileURL: store.fileURL(for: id), config: config, settle: settle) { [weak self] in
+        leadIn = (id, Date().addingTimeInterval(zeroIn ?? 0), false)
+        camera.startTake(fileURL: store.fileURL(for: id), config: config, zeroIn: zeroIn) { [weak self] in
             DispatchQueue.main.async {
                 guard let self, self.leadIn?.id == id else { return }
                 self.leadIn?.ready = true
-                // The file's first frame is from now on (or `settle` from when it was asked for,
-                // whichever is later).
+                // The take's zero: the count's end, or now when the file was slower than that.
                 if let at = self.leadIn?.at, at < Date() { self.leadIn?.at = Date() }
                 if self.beginWhenReady {
                     self.beginWhenReady = false
@@ -984,6 +983,16 @@ final class CameraAppModel: ObservableObject {
         segment = value
         let tried = store.takes
             .filter { $0.info.session == sessionName && $0.info.segment == value }
+            .compactMap { $0.info.segmentTake }
+            .max() ?? 0
+        segmentTake = tried + 1
+        saveSegment()
+    }
+
+    /// The next try number of the part being filmed: one past every try it has.
+    private func renumberTries() {
+        let tried = store.takes
+            .filter { $0.info.session == sessionName && $0.info.segment == segment }
             .compactMap { $0.info.segmentTake }
             .max() ?? 0
         segmentTake = tried + 1
@@ -1396,9 +1405,9 @@ final class CameraAppModel: ObservableObject {
         recordingStart = nil
         lastTakeID = take.id
         currentNumber = nextNumber
-        if let tried = take.segmentTake, take.segment == segment {
-            segmentTake = tried + 1
-            saveSegment()
+        if take.segment == segment {
+            // The next try: after every try this part has (moved ones from the Mac included).
+            renumberTries()
         }
         if let owed = sessionStartOwed {
             // The Mac moved to another session during this take (and didn't come back to
@@ -1838,7 +1847,6 @@ final class CameraAppModel: ObservableObject {
         } else {
             phase = .countdown(n - 1)
             beep()
-            if n - 1 == 1 { startLeadIn() }
         }
     }
 
@@ -2406,6 +2414,15 @@ final class CameraAppModel: ObservableObject {
             } else if nextTake > nextNumber && phase != .recording {
                 nextNumber = nextTake
             }
+        case let .takeSegment(id, segment, tried):
+            // She moved this take on the Mac: the phone's copy follows, and the next try of
+            // the part being filmed counts on from every try it now has.
+            if var info = store.take(id)?.info, info.segment != segment || info.segmentTake != tried {
+                info.segment = segment
+                info.segmentTake = tried
+                store.update(info)
+            }
+            if phase != .recording { renumberTries() }
         case let .sessionRenamed(old, new):
             // The same session under a new name: the part, its tries and the take number
             // carry on, and the takes still listed here go by the new name too.

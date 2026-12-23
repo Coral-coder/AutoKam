@@ -70,37 +70,43 @@ final class TakeWriter {
             close()
             return
         }
-        if writer == nil || !startPTS.isValid {
-            if notBefore.isValid && CMTimeCompare(pts, notBefore) < 0 { return }
-            if let ready = writer, let expected = dimensions, expected.width == dims.width, expected.height == dims.height {
-                // Set up ahead of time (prepare): the take starts on this frame, with nothing
-                // left to build.
-                ready.startSession(atSourceTime: pts)
-                startPTS = pts
-            } else {
-                // Not prepared, or the camera's frame size changed since: build it now.
-                if writer != nil {
-                    writer?.cancelWriting()
-                    writer = nil
-                    videoInput = nil
-                    audioInput = nil
-                    try? FileManager.default.removeItem(at: fileURL)
-                }
-                guard setUp(dimensions: dims, start: pts) else {
-                    failed = true
-                    return
-                }
+        if notBefore.isValid && CMTimeCompare(pts, notBefore) < 0 { return }
+        let sizeChanged = dimensions.map { $0.width != dims.width || $0.height != dims.height } ?? false
+        if writer == nil || (sizeChanged && !lastPTS.isValid) {
+            // Not prepared, or prepared for another frame size and nothing written yet: build it
+            // now, keeping the zero point it was given.
+            let zero = startPTS.isValid ? startPTS : zeroPoint.isValid ? zeroPoint : pts
+            if writer != nil {
+                writer?.cancelWriting()
+                writer = nil
+                videoInput = nil
+                audioInput = nil
+                startPTS = .invalid
+                try? FileManager.default.removeItem(at: fileURL)
             }
+            guard setUp(dimensions: dims, start: zero) else {
+                failed = true
+                return
+            }
+        } else if let ready = writer, !startPTS.isValid {
+            // Prepared with no zero point given: the take starts on this frame.
+            ready.startSession(atSourceTime: pts)
+            startPTS = pts
         }
         guard let writer, writer.status == .writing, let videoInput, let expected = dimensions,
               expected.width == dims.width, expected.height == dims.height else { return }
+        let atOrAfterZero = CMTimeCompare(pts, startPTS) >= 0
         guard videoInput.isReadyForMoreMediaData else {
-            droppedFrames += 1
-            onDrop?()
+            // Only frames from the zero point on are the take's (the count before it isn't shown).
+            if atOrAfterZero {
+                droppedFrames += 1
+                onDrop?()
+            }
             return
         }
         if videoInput.append(sampleBuffer) {
             lastPTS = pts
+            if atOrAfterZero { reachedZero = true }
         } else if writer.status == .failed {
             failed = true
         }
@@ -116,7 +122,13 @@ final class TakeWriter {
         guard writer.status == .writing, let audioInput, audioInput.isReadyForMoreMediaData else { return }
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         let end = CMTimeAdd(pts, CMSampleBufferGetDuration(sampleBuffer))
-        guard CMTimeCompare(end, startPTS) > 0 else { return } // entirely before the take
+        // Sound from before this file started belongs to the take before.
+        guard !notBefore.isValid || CMTimeCompare(end, notBefore) > 0 else { return }
+        // With no count recorded through (no zero point given ahead), sound from before the
+        // take's first frame isn't kept. With one, the count's sound is kept in the file, before
+        // the zero point, and isn't played (Apple: samples earlier than the session's start
+        // time are added to the file but don't display).
+        guard prerolled || CMTimeCompare(end, startPTS) > 0 else { return }
         guard !closed, !stopPTS.isValid || CMTimeCompare(pts, stopPTS) < 0 else { return } // after the stop
         if audioInput.append(sampleBuffer) {
             audioBuffers += 1
@@ -141,12 +153,17 @@ final class TakeWriter {
     }
 
     /// Builds the file, its encoders and starts them before the first frame arrives, so the take
-    /// can start on that frame with nothing left to set up. `dimensions` is the camera's frame
-    /// size; a first frame of another size is handled as before (set up then).
-    func prepare(dimensions dims: CMVideoDimensions, audioFormat format: CMFormatDescription?) {
+    /// can start with nothing left to set up. `dimensions` is the camera's frame size; a first
+    /// frame of another size is handled by building it again then. `zero`: the moment the take
+    /// starts (the count's end). Picture and sound from before it are written too (her ask,
+    /// Dec 23: record through the count) but the file plays from `zero`. nil: the take starts
+    /// on its first frame.
+    func prepare(dimensions dims: CMVideoDimensions, audioFormat format: CMFormatDescription?, zero: CMTime? = nil) {
         guard writer == nil, !failed, !closed else { return }
         if let format { audioFormat = format }
-        if !setUp(dimensions: dims, start: nil) {
+        prerolled = zero?.isValid == true
+        if let zero, zero.isValid { zeroPoint = zero }
+        if !setUp(dimensions: dims, start: zero?.isValid == true ? zero : nil) {
             writer?.cancelWriting()
             writer = nil
             videoInput = nil
@@ -155,8 +172,15 @@ final class TakeWriter {
         }
     }
 
-    /// Whether the take has its first frame (before that, a lost frame isn't the take's).
-    var hasStarted: Bool { startPTS.isValid }
+    /// Whether a frame from the take's zero point on has been written (before that, a lost
+    /// frame isn't the take's).
+    var hasStarted: Bool { reachedZero }
+    private var reachedZero = false
+    /// Recording through the count: picture and sound before the zero point are kept in the
+    /// file, hidden.
+    private var prerolled = false
+    /// The zero point it was given, kept in case it has to be built again.
+    private var zeroPoint = CMTime.invalid
 
     /// Whether this writer has finished (or is finishing) and takes no more frames.
     var isClosed: Bool { closed }
@@ -166,8 +190,8 @@ final class TakeWriter {
         closed = true
         let completion = self.completion ?? { _ in }
         self.completion = nil
-        if let writer, !startPTS.isValid {
-            // Prepared but no frame ever came: nothing was filmed.
+        if let writer, !reachedZero {
+            // Prepared but no frame of the take itself ever came: nothing was filmed.
             writer.cancelWriting()
             try? FileManager.default.removeItem(at: fileURL)
             completion(Result(bytes: 0, duration: 0, ok: false, audioBuffers: 0, droppedFrames: droppedFrames))

@@ -521,18 +521,22 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     }
 
     /// Starts writing a take to `fileURL` on the phone. The file and its encoders are built and
-    /// started first, then the take's first frame is the first one the camera takes from that
-    /// moment on (plus `settle` seconds). `ready` runs (on the capture queue) once the file is
-    /// ready and frames from then on go into it.
-    func startTake(fileURL: URL, config: TakeWriter.Config, settle: Double = 0, ready: (() -> Void)? = nil) {
+    /// started first. `zeroIn`: the take starts that many seconds from now (the count's end);
+    /// picture and sound from now until then are recorded too, kept in the file before its zero
+    /// point, and the file plays from the zero point. nil: the take's first frame is the first
+    /// one the camera takes once the file is ready. `ready` runs (on the capture queue) once the
+    /// file takes frames.
+    func startTake(fileURL: URL, config: TakeWriter.Config, zeroIn: Double? = nil, ready: (() -> Void)? = nil) {
+        let asked = CMClockGetTime(session.synchronizationClock ?? CMClockGetHostTimeClock())
         captureQueue.async { [self] in
             let fresh = TakeWriter(fileURL: fileURL, config: config)
             stateLock.lock(); let size = _frameSize; stateLock.unlock()
+            let zero = zeroIn.map { CMTimeAdd(asked, CMTime(seconds: max(0, $0), preferredTimescale: 600)) }
             fresh.prepare(dimensions: CMVideoDimensions(width: Int32(size.width), height: Int32(size.height)),
-                          audioFormat: lastAudioFormat)
-            let from = CMTimeAdd(CMClockGetTime(session.synchronizationClock ?? CMClockGetHostTimeClock()),
-                                 CMTime(seconds: max(0, settle), preferredTimescale: 600))
-            // Never before the end of the take before, which may still be finishing.
+                          audioFormat: lastAudioFormat, zero: zero)
+            // From now on (never before the end of the take before, which may still be finishing).
+            let now = CMClockGetTime(session.synchronizationClock ?? CMClockGetHostTimeClock())
+            let from = zero == nil ? now : asked
             fresh.notBefore = !lastStop.isValid || CMTimeCompare(from, lastStop) > 0 ? from : lastStop
             takeDrops = 0
             fresh.onDrop = { [weak self] in self?.frameLost() }

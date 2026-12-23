@@ -193,6 +193,10 @@ enum Message: Codable {
     case hello(name: String, role: String, version: Int)
     /// Mac → iPhone: the session (folder) new takes go into and the next free take number.
     case session(name: String, nextTake: Int)
+    /// Mac → iPhone: she moved a take to another segment on the Mac (right-click > Set
+    /// Segment); it's now try `segmentTake` of `segment`. The phone numbers its next tries from
+    /// there. Sent again for every moved take when a phone connects.
+    case takeSegment(id: UUID, segment: Int, segmentTake: Int)
     /// Mac → iPhone: a session was renamed (not switched). Sent before `session` with the new
     /// name, so the phone keeps its part and take numbers.
     case sessionRenamed(old: String, new: String)

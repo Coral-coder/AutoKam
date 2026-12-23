@@ -1514,6 +1514,10 @@ final class ReceiverModel: ObservableObject {
         takes[i].info.segmentTake = next
         takes[i].segmentSetOnMac = true
         persist()
+        // The phone numbers its next tries from its own list of takes: it has to hear of this,
+        // or its next try of that segment gets the same number (phones away now hear it when
+        // they connect).
+        broadcast(.takeSegment(id: take.id, segment: segment, segmentTake: next))
         fcpStatus = "\(takes[i].info.displayName) is now in segment \(segment). The rough cut follows it on the next send."
     }
 
@@ -1859,6 +1863,13 @@ final class ReceiverModel: ObservableObject {
             // it first, so it doesn't take the new name for a new session.
             for (old, new) in renamedSessions where new == sessionName && old != new {
                 peer.send(.sessionRenamed(old: old, new: new))
+            }
+            // Takes moved to another segment on the Mac, before the session, so the phone's
+            // part and try numbers count from them.
+            for take in takes where take.segmentSetOnMac == true {
+                if let segment = take.info.segment, let tried = take.info.segmentTake {
+                    peer.send(.takeSegment(id: take.id, segment: segment, segmentTake: tried))
+                }
             }
             peer.send(.session(name: sessionName, nextTake: nextTakeNumber(for: sessionName)))
             // The Mac's notes are the main copy; an empty box leaves the phone's alone.
