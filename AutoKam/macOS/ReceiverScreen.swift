@@ -790,6 +790,7 @@ private struct SendCheckSheet: View {
 
 private struct TakeRow: View {
     @ObservedObject var model: ReceiverModel
+    @Environment(\.openWindow) private var openWindow
     let take: ReceivedTake
     let showSession: Bool
     @State private var editingProduct = false
@@ -887,6 +888,11 @@ private struct TakeRow: View {
             return true
         }
         .contextMenu {
+            Button("Preview") {
+                model.previewTake = take.id
+                openWindow(id: "preview")
+            }
+            .disabled(take.finalPath == nil)
             Button("Open") { model.open(take) }.disabled(take.finalPath == nil)
             Button("Show in Finder") { model.reveal(take) }
             Button("Product & Ingredients…") { editingProduct = true }

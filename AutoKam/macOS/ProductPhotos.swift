@@ -53,6 +53,16 @@ struct HeldPhoto: Codable, Identifiable, Hashable {
     /// Takes the app put it on because its name is said there. Checked again each time its
     /// name changes. nil: none (saved before these existed).
     var auto: [UUID]? = nil
+    /// A place its name is said: the take, and the start of the caption line it's said in.
+    struct Spot: Codable, Hashable {
+        var take: UUID
+        var at: Double
+    }
+    /// Places it pops in (her ask, Dec 23): the one place its name is said, by itself, or the
+    /// places she checked when it's said in more than one. Cleared when its name changes.
+    var picks: [Spot]? = nil
+    /// Places she unchecked: not picked again by themselves.
+    var unpicked: [Spot]? = nil
     /// A finished card: the ingredients are printed on the picture (and were read off it). It
     /// goes into the video as it is, with no second list beside it. nil: not read yet.
     var isCard: Bool? = nil

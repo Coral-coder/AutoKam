@@ -403,17 +403,14 @@ final class ReceiverModel: ObservableObject {
             let list = paths.count == 1 ? (takeList ?? ownList) : (ownList ?? (isTakeProduct ? takeList : nil))
             let folder = sessionDirectory(for: take.info.session).appendingPathComponent("Product Cards", isDirectory: true)
             let still = ProductCard.still(for: original, ingredients: list, isCard: held?.isCard == true, folder: folder)
-            // Her rule (Dec 23): it pops in where its name is said in this clip. Not said: it
-            // stays on the clip but doesn't show. (A picture put on before Photos kept its list
+            // Her rule (Dec 23): it pops in at each place its name is said in this clip that's
+            // picked (by itself when it's the only place, or by her). None: it stays on the clip
+            // but doesn't show. (A picture put on before Photos kept its list
             // has no name: it shows from when the take's product comes up, as before.)
-            let start: Double
-            if let held {
-                guard let said = Self.nameSaid(held.name, in: take) else { continue }
-                start = said
-            } else {
-                start = mention
+            let starts = held.map { shownTimes(of: $0, on: take) } ?? [mention]
+            for start in starts {
+                photos.append(FinalCut.Photo(url: still, start: start, duration: Self.overlaySeconds, box: area))
             }
-            photos.append(FinalCut.Photo(url: still, start: start, duration: Self.overlaySeconds, box: area))
         }
         var overlay: FinalCut.Overlay?
         // With no photo, the list goes in the same box as text.
@@ -806,6 +803,8 @@ final class ReceiverModel: ObservableObject {
     }()
     /// Goes up each time photos are dropped, so the screen opens the photo window.
     @Published private(set) var photoWindowRequest = 0
+    /// The take shown in the Preview window.
+    @Published var previewTake: UUID?
 
     private func saveHeldPhotos() {
         if let data = try? JSONEncoder().encode(heldPhotos) { UserDefaults.standard.set(data, forKey: "heldPhotos") }
@@ -947,13 +946,11 @@ final class ReceiverModel: ObservableObject {
             .sorted { $0.info.createdAt < $1.info.createdAt }
     }
 
-    /// Her checkbox in Photos (Dec 23): the picture goes on that clip, or comes off it, whatever
-    /// is said in it. The first time she changes one, the clips it's on now become hers too, so
-    /// what she sees checked is what's used. One she unchecks never gets it back by itself.
+    /// The picture put on a clip by hand (dropped on it), or taken off it (it never comes back
+    /// there by itself). On a clip, it shows where its name is said and that place is picked.
     func setPhoto(_ photoID: UUID, on takeID: UUID, _ on: Bool) {
         guard let i = heldIndex(photoID), index(takeID) != nil else { return }
         if heldPhotos[i].byHand == nil { heldPhotos[i].byHand = heldPhotos[i].takes }
-        heldPhotos[i].auto = []
         if on {
             if !heldPhotos[i].takes.contains(takeID) { heldPhotos[i].takes.append(takeID) }
             if !(heldPhotos[i].byHand ?? []).contains(takeID) { heldPhotos[i].byHand?.append(takeID) }
@@ -961,12 +958,46 @@ final class ReceiverModel: ObservableObject {
         } else {
             heldPhotos[i].takes.removeAll { $0 == takeID }
             heldPhotos[i].byHand?.removeAll { $0 == takeID }
+            heldPhotos[i].picks?.removeAll { $0.take == takeID }
             if !heldPhotos[i].notOn.contains(takeID) { heldPhotos[i].notOn.append(takeID) }
         }
         syncPhotoPath(takeID)
         saveHeldPhotos()
         persist()
         if on { giveIngredients(heldPhotos[i], to: takeID) }
+        matchHeldPhotos()
+    }
+
+    /// Every place the picture's name, as it stands, is said in the session's takes, in order.
+    func places(for photo: HeldPhoto) -> [HeldPhoto.Spot] {
+        takes.filter { $0.info.session == photo.session && $0.saved && $0.info.damaged != true
+            && !photo.notOn.contains($0.id) }
+            .sorted { $0.info.createdAt < $1.info.createdAt }
+            .flatMap { take in Self.nameSaidTimes(photo.name, in: take).map { HeldPhoto.Spot(take: take.id, at: $0) } }
+    }
+
+    /// Her checkbox in Photos for one place its name is said.
+    func setSpot(_ photoID: UUID, _ spot: HeldPhoto.Spot, _ on: Bool) {
+        guard let i = heldIndex(photoID) else { return }
+        var picks = heldPhotos[i].picks ?? []
+        var unpicked = heldPhotos[i].unpicked ?? []
+        if on {
+            if !picks.contains(spot) { picks.append(spot) }
+            unpicked.removeAll { $0 == spot }
+        } else {
+            picks.removeAll { $0 == spot }
+            if !unpicked.contains(spot) { unpicked.append(spot) }
+        }
+        heldPhotos[i].picks = picks
+        heldPhotos[i].unpicked = unpicked
+        saveHeldPhotos()
+        matchHeldPhotos()
+    }
+
+    /// Said in more than one place and none picked yet: it waits for her to pick.
+    func waitsForPick(_ photo: HeldPhoto) -> Bool {
+        let all = places(for: photo)
+        return all.count > 1 && !all.contains { (photo.picks ?? []).contains($0) }
     }
 
     /// The take's own photo field follows its pictures (the first one), for older parts of
@@ -1018,6 +1049,7 @@ final class ReceiverModel: ObservableObject {
                 if photo.found != .typed {
                     // She named it while it was being read: her name stays.
                     if let name = result.name {
+                        if name != photo.name { photo.picks = nil; photo.unpicked = nil }
                         photo.name = name
                         photo.found = result.found
                         photo.maybe = nil
@@ -1073,6 +1105,11 @@ final class ReceiverModel: ObservableObject {
         let name = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return }
         if name == heldPhotos[i].name && (!confirm || heldPhotos[i].found == .typed) { return }
+        if name != heldPhotos[i].name {
+            // A new trigger: where it goes is worked out again from the new name.
+            heldPhotos[i].picks = nil
+            heldPhotos[i].unpicked = nil
+        }
         heldPhotos[i].name = name
         heldPhotos[i].found = .typed
         heldPhotos[i].maybe = nil
@@ -1116,33 +1153,35 @@ final class ReceiverModel: ObservableObject {
         setPhoto(photoID, on: takeID, true)
     }
 
-    /// Puts each held photo on every take its name is said in (her ask, Dec 23), word for word
-    /// as the name stands (see nameSaid). Checked again
-    /// each time, so a new name moves it: takes it went on by its old name come off, takes she
-    /// checked by hand stay, takes she unchecked never get it back.
+    /// Her rule (Dec 23): where the picture's name, as it stands, is said in exactly one place,
+    /// it goes there by itself. Said in more than one place (several clips, or several times
+    /// in one), nothing goes by itself: she checks the places in Photos. Her picks stay when new
+    /// takes arrive; a new place comes in unchecked. A new name starts this over.
     private func matchHeldPhotos() {
         var placed = false
         var dirty = false
         for i in heldPhotos.indices where heldPhotos[i].found != .looking {
-            let photo = heldPhotos[i]
-            // Her rule (Dec 23): the picture's name, as it stands, is said in the take.
-            var said: [UUID] = []
-            for take in takes where take.info.session == photo.session && take.saved
-                && take.info.damaged != true && !photo.notOn.contains(take.id)
-                && Self.nameSaid(photo.name, in: take) != nil {
-                said.append(take.id)
+            let before = heldPhotos[i]
+            var photo = before
+            // Saved before places existed: the clips it was on count as put there by hand.
+            if photo.byHand == nil { photo.byHand = photo.takes }
+            let all = places(for: photo)
+            var picks = photo.picks ?? []
+            if all.count == 1, !picks.contains(all[0]), !(photo.unpicked ?? []).contains(all[0]) {
+                picks.append(all[0])
             }
-            let oldAuto = Set(photo.auto ?? [])
+            let shown = Set(all.filter { picks.contains($0) }.map(\.take))
             let hand = Set(photo.byHand ?? [])
-            var on = photo.takes.filter { !oldAuto.contains($0) || hand.contains($0) || said.contains($0) }
-            for id in said where !on.contains(id) { on.append(id) }
-            let newAuto = said.filter { !hand.contains($0) }
-            guard on != photo.takes || newAuto != (photo.auto ?? []) else { continue }
-            let changed = Set(on).symmetricDifference(photo.takes)
-            heldPhotos[i].takes = on
-            heldPhotos[i].auto = newAuto
+            var on = photo.takes.filter { shown.contains($0) || hand.contains($0) }
+            for spot in all where shown.contains(spot.take) && !on.contains(spot.take) { on.append(spot.take) }
+            photo.takes = on
+            photo.picks = picks
+            photo.auto = nil
+            guard photo != before else { continue }
+            let changed = Set(on).symmetricDifference(before.takes)
+            heldPhotos[i] = photo
             for id in changed { syncPhotoPath(id) }
-            for id in on where !photo.takes.contains(id) { giveIngredients(heldPhotos[i], to: id) }
+            for id in on where !before.takes.contains(id) { giveIngredients(heldPhotos[i], to: id) }
             dirty = true
             if !changed.isEmpty { placed = true }
         }
@@ -1181,16 +1220,23 @@ final class ReceiverModel: ObservableObject {
     /// not said (or the take has no words yet). An earlier name, or other words read off the
     /// picture, never count.
     static func nameSaid(_ name: String, in take: ReceivedTake) -> Double? {
+        nameSaidTimes(name, in: take).first
+    }
+
+    /// Every place it's said in the take (one per caption line).
+    static func nameSaidTimes(_ name: String, in take: ReceivedTake) -> [Double] {
         let wanted = spokenWords(name)
-        guard !wanted.isEmpty, let lines = take.captions, !lines.isEmpty else { return nil }
+        guard !wanted.isEmpty, let lines = take.captions, !lines.isEmpty else { return [] }
         var heard: [(word: String, at: Double)] = []
         for line in lines { for word in spokenWords(line.text) { heard.append((word, line.start)) } }
-        guard heard.count >= wanted.count else { return nil }
+        guard heard.count >= wanted.count else { return [] }
+        var times: [Double] = []
         for i in 0...(heard.count - wanted.count)
         where (0..<wanted.count).allSatisfy({ heard[i + $0].word == wanted[$0] }) {
-            return heard[i].at
+            let at = (heard[i].at * 100).rounded() / 100
+            if times.last != at { times.append(at) }
         }
-        return nil
+        return times
     }
 
     /// Words as they're compared: no case, accents or punctuation.
@@ -1205,9 +1251,14 @@ final class ReceiverModel: ObservableObject {
         nameSaid(photo.name, in: take)
     }
 
-    /// The pictures on the take whose names aren't said in it (they stay on it, but don't show).
+    /// Where the picture pops in on the take: the places picked there (none: it doesn't show).
+    func shownTimes(of photo: HeldPhoto, on take: ReceivedTake) -> [Double] {
+        Self.nameSaidTimes(photo.name, in: take).filter { (photo.picks ?? []).contains(HeldPhoto.Spot(take: take.id, at: $0)) }
+    }
+
+    /// The pictures on the take that don't show on it (name not said there, or not picked there).
     func unsaidPhotos(on take: ReceivedTake) -> [HeldPhoto] {
-        heldPhotos.filter { $0.takes.contains(take.id) && Self.nameSaid($0.name, in: take) == nil }
+        heldPhotos.filter { $0.takes.contains(take.id) && shownTimes(of: $0, on: take).isEmpty }
     }
 
     func addDomain(_ raw: String) {
@@ -1432,8 +1483,13 @@ final class ReceiverModel: ObservableObject {
         check.waiting = sessionHeldPhotos.filter { $0.takes.isEmpty }.map(\.name)
         for take in inCut where !isBusy(take.id) {
             for photo in unsaidPhotos(on: take) {
-                check.issues.append("\(photo.name) on \(take.info.displayName): \"\(photo.name)\" isn't said there, so it won't show.")
+                if !waitsForPick(photo) {
+                    check.issues.append("\(photo.name) on \(take.info.displayName): \"\(photo.name)\" isn't said there or that place isn't checked, so it won't show there.")
+                }
             }
+        }
+        for photo in sessionHeldPhotos where waitsForPick(photo) {
+            check.issues.append("\(photo.name): \"\(photo.name)\" is said in \(places(for: photo).count) places. Check where it goes in Photos (Places…).")
         }
         if inCut.isEmpty { check.issues.append("No takes have arrived on this Mac yet.") }
         let arriving = takes.filter { $0.info.session == session && !$0.saved && $0.info.damaged != true }.count
