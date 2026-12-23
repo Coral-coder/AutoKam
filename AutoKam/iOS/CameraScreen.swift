@@ -437,7 +437,7 @@ struct CameraScreen: View {
 
     @ViewBuilder
     private var countdownView: some View {
-        if case let .countdown(n) = model.phase {
+        if case let .countdown(n) = model.phase, n > 0 {
             Text("\(n)")
                 .font(.system(size: 160, weight: .heavy, design: .rounded))
                 .foregroundStyle(.white)

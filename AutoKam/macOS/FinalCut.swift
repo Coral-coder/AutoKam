@@ -98,10 +98,6 @@ enum FinalCut {
         /// Only this part of the file (seconds), for a take split into parts. nil: all of it.
         var from: Double? = nil
         var to: Double? = nil
-        /// Where the rough cut starts this clip when it isn't a later part (`from` is nil):
-        /// the lead-in before the first words is left out. The file itself is never cut, so
-        /// the edge can be dragged back in Final Cut.
-        var headTrim: Double? = nil
         /// The chapter this clip starts (a chapter marker on its first frame).
         var chapter: String? = nil
     }
@@ -144,7 +140,7 @@ enum FinalCut {
 
     /// The first frame and how many, of the part of the file the clip uses.
     private static func frames(of clip: Clip, _ m: Media) -> (first: Int, count: Int) {
-        let first = min(m.frames - 1, max(0, Int(((clip.from ?? clip.headTrim ?? 0) * Double(m.fps)).rounded())))
+        let first = min(m.frames - 1, max(0, Int(((clip.from ?? 0) * Double(m.fps)).rounded())))
         let last = clip.to.map { min(m.frames, max(first + 1, Int(($0 * Double(m.fps)).rounded()))) } ?? m.frames
         return (first, max(1, last - first))
     }
@@ -489,7 +485,7 @@ enum FinalCut {
             var candidates: [(row: Int, at: Double, cut: Double, score: Double, why: String)] = []
             for (r, row) in rows.enumerated() {
                 let pick = row.ordered[0]
-                let start = pick.from ?? pick.headTrim ?? 0
+                let start = pick.from ?? 0
                 if r > 0 {
                     candidates.append((row: r, at: start, cut: seconds(row.position), score: 3, why: "Ad break? Between parts"))
                 }
@@ -519,7 +515,7 @@ enum FinalCut {
                     // between-parts mark at its own first frame.
                     var breaks: [Double: String] = [:]
                     for c in chosen where c.row == r {
-                        if i == 0 { breaks[c.at] = c.why } else if c.why.hasSuffix("parts") { breaks[clip.from ?? clip.headTrim ?? 0] = c.why }
+                        if i == 0 { breaks[c.at] = c.why } else if c.why.hasSuffix("parts") { breaks[clip.from ?? 0] = c.why }
                     }
                     if let item = assetClip(clip, offset: offset, markers: false, extraMarkers: breaks) { items.append(item) }
                 }

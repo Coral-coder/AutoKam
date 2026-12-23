@@ -445,7 +445,7 @@ private struct PhonePane: View {
                     .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18))
                     Spacer()
                 }
-                if let countdown = status.countdown {
+                if let countdown = status.countdown, countdown > 0 {
                     Text("\(countdown)")
                         .font(.system(size: 120, weight: .heavy, design: .rounded))
                         .foregroundStyle(.white)
@@ -1014,10 +1014,6 @@ private struct FinalCutSettings: View {
                     Divider()
                     OverlayPlacement(model: model)
                     Divider()
-                    Toggle("Start each take 1 second before the first words (the files aren't cut)", isOn: $model.startAtWords)
-                    Text("Leaves the lead-in before you start talking out of the rough cut. The whole take stays in Final Cut, so you can drag a clip's start back out. A take with no words starts at the top.")
-                        .font(.caption).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
                     Toggle("Copy takes into the library (then AutoKam offers to delete its copy)", isOn: $model.fcpCopyMedia)
                     Toggle("Also import each take as it arrives (Final Cut asks every time)", isOn: $model.fcpImportTakes)
                     Toggle("Also rebuild the rough cut whenever a take is kept (Final Cut asks every time)", isOn: $model.fcpAutoTimeline)

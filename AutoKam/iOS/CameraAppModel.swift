@@ -865,12 +865,17 @@ final class CameraAppModel: ObservableObject {
         if seconds > 0 {
             phase = .countdown(seconds)
             beep()
+            if seconds == 1 { startLeadIn() }
             countdownTimer?.invalidate()
             countdownTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
                 self?.tick()
             }
         } else {
-            beginRecording()
+            // Right away: recording starts the moment the file is ready to take frames, and
+            // the screen says recording only then.
+            phase = .countdown(0)
+            startLeadIn(settle: 0)
+            beginWhenReady = true
         }
     }
 
@@ -878,10 +883,47 @@ final class CameraAppModel: ObservableObject {
         countdownTimer?.invalidate()
         countdownTimer = nil
         if case .countdown = phase { phase = .idle }
+        beginWhenReady = false
+        // The file had started on the count's "1": it goes, and the Mac never heard of it.
+        if let lead = leadIn {
+            leadIn = nil
+            camera.cancelTake(fileURL: store.fileURL(for: lead.id))
+        }
     }
 
+    /// Her rule (Dec 23): the take is recording the instant the count ends, and the count isn't
+    /// filmed. So on the count's "1" the file and its encoders are built and started, set to
+    /// take frames from the moment the count ends; the take itself (its number, the Mac's
+    /// row, "recording" on screen) starts then too. With no count, the take starts the moment
+    /// the file is ready, and the screen says recording only then.
+    private var leadIn: (id: UUID, at: Date, ready: Bool)?
+    /// The count ended (or there's no count) before the file was ready: start the take when it is.
+    private var beginWhenReady = false
     /// When the count ended and the take began, for the gesture lockout at the start of a take.
     private var countEndedAt: Date?
+    /// The count's "1" lasts a second: the file starts when it ends.
+    private static let leadInSettle = 1.0
+
+    private func startLeadIn(settle: Double = leadInSettle) {
+        guard leadIn == nil else { return }
+        let id = UUID()
+        let (angle, config) = takeConfig()
+        camera.setRotation(angle)
+        leadIn = (id, Date().addingTimeInterval(settle), false)
+        camera.startTake(fileURL: store.fileURL(for: id), config: config, settle: settle) { [weak self] in
+            DispatchQueue.main.async {
+                guard let self, self.leadIn?.id == id else { return }
+                self.leadIn?.ready = true
+                // The file's first frame is from now on (or `settle` from when it was asked for,
+                // whichever is later).
+                if let at = self.leadIn?.at, at < Date() { self.leadIn?.at = Date() }
+                if self.beginWhenReady {
+                    self.beginWhenReady = false
+                    self.beginRecording()
+                }
+            }
+        }
+    }
 
     /// The rotation and file settings for the next take.
     private func takeConfig() -> (angle: CGFloat, config: TakeWriter.Config) {
@@ -894,16 +936,18 @@ final class CameraAppModel: ObservableObject {
         return (angle, config)
     }
 
-    func retake() {
+    /// `byHand`: from a hand sign, which gets the minimum count-in so her hand can come down.
+    /// The remote, the Mac and the screen go by the countdown setting alone.
+    func retake(byHand: Bool = false) {
         guard phase == .recording else { return }
         stopTake(good: false, quiet: true)
         showToast("\(gesture(for: .start).emoji) Retake — Seg \(String(format: "%02d", segment)), take \(segmentTake)", color: .orange)
-        startTake(minimumCountIn: settings.minCountIn)
+        startTake(minimumCountIn: byHand ? settings.minCountIn : 0)
     }
 
     /// ✌️ Keep this take and move on to the next part. Then count it in, or (with
     /// "Peace sign waits" on) stop and wait for ✋ to start it.
-    func cut(gestureAt: Date? = nil) {
+    func cut(gestureAt: Date? = nil, byHand: Bool = false) {
         let sign = gesture(for: .cut).emoji
         let startSign = gesture(for: .start).emoji
         switch phase {
@@ -914,7 +958,7 @@ final class CameraAppModel: ObservableObject {
                 showToast("\(sign) Kept. Part \(segment) is next: \(startSign) when you're ready", color: .green)
             } else {
                 showToast("\(sign) Kept. Part \(segment) next", color: .green)
-                startTake(minimumCountIn: settings.minCountIn)
+                startTake(minimumCountIn: byHand ? settings.minCountIn : 0)
             }
         case .idle:
             // Move on only past a part that has something filmed.
@@ -923,7 +967,7 @@ final class CameraAppModel: ObservableObject {
                 showToast("\(sign) Part \(segment) is next: \(startSign) when you're ready", color: .green)
             } else {
                 showToast("\(sign) Part \(segment)", color: .green)
-                startTake(minimumCountIn: settings.minCountIn)
+                startTake(minimumCountIn: byHand ? settings.minCountIn : 0)
             }
         case .countdown:
             break
@@ -1785,10 +1829,16 @@ final class CameraAppModel: ObservableObject {
         if n <= 1 {
             countdownTimer?.invalidate()
             countdownTimer = nil
-            beginRecording()
+            if let lead = leadIn, !lead.ready {
+                // The file isn't taking frames yet: the take starts the moment it is.
+                beginWhenReady = true
+            } else {
+                beginRecording()
+            }
         } else {
             phase = .countdown(n - 1)
             beep()
+            if n - 1 == 1 { startLeadIn() }
         }
     }
 
@@ -1797,7 +1847,9 @@ final class CameraAppModel: ObservableObject {
         takeHeatPeak = heatLevel
         takeDropsSoFar = 0
         dropAlert = nil
-        var info = TakeInfo(id: UUID(), number: nextNumber, session: sessionName, createdAt: Date(),
+        let lead = leadIn
+        leadIn = nil
+        var info = TakeInfo(id: lead?.id ?? UUID(), number: nextNumber, session: sessionName, createdAt: Date(),
                             finished: false, totalBytes: 0, duration: 0, good: false, trimEnd: nil,
                             segment: segment, segmentTake: segmentTake)
         // The gesture box in the recorded (unmirrored) picture, for placing titles in the edit.
@@ -1814,11 +1866,12 @@ final class CameraAppModel: ObservableObject {
 
         filmingGate.paused = !settings.sendWhileFilming
         pausedLiveSent = 0
-        // Her rule: nothing is filmed during the count. The file starts here, when the count
-        // ends: its first frame is the first one the camera takes from this moment on.
-        let (angle, config) = takeConfig()
-        camera.setRotation(angle)
-        camera.startTake(fileURL: store.fileURL(for: info.id), config: config)
+        if lead == nil {
+            // Only if the file wasn't started for this take (it always is now): start it here.
+            let (angle, config) = takeConfig()
+            camera.setRotation(angle)
+            camera.startTake(fileURL: store.fileURL(for: info.id), config: config)
+        }
         startLiveSend(info.id)
         // Less for the phone to do while filming: live view at 5 a second, no level line,
         // and the sound meter 4 times a second.
@@ -1836,7 +1889,7 @@ final class CameraAppModel: ObservableObject {
         startMeter(every: 0.25)
         // When the file started: times into the take (her stop sign, the Mac's voice
         // commands) are counted from the file's first frame.
-        recordingStart = Date()
+        recordingStart = lead?.at ?? Date()
         countEndedAt = Date()
         meter.resetSilenceTimer()
         soundCheckFrom = meter.lastSoundAt
@@ -2296,17 +2349,17 @@ final class CameraAppModel: ObservableObject {
         case .start:
             switch phase {
             case .idle: action = "Start"; startTake()
-            case .recording: action = "Retake"; retake()
+            case .recording: action = "Retake"; retake(byHand: true)
             case .countdown: action = "Already counting in"
             }
         case .cut:
             switch phase {
             case .countdown: action = "Already counting in"
             case .recording:
-                cut(gestureAt: seenAt)
+                cut(gestureAt: seenAt, byHand: true)
                 action = settings.peaceWaits ? "Kept → Part \(segment), waiting" : "Kept → Part \(segment)"
             case .idle:
-                cut()
+                cut(byHand: true)
                 action = settings.peaceWaits ? "Part \(segment), waiting" : "Part \(segment)"
             }
         case .keep:

@@ -26,7 +26,7 @@ extension CameraAppModel {
                 stopTake(good: true, quiet: true)
                 setSegment(segment + 1)
                 showToast("Kept. Part \(segment) next", color: .green)
-                startTake(minimumCountIn: settings.minCountIn)
+                startTake()
             case .idle:
                 // Move to the next part without filming. The play button starts it.
                 changeSegment(by: 1)

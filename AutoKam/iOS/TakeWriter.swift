@@ -70,11 +70,24 @@ final class TakeWriter {
             close()
             return
         }
-        if writer == nil {
+        if writer == nil || !startPTS.isValid {
             if notBefore.isValid && CMTimeCompare(pts, notBefore) < 0 { return }
-            guard setUp(dimensions: dims, start: pts) else {
-                failed = true
-                return
+            if let ready = writer, let expected = dimensions, expected.width == dims.width, expected.height == dims.height {
+                // Set up ahead of time (prepare): the take starts on this frame, with nothing
+                // left to build.
+                ready.startSession(atSourceTime: pts)
+                startPTS = pts
+            } else {
+                // Not prepared, or the camera's frame size changed since: build it now.
+                if writer != nil {
+                    writer?.cancelWriting()
+                    writer = nil
+                    try? FileManager.default.removeItem(at: fileURL)
+                }
+                guard setUp(dimensions: dims, start: pts) else {
+                    failed = true
+                    return
+                }
             }
         }
         guard let writer, writer.status == .writing, let videoInput, let expected = dimensions,
@@ -93,9 +106,9 @@ final class TakeWriter {
 
     func appendAudio(_ sampleBuffer: CMSampleBuffer) {
         guard !failed else { return }
-        guard let writer else {
+        guard let writer, startPTS.isValid else {
             // Not started yet: remember the mic's format so the audio track matches it.
-            audioFormat = CMSampleBufferGetFormatDescription(sampleBuffer)
+            if self.writer == nil { audioFormat = CMSampleBufferGetFormatDescription(sampleBuffer) }
             return
         }
         guard writer.status == .writing, let audioInput, audioInput.isReadyForMoreMediaData else { return }
@@ -125,6 +138,24 @@ final class TakeWriter {
         queue.asyncAfter(deadline: .now() + wait) { [self] in close() }
     }
 
+    /// Builds the file, its encoders and starts them before the first frame arrives, so the take
+    /// can start on that frame with nothing left to set up. `dimensions` is the camera's frame
+    /// size; a first frame of another size is handled as before (set up then).
+    func prepare(dimensions dims: CMVideoDimensions, audioFormat format: CMFormatDescription?) {
+        guard writer == nil, !failed, !closed else { return }
+        if let format { audioFormat = format }
+        if !setUp(dimensions: dims, start: nil) {
+            writer?.cancelWriting()
+            writer = nil
+            videoInput = nil
+            audioInput = nil
+            dimensions = nil
+        }
+    }
+
+    /// Whether the take has its first frame (before that, a lost frame isn't the take's).
+    var hasStarted: Bool { startPTS.isValid }
+
     /// Whether this writer has finished (or is finishing) and takes no more frames.
     var isClosed: Bool { closed }
 
@@ -133,6 +164,13 @@ final class TakeWriter {
         closed = true
         let completion = self.completion ?? { _ in }
         self.completion = nil
+        if let writer, !startPTS.isValid {
+            // Prepared but no frame ever came: nothing was filmed.
+            writer.cancelWriting()
+            try? FileManager.default.removeItem(at: fileURL)
+            completion(Result(bytes: 0, duration: 0, ok: false, audioBuffers: 0, droppedFrames: droppedFrames))
+            return
+        }
         guard let writer, writer.status == .writing else {
             // The writer stopped by itself partway (it failed): what it wrote is still in the
             // file. Give its real size, so the take is kept and sent like one cut off by the
@@ -173,7 +211,8 @@ final class TakeWriter {
 
     // MARK: - Private
 
-    private func setUp(dimensions dims: CMVideoDimensions, start: CMTime) -> Bool {
+    /// `start` nil: everything is built and started, and the session starts at the first frame.
+    private func setUp(dimensions dims: CMVideoDimensions, start: CMTime?) -> Bool {
         guard let writer = try? AVAssetWriter(outputURL: fileURL, fileType: .mov) else { return false }
         writer.shouldOptimizeForNetworkUse = false
         // Crash-safe: Apple's docs say a fragmented QuickTime movie can be opened and played even
@@ -230,11 +269,13 @@ final class TakeWriter {
         }
 
         guard writer.startWriting() else { return false }
-        writer.startSession(atSourceTime: start) // the file's timeline starts at 0 here
         self.writer = writer
         self.videoInput = video
         self.dimensions = dims
-        self.startPTS = start
+        if let start {
+            writer.startSession(atSourceTime: start) // the file's timeline starts at 0 here
+            self.startPTS = start
+        }
         return true
     }
 }

@@ -520,21 +520,29 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         }
     }
 
-    /// Starts writing a take to `fileURL` on the phone. Its first frame is the first one the
-    /// camera takes from this moment on (plus `settle` seconds): frames taken earlier that are
-    /// still on their way through the camera queue, during the count, are left out.
-    func startTake(fileURL: URL, config: TakeWriter.Config, settle: Double = 0) {
-        let from = CMTimeAdd(CMClockGetTime(session.synchronizationClock ?? CMClockGetHostTimeClock()),
-                             CMTime(seconds: max(0, settle), preferredTimescale: 600))
+    /// Starts writing a take to `fileURL` on the phone. The file and its encoders are built and
+    /// started first, then the take's first frame is the first one the camera takes from that
+    /// moment on (plus `settle` seconds). `ready` runs (on the capture queue) once the file is
+    /// ready and frames from then on go into it.
+    func startTake(fileURL: URL, config: TakeWriter.Config, settle: Double = 0, ready: (() -> Void)? = nil) {
         captureQueue.async { [self] in
             let fresh = TakeWriter(fileURL: fileURL, config: config)
+            stateLock.lock(); let size = _frameSize; stateLock.unlock()
+            fresh.prepare(dimensions: CMVideoDimensions(width: Int32(size.width), height: Int32(size.height)),
+                          audioFormat: lastAudioFormat)
+            let from = CMTimeAdd(CMClockGetTime(session.synchronizationClock ?? CMClockGetHostTimeClock()),
+                                 CMTime(seconds: max(0, settle), preferredTimescale: 600))
             // Never before the end of the take before, which may still be finishing.
-            fresh.notBefore = from.isValid && (!lastStop.isValid || CMTimeCompare(from, lastStop) > 0) ? from : lastStop
+            fresh.notBefore = !lastStop.isValid || CMTimeCompare(from, lastStop) > 0 ? from : lastStop
             takeDrops = 0
             fresh.onDrop = { [weak self] in self?.frameLost() }
             writer = fresh
+            ready?()
         }
     }
+
+    /// The microphone's format, from the latest audio (capture queue only).
+    private var lastAudioFormat: CMFormatDescription?
 
     /// Ends the take at this moment on the camera's clock: frames from before it that are still
     /// on their way are written, nothing after it. Calls back on a background thread once the
@@ -595,7 +603,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
     func captureOutput(_ output: AVCaptureOutput, didDrop sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         // Only picture frames lost while a take is being written count.
-        guard output === videoOutput, writer != nil else { return }
+        guard output === videoOutput, writer?.hasStarted == true else { return }
         frameLost()
     }
 
@@ -615,6 +623,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             writer?.appendVideo(sampleBuffer)
             frameHandler?(sampleBuffer, Self.orientation(for: angle))
         } else {
+            lastAudioFormat = CMSampleBufferGetFormatDescription(sampleBuffer) ?? lastAudioFormat
             for old in finishing { old.appendAudio(sampleBuffer) }
             writer?.appendAudio(sampleBuffer)
             audioHandler?(sampleBuffer)

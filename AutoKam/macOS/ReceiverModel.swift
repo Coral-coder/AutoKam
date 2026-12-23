@@ -103,9 +103,6 @@ final class ReceiverModel: ObservableObject {
     /// How product photos (standard, SDR pictures) go into an HDR rough cut: converted to HDR
     /// by Final Cut (the default), or left as they are.
     @Published var photoHDR: FinalCut.PhotoHDR { didSet { UserDefaults.standard.set(photoHDR.rawValue, forKey: "photoHDR") } }
-    /// The rough cut starts each take 1 second before its first words (the files are never
-    /// cut). On unless she turns it off.
-    @Published var startAtWords: Bool { didSet { UserDefaults.standard.set(startAtWords, forKey: "startAtWords") } }
     /// Where the product photo and the ingredients go in the picture (0-1, from the top left),
     /// drawn in Settings > Final Cut. The whole photo and the whole list always fit inside.
     @Published var photoBox: CGRect { didSet { Self.saveBox(photoBox, "photoBox") } }
@@ -257,7 +254,6 @@ final class ReceiverModel: ObservableObject {
         writeCaptionFiles = defaults.object(forKey: "writeCaptionFiles") as? Bool ?? false
         chapterMarkers = defaults.object(forKey: "chapterMarkers") as? Bool ?? false
         photoHDR = FinalCut.PhotoHDR(rawValue: defaults.string(forKey: "photoHDR") ?? "") ?? .standard
-        startAtWords = defaults.object(forKey: "startAtWords") as? Bool ?? true
         photoBox = Self.loadBox("photoBox")
         ingredientsBox = Self.loadBox("ingredientsBox")
         // Dec 2026: chapter markers and .srt caption files off on every Mac once, also where
@@ -476,18 +472,9 @@ final class ReceiverModel: ObservableObject {
             guard !points.isEmpty else { result.append([clip]); continue }
             for piece in splitParts(clip, at: points, segment: 0) { result.append([piece]) }
         }
-        return startAtWords ? result.map { $0.map(Self.startedAtWords) } : result
-    }
-
-    /// The clip starting 1 second before its first words, when it starts the take (not a later
-    /// part) and has words. No words, or words within the first second: as it is.
-    private static func startedAtWords(_ clip: FinalCut.Clip) -> FinalCut.Clip {
-        guard clip.from == nil, let first = clip.captions.map(\.start).min() else { return clip }
-        let start = first - 1
-        guard start > 0.05, start < (clip.to ?? .infinity) - 1 else { return clip }
-        var trimmed = clip
-        trimmed.headTrim = start
-        return trimmed
+        // Her rule (Dec 23): nothing trims a take's start by speech. Each take starts at the top
+        // of its file, which is the moment the count ended.
+        return result
     }
 
     /// "Chapters and ad breaks.txt" in the session folder: the rough cut's chapter and ad-break
@@ -1355,7 +1342,7 @@ final class ReceiverModel: ObservableObject {
         let states = takes.filter { changed.contains($0.id) }
             .map { $0.id.uuidString + ":" + String(sentState($0).hashValue) }.sorted()
         return session + "|" + states.joined(separator: ",") + (busy ? "|busy" : "")
-            + (chapterMarkers ? "|ch" : "") + "|" + photoHDR.rawValue + (startAtWords ? "|words" : "") + "|\(photoBox)|\(ingredientsBox)"
+            + (chapterMarkers ? "|ch" : "") + "|" + photoHDR.rawValue + "|\(photoBox)|\(ingredientsBox)"
     }
 
     /// On the main thread, like everything else that reads the takes; only the reading of the
