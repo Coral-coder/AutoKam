@@ -14,6 +14,9 @@ enum Transcriber {
         var start: Double // seconds into the take
         var end: Double
         var text: String
+        /// Each word of the line and when it's said, as the speech engine gave them. nil: a
+        /// take listened to before these were kept (only the line's start is known).
+        var words: [Word]? = nil
     }
 
     enum Engine: String, CaseIterable, Identifiable {
@@ -28,7 +31,7 @@ enum Transcriber {
     }
 
     /// A word (or short token) and its timing.
-    struct Word {
+    struct Word: Codable, Hashable {
         var text: String
         var start: Double
         var end: Double
@@ -92,11 +95,13 @@ enum Transcriber {
     static func lines(from words: [Word]) -> [Line] {
         var result: [Line] = []
         var current: [String] = []
+        var timed: [Word] = []
         var start = 0.0, end = 0.0
         func flush() {
             guard !current.isEmpty else { return }
-            result.append(Line(start: start, end: max(end, start + 0.5), text: current.joined(separator: " ")))
+            result.append(Line(start: start, end: max(end, start + 0.5), text: current.joined(separator: " "), words: timed))
             current = []
+            timed = []
         }
         for word in words {
             let text = word.text.trimmingCharacters(in: .whitespaces)
@@ -107,6 +112,7 @@ enum Transcriber {
             }
             if current.isEmpty { start = word.start }
             current.append(text)
+            timed.append(Word(text: text, start: word.start, end: word.end))
             end = word.end
             if let last = text.last, ".?!".contains(last) { flush() }
         }

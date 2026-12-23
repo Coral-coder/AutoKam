@@ -805,6 +805,95 @@ final class ReceiverModel: ObservableObject {
     @Published private(set) var photoWindowRequest = 0
     /// The take shown in the Preview window.
     @Published var previewTake: UUID?
+    /// Her picture library (Dec 23): kept on disk, carried to every video.
+    @Published private(set) var library: [LibraryPicture] = {
+        guard let data = UserDefaults.standard.data(forKey: "pictureLibrary"),
+              let saved = try? JSONDecoder().decode([LibraryPicture].self, from: data) else { return [] }
+        return saved
+    }()
+
+    private func saveLibrary() {
+        if let data = try? JSONEncoder().encode(library) { UserDefaults.standard.set(data, forKey: "pictureLibrary") }
+    }
+
+    /// The library's folder, inside the app's own storage.
+    private static var libraryFolder: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return base.appendingPathComponent("Picture Library", isDirectory: true)
+    }
+
+    /// Saves one of a session's pictures to the library with her keywords (the picture's name
+    /// is one). Its ingredients go with it. The session's picture becomes the library's.
+    @discardableResult
+    func saveToLibrary(_ photoID: UUID, keywords: [String]) -> UUID? {
+        guard let i = heldIndex(photoID) else { return nil }
+        let photo = heldPhotos[i]
+        if let id = photo.libraryID, let j = library.firstIndex(where: { $0.id == id }) {
+            library[j].keywords = Self.cleanKeywords(keywords)
+            saveLibrary()
+            return id
+        }
+        try? FileManager.default.createDirectory(at: Self.libraryFolder, withIntermediateDirectories: true)
+        let source = URL(fileURLWithPath: photo.path)
+        let copy = Self.uniqueURL(in: Self.libraryFolder, name: source.deletingPathExtension().lastPathComponent,
+                                  ext: source.pathExtension.lowercased())
+        guard (try? FileManager.default.copyItem(at: source, to: copy)) != nil else { return nil }
+        let item = LibraryPicture(path: copy.path, name: photo.name, keywords: Self.cleanKeywords(keywords),
+                                  ingredients: photo.ingredients, ingredientsSource: photo.ingredientsSource,
+                                  upc: photo.upc, isCard: photo.isCard)
+        library.append(item)
+        saveLibrary()
+        heldPhotos[i].libraryID = item.id
+        heldPhotos[i].keywords = item.keywords.filter { $0 != photo.name }
+        saveHeldPhotos()
+        matchHeldPhotos()
+        return item.id
+    }
+
+    /// Takes a picture out of the library (videos that already have it keep their copy).
+    func removeFromLibrary(_ id: UUID) {
+        guard let j = library.firstIndex(where: { $0.id == id }) else { return }
+        let item = library.remove(at: j)
+        try? FileManager.default.removeItem(atPath: item.path)
+        saveLibrary()
+    }
+
+    private static func cleanKeywords(_ words: [String]) -> [String] {
+        var seen: [String] = []
+        for word in words.map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) }) where !word.isEmpty && !seen.contains(word) {
+            seen.append(word)
+        }
+        return seen
+    }
+
+    /// A library picture joins a session's photos (a copy in its Product Photos folder) once
+    /// one of its keywords is said in one of the session's takes, so the grid and the send
+    /// pop-up only show the ones that come up. Not where she took it out.
+    private func bringInLibrary() {
+        guard !library.isEmpty else { return }
+        let sessions = Set(takes.filter { $0.saved && $0.info.damaged != true }.map(\.info.session))
+        var added = false
+        for item in library {
+            for session in sessions where !item.removedFrom.contains(session)
+                && !heldPhotos.contains(where: { $0.libraryID == item.id && $0.session == session }) {
+                let said = takes.contains { $0.info.session == session && $0.saved && $0.info.damaged != true
+                    && !Self.saidTimes(item.triggers, in: $0).isEmpty }
+                guard said, let copied = copyHeldPhoto(URL(fileURLWithPath: item.path), session: session) else { continue }
+                var photo = HeldPhoto(session: session, path: copied.path, fileName: item.name, name: item.name,
+                                      words: Array(ProductFinder.photoWords(item.name)))
+                photo.found = .typed
+                photo.libraryID = item.id
+                photo.keywords = item.keywords.filter { $0 != item.name }
+                photo.ingredients = item.ingredients
+                photo.ingredientsSource = item.ingredientsSource
+                photo.upc = item.upc
+                photo.isCard = item.isCard
+                heldPhotos.append(photo)
+                added = true
+            }
+        }
+        if added { saveHeldPhotos() }
+    }
 
     private func saveHeldPhotos() {
         if let data = try? JSONEncoder().encode(heldPhotos) { UserDefaults.standard.set(data, forKey: "heldPhotos") }
@@ -973,7 +1062,7 @@ final class ReceiverModel: ObservableObject {
         takes.filter { $0.info.session == photo.session && $0.saved && $0.info.damaged != true
             && !photo.notOn.contains($0.id) }
             .sorted { $0.info.createdAt < $1.info.createdAt }
-            .flatMap { take in Self.nameSaidTimes(photo.name, in: take).map { HeldPhoto.Spot(take: take.id, at: $0) } }
+            .flatMap { take in Self.saidTimes(photo.triggers, in: take).map { HeldPhoto.Spot(take: take.id, at: $0) } }
     }
 
     /// Her checkbox in Photos for one place its name is said.
@@ -1106,9 +1195,11 @@ final class ReceiverModel: ObservableObject {
         guard !name.isEmpty else { return }
         if name == heldPhotos[i].name && (!confirm || heldPhotos[i].found == .typed) { return }
         if name != heldPhotos[i].name {
-            // A new trigger: where it goes is worked out again from the new name.
+            // A new trigger: where it goes is worked out again from the new name (only the
+            // new name: a library picture's keywords stop counting in this session).
             heldPhotos[i].picks = nil
             heldPhotos[i].unpicked = nil
+            heldPhotos[i].keywords = nil
         }
         heldPhotos[i].name = name
         heldPhotos[i].found = .typed
@@ -1140,6 +1231,11 @@ final class ReceiverModel: ObservableObject {
     func removeHeld(_ id: UUID) {
         guard let i = heldIndex(id) else { return }
         let photo = heldPhotos.remove(at: i)
+        if let id = photo.libraryID, let j = library.firstIndex(where: { $0.id == id }),
+           !library[j].removedFrom.contains(photo.session) {
+            library[j].removedFrom.append(photo.session)
+            saveLibrary()
+        }
         for take in photo.takes {
             if let j = index(take), takes[j].photoPath == photo.path { takes[j].photoPath = nil }
             syncPhotoPath(take)
@@ -1158,6 +1254,7 @@ final class ReceiverModel: ObservableObject {
     /// in one), nothing goes by itself: she checks the places in Photos. Her picks stay when new
     /// takes arrive; a new place comes in unchecked. A new name starts this over.
     private func matchHeldPhotos() {
+        bringInLibrary()
         var placed = false
         var dirty = false
         for i in heldPhotos.indices where heldPhotos[i].found != .looking {
@@ -1216,19 +1313,27 @@ final class ReceiverModel: ObservableObject {
     }
 
     /// Her rule (Dec 23): a picture's name is its trigger. Where its name, as it stands, is
-    /// first said in the take, word for word: the start of the caption line it's said in. nil:
+    /// first said in the take, word for word: the moment its first word is said (takes heard
+    /// before word times were kept: the start of the caption line it's said in). nil:
     /// not said (or the take has no words yet). An earlier name, or other words read off the
     /// picture, never count.
     static func nameSaid(_ name: String, in take: ReceivedTake) -> Double? {
         nameSaidTimes(name, in: take).first
     }
 
-    /// Every place it's said in the take (one per caption line).
+    /// Every place it's said in the take.
     static func nameSaidTimes(_ name: String, in take: ReceivedTake) -> [Double] {
         let wanted = spokenWords(name)
         guard !wanted.isEmpty, let lines = take.captions, !lines.isEmpty else { return [] }
         var heard: [(word: String, at: Double)] = []
-        for line in lines { for word in spokenWords(line.text) { heard.append((word, line.start)) } }
+        for line in lines {
+            if let words = line.words, !words.isEmpty {
+                // Her ask (Dec 23): where the word itself is said.
+                for word in words { for part in spokenWords(word.text) { heard.append((part, word.start)) } }
+            } else {
+                for word in spokenWords(line.text) { heard.append((word, line.start)) }
+            }
+        }
         guard heard.count >= wanted.count else { return [] }
         var times: [Double] = []
         for i in 0...(heard.count - wanted.count)
@@ -1248,12 +1353,17 @@ final class ReceiverModel: ObservableObject {
     }
 
     private static func mention(of photo: HeldPhoto, in take: ReceivedTake) -> Double? {
-        nameSaid(photo.name, in: take)
+        saidTimes(photo.triggers, in: take).first
+    }
+
+    /// Every place any of these is said in the take, in time order.
+    static func saidTimes(_ triggers: [String], in take: ReceivedTake) -> [Double] {
+        Array(Set(triggers.flatMap { nameSaidTimes($0, in: take) })).sorted()
     }
 
     /// Where the picture pops in on the take: the places picked there (none: it doesn't show).
     func shownTimes(of photo: HeldPhoto, on take: ReceivedTake) -> [Double] {
-        Self.nameSaidTimes(photo.name, in: take).filter { (photo.picks ?? []).contains(HeldPhoto.Spot(take: take.id, at: $0)) }
+        Self.saidTimes(photo.triggers, in: take).filter { (photo.picks ?? []).contains(HeldPhoto.Spot(take: take.id, at: $0)) }
     }
 
     /// The pictures on the take that don't show on it (name not said there, or not picked there).

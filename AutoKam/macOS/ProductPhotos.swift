@@ -53,7 +53,8 @@ struct HeldPhoto: Codable, Identifiable, Hashable {
     /// Takes the app put it on because its name is said there. Checked again each time its
     /// name changes. nil: none (saved before these existed).
     var auto: [UUID]? = nil
-    /// A place its name is said: the take, and the start of the caption line it's said in.
+    /// A place its name is said: the take, and when the word is said (the caption line's start
+    /// for takes heard before word times were kept).
     struct Spot: Codable, Hashable {
         var take: UUID
         var at: Double
@@ -63,6 +64,16 @@ struct HeldPhoto: Codable, Identifiable, Hashable {
     var picks: [Spot]? = nil
     /// Places she unchecked: not picked again by themselves.
     var unpicked: [Spot]? = nil
+    /// The library picture this one came from (her ask, Dec 23: pictures that carry from video
+    /// to video). nil: dropped into this session.
+    var libraryID: UUID? = nil
+    /// More words that trigger it besides its name (a library picture's keywords). Dropped
+    /// when she renames it in this session: then only the new name counts.
+    var keywords: [String]? = nil
+
+    /// What she says that makes it pop in: its name, and any keywords.
+    var triggers: [String] { [name] + (keywords ?? []) }
+
     /// A finished card: the ingredients are printed on the picture (and were read off it). It
     /// goes into the video as it is, with no second list beside it. nil: not read yet.
     var isCard: Bool? = nil
@@ -77,6 +88,25 @@ struct HeldPhoto: Codable, Identifiable, Hashable {
         if source == "the photo" { return "printed on the photo" }
         return URL(string: source)?.host.map { $0.hasPrefix("www.") ? String($0.dropFirst(4)) : $0 } ?? source
     }
+}
+
+/// Her ask (Dec 23): a picture saved once with its keywords, there in every video by itself.
+/// It joins a session's photos only once one of its keywords is said in one of its takes.
+struct LibraryPicture: Codable, Identifiable, Hashable {
+    var id = UUID()
+    /// The library's own copy of the picture.
+    var path: String
+    var name: String
+    /// Typed by her; the name is one of them too (see triggers).
+    var keywords: [String] = []
+    var ingredients: String? = nil
+    var ingredientsSource: String? = nil
+    var upc: String? = nil
+    var isCard: Bool? = nil
+    /// Sessions she took it out of: it isn't brought back there by itself.
+    var removedFrom: [String] = []
+
+    var triggers: [String] { [name] + keywords.filter { $0 != name } }
 }
 
 extension ProductFinder {
