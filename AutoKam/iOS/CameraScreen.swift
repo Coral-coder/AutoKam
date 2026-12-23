@@ -313,6 +313,7 @@ struct CameraScreen: View {
                     .foregroundStyle(.white)
             }
             cameraNoticeView
+            dropWarningView
         }
     }
 
@@ -375,7 +376,7 @@ struct CameraScreen: View {
         .frame(maxHeight: .infinity)
     }
 
-    /// A take lost 5 or more frames and was stopped. Nothing films until OK (here or on the Mac).
+    /// The take that just ended lost frames. Stays until OK (here or on the Mac) or the next take.
     private func dropAlertView(_ alert: CameraAppModel.DropAlert) -> some View {
         ZStack {
             Color.black.ignoresSafeArea()
@@ -385,7 +386,7 @@ struct CameraScreen: View {
                     .foregroundStyle(.yellow)
                 Text("Take \(alert.take) lost \(alert.frames) frames")
                     .font(.title2.weight(.bold))
-                Text("It was stopped and saved. Nothing films until you tap OK.")
+                Text("It was filmed to the end and saved.")
                     .font(.body)
                     .multilineTextAlignment(.center)
                 Button {
@@ -405,6 +406,18 @@ struct CameraScreen: View {
             .frame(maxWidth: 420)
             .background(Color(white: 0.12))
             .padding()
+        }
+    }
+
+    /// Lost frames while filming: the take keeps going, this says how many so far.
+    @ViewBuilder
+    private var dropWarningView: some View {
+        if let warning = model.dropWarning {
+            Label(warning, systemImage: "exclamationmark.triangle.fill")
+                .font(.footnote.weight(.semibold))
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .background(Color.yellow)
+                .foregroundStyle(.black)
         }
     }
 

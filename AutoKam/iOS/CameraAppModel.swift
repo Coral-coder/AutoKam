@@ -510,7 +510,8 @@ final class CameraAppModel: ObservableObject {
     private var pressureLevel = 0
     /// The hottest the phone got during the take being filmed (same scale as heatLevel).
     private var takeHeatPeak = 0
-    /// A take lost frames and was stopped: filming waits until she taps OK (here or on the Mac).
+    /// The take that just ended lost frames: shown until she taps OK (here or on the Mac) or
+    /// the next take starts. Filming isn't held up by it.
     @Published private(set) var dropAlert: DropAlert?
     struct DropAlert: Equatable {
         let take: Int
@@ -860,15 +861,10 @@ final class CameraAppModel: ObservableObject {
     /// `minimumCountIn` makes sure there's time to put a hand down after a gesture.
     func startTake(useCountdown: Bool = true, minimumCountIn: Int = 0) {
         guard phase == .idle, cameraReady else { return }
-        if dropAlert != nil {
-            showToast("Tap OK on the dropped-frames notice first", color: .orange)
-            return
-        }
         let seconds = useCountdown ? max(settings.countdown, minimumCountIn) : 0
         if seconds > 0 {
             phase = .countdown(seconds)
             beep()
-            if seconds == 1 { startLeadIn() }
             countdownTimer?.invalidate()
             countdownTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
                 self?.tick()
@@ -882,33 +878,10 @@ final class CameraAppModel: ObservableObject {
         countdownTimer?.invalidate()
         countdownTimer = nil
         if case .countdown = phase { phase = .idle }
-        // Filming had started for the lead-in: that file goes, and the Mac never heard of it.
-        if let lead = leadIn {
-            leadIn = nil
-            camera.cancelTake(fileURL: store.fileURL(for: lead.id))
-        }
     }
 
-    /// The take's file starts in the count-in's last second, just after its beep, so each take
-    /// opens with a short lead-in (the first frames settle there) instead of starting on the
-    /// first word. Only the file: the take itself (its number, the Mac's row) starts when the
-    /// count ends.
-    private var leadIn: (id: UUID, at: Date)?
-    /// When the count ended and the take began (the lead-in is before it), for the gesture
-    /// lockout at the start of a take.
+    /// When the count ended and the take began, for the gesture lockout at the start of a take.
     private var countEndedAt: Date?
-    /// How long after the last beep the file starts (the beep is 0.09 s), so the lead-in is
-    /// about 0.8 s.
-    private static let leadInSettle = 0.2
-
-    private func startLeadIn() {
-        guard leadIn == nil else { return }
-        let id = UUID()
-        let (angle, config) = takeConfig()
-        camera.setRotation(angle)
-        camera.startTake(fileURL: store.fileURL(for: id), config: config, settle: Self.leadInSettle)
-        leadIn = (id, Date().addingTimeInterval(Self.leadInSettle))
-    }
 
     /// The rotation and file settings for the next take.
     private func takeConfig() -> (angle: CGFloat, config: TakeWriter.Config) {
@@ -1142,31 +1115,34 @@ final class CameraAppModel: ObservableObject {
 
     // MARK: Dropped frames
 
-    /// Her rule: once a take has lost 5 frames, stop it (kept, not marked good) and film
-    /// nothing more until she says OK. `count` is the take's running total of lost frames.
+    /// Her rule (Dec 23): a take never stops for lost frames. While filming, a warning shows
+    /// how many it has lost so far (on the phone and the Mac); when the take ends, a notice
+    /// says how many it lost. `count` is the take's running total of lost frames.
     private func framesLost(_ count: Int) {
-        if var alert = dropAlert {
-            // More were lost on the way to the stop: show the full count.
-            if count > alert.frames { alert.frames = count; dropAlert = alert; sendStatus() }
-            return
-        }
-        guard count >= 5 else { return }
-        let number: Int
         switch phase {
         case .recording:
-            number = currentTake?.number ?? droppedTakeNumber
-            stopTake(good: false, quiet: true)
-        case .countdown:
-            // Lost at the very end of the take before (the next one is only counting in), or
-            // in the next take's lead-in.
-            number = leadIn == nil ? droppedTakeNumber : nextNumber
-            cancelCountdown()
-        case .idle:
-            number = droppedTakeNumber
+            takeDropsSoFar = count
+            sendStatus()
+        case .idle, .countdown:
+            // Lost at the very end of the take just stopped (still being finished).
+            if var alert = dropAlert {
+                if count > alert.frames { alert.frames = count; dropAlert = alert; sendStatus() }
+            } else if count > takeDropsAtStop {
+                dropAlert = DropAlert(take: droppedTakeNumber, frames: count)
+                sendStatus()
+            }
         }
-        dropAlert = DropAlert(take: number, frames: count)
-        beeper.play(.hot, volume: max(settings.beepVolume, 0.6))
-        sendStatus()
+    }
+
+    /// Frames the take being filmed has lost so far (0 when it's lost none).
+    @Published private(set) var takeDropsSoFar = 0
+    /// What the take just stopped had lost when it stopped.
+    private var takeDropsAtStop = 0
+
+    /// The warning while filming, nil when nothing's been lost.
+    var dropWarning: String? {
+        guard phase == .recording, takeDropsSoFar > 0 else { return nil }
+        return "Lost \(takeDropsSoFar) frame\(takeDropsSoFar == 1 ? "" : "s") so far. Still filming."
     }
 
     /// OK on the dropped-frames notice (the phone's button or the Mac's).
@@ -1357,6 +1333,13 @@ final class CameraAppModel: ObservableObject {
         }
         let started = recordingStart
         phase = .idle
+        // Lost frames: the notice comes up now, with how many (the alert tone plays below).
+        takeDropsAtStop = takeDropsSoFar
+        if takeDropsSoFar > 0 {
+            dropAlert = DropAlert(take: take.number, frames: takeDropsSoFar)
+            if takeHeatPeak < 2 { beeper.play(.hot, volume: max(settings.beepVolume, 0.6)) }
+        }
+        takeDropsSoFar = 0
         // The phone got hot (iOS's "serious" or worse) at some point in this take: the alert tone.
         if takeHeatPeak >= 2 {
             beeper.play(.hot, volume: max(settings.beepVolume, 0.6))
@@ -1806,16 +1789,15 @@ final class CameraAppModel: ObservableObject {
         } else {
             phase = .countdown(n - 1)
             beep()
-            if n - 1 == 1 { startLeadIn() }
         }
     }
 
     private func beginRecording() {
         droppedTakeNumber = nextNumber
         takeHeatPeak = heatLevel
-        let lead = leadIn
-        leadIn = nil
-        var info = TakeInfo(id: lead?.id ?? UUID(), number: nextNumber, session: sessionName, createdAt: Date(),
+        takeDropsSoFar = 0
+        dropAlert = nil
+        var info = TakeInfo(id: UUID(), number: nextNumber, session: sessionName, createdAt: Date(),
                             finished: false, totalBytes: 0, duration: 0, good: false, trimEnd: nil,
                             segment: segment, segmentTake: segmentTake)
         // The gesture box in the recorded (unmirrored) picture, for placing titles in the edit.
@@ -1832,12 +1814,11 @@ final class CameraAppModel: ObservableObject {
 
         filmingGate.paused = !settings.sendWhileFilming
         pausedLiveSent = 0
-        if lead == nil {
-            // No count-in (or a count of 0): the file starts now.
-            let (angle, config) = takeConfig()
-            camera.setRotation(angle)
-            camera.startTake(fileURL: store.fileURL(for: info.id), config: config)
-        }
+        // Her rule: nothing is filmed during the count. The file starts here, when the count
+        // ends: its first frame is the first one the camera takes from this moment on.
+        let (angle, config) = takeConfig()
+        camera.setRotation(angle)
+        camera.startTake(fileURL: store.fileURL(for: info.id), config: config)
         startLiveSend(info.id)
         // Less for the phone to do while filming: live view at 5 a second, no level line,
         // and the sound meter 4 times a second.
@@ -1855,7 +1836,7 @@ final class CameraAppModel: ObservableObject {
         startMeter(every: 0.25)
         // When the file started: times into the take (her stop sign, the Mac's voice
         // commands) are counted from the file's first frame.
-        recordingStart = lead?.at ?? Date()
+        recordingStart = Date()
         countEndedAt = Date()
         meter.resetSilenceTimer()
         soundCheckFrom = meter.lastSoundAt
@@ -2653,7 +2634,7 @@ final class CameraAppModel: ObservableObject {
             battery: level >= 0 ? Double(level) : nil,
             micName: meter.micName,
             micExternal: meter.isExternal,
-            warning: audioWarning ?? cameraNotice,
+            warning: dropWarning ?? audioWarning ?? cameraNotice,
             segment: segment,
             segmentTake: currentTake?.segmentTake ?? segmentTake,
             lastGesture: lastGestureForMac?.0.rawValue,

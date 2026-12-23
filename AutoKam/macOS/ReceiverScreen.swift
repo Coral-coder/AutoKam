@@ -210,7 +210,7 @@ private struct PhonePane: View {
 
             if let frames = model.phoneStatus?.framesDropped {
                 HStack {
-                    Label("The last take lost \(frames) frames and was stopped. Nothing films until you OK it.",
+                    Label("The last take lost \(frames) frame\(frames == 1 ? "" : "s"). It was filmed to the end and saved.",
                           systemImage: "exclamationmark.triangle.fill")
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer()

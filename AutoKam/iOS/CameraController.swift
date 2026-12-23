@@ -520,13 +520,12 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         }
     }
 
-    /// Starts writing a take to `fileURL` on the phone. `settle`: seconds from now before the
-    /// first frame is taken (the count-in's last beep stays out of the take).
+    /// Starts writing a take to `fileURL` on the phone. Its first frame is the first one the
+    /// camera takes from this moment on (plus `settle` seconds): frames taken earlier that are
+    /// still on their way through the camera queue, during the count, are left out.
     func startTake(fileURL: URL, config: TakeWriter.Config, settle: Double = 0) {
-        let from = settle > 0
-            ? CMTimeAdd(CMClockGetTime(session.synchronizationClock ?? CMClockGetHostTimeClock()),
-                        CMTime(seconds: settle, preferredTimescale: 600))
-            : CMTime.invalid
+        let from = CMTimeAdd(CMClockGetTime(session.synchronizationClock ?? CMClockGetHostTimeClock()),
+                             CMTime(seconds: max(0, settle), preferredTimescale: 600))
         captureQueue.async { [self] in
             let fresh = TakeWriter(fileURL: fileURL, config: config)
             // Never before the end of the take before, which may still be finishing.
