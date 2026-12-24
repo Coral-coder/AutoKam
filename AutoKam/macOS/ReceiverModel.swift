@@ -1064,10 +1064,19 @@ final class ReceiverModel: ObservableObject {
     }
 
     /// Every place the picture's name, as it stands, is said in the session's takes, in order.
+    /// Her rule (Dec 24, "Use the take I kept"): of a segment's tries, only the one she kept
+    /// counts, so retakes saying the same name never make her pick. With none kept yet, the
+    /// segment's latest try counts, the same try the rough cut uses.
     func places(for photo: HeldPhoto) -> [HeldPhoto.Spot] {
-        takes.filter { $0.info.session == photo.session && $0.saved && $0.info.damaged != true
-            && !photo.notOn.contains($0.id) }
+        let session = takes.filter { $0.info.session == photo.session && $0.saved && $0.info.damaged != true }
             .sorted { $0.info.createdAt < $1.info.createdAt }
+        var bySegment: [Int: [ReceivedTake]] = [:]
+        for take in session { if let segment = take.info.segment { bySegment[segment, default: []].append(take) } }
+        let counted = session.filter { take in
+            guard let segment = take.info.segment, let tries = bySegment[segment], tries.count > 1 else { return true }
+            return (tries.last(where: { $0.info.good }) ?? tries.last)?.id == take.id
+        }
+        return counted.filter { !photo.notOn.contains($0.id) }
             .flatMap { take in Self.saidTimes(photo.triggers, in: take).map { HeldPhoto.Spot(take: take.id, at: $0) } }
     }
 
@@ -1794,6 +1803,8 @@ final class ReceiverModel: ObservableObject {
         // or its next try of that segment gets the same number (phones away now hear it when
         // they connect).
         broadcast(.takeSegment(id: take.id, segment: segment, segmentTake: next))
+        // A moved try changes which tries share a segment, so where pictures go is checked again.
+        matchHeldPhotos()
         fcpStatus = "\(takes[i].info.displayName) is now in segment \(segment). The rough cut follows it on the next send."
     }
 
@@ -2395,6 +2406,8 @@ final class ReceiverModel: ObservableObject {
     }
 
     private func applyGood(_ id: UUID) {
+        // Which try of a segment counts for its pictures follows the keep mark (her rule, Dec 24).
+        matchHeldPhotos()
         guard let i = index(id), takes[i].saved, let finalPath = takes[i].finalPath, !filingGood.contains(id) else { return }
         let take = takes[i]
         if take.info.good, take.goodPath == nil {
