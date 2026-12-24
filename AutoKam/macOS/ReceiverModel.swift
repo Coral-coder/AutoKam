@@ -856,6 +856,85 @@ final class ReceiverModel: ObservableObject {
         return item.id
     }
 
+    /// Her library window (Dec 24): pictures dropped there go into the library. Each is read
+    /// the same way as one dropped into Photos (barcode, label, card), and its ingredients are
+    /// looked up when its product is named. Not identified: its name is the file's name.
+    func addToLibrary(_ urls: [URL]) {
+        try? FileManager.default.createDirectory(at: Self.libraryFolder, withIntermediateDirectories: true)
+        let pictures = urls.filter { ProductCard.isPicture($0) }
+        let refused = urls.filter { !pictures.contains($0) }.map(\.lastPathComponent)
+        if !refused.isEmpty { libraryNote = "This Mac can't open \(refused.joined(separator: ", ")) as a picture." }
+        for url in pictures {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            let copy = Self.uniqueURL(in: Self.libraryFolder, name: url.deletingPathExtension().lastPathComponent,
+                                      ext: url.pathExtension.lowercased())
+            guard (try? FileManager.default.copyItem(at: url, to: copy)) != nil else {
+                libraryNote = "Couldn't copy \(url.lastPathComponent) into the library."
+                continue
+            }
+            let item = LibraryPicture(path: copy.path, name: url.deletingPathExtension().lastPathComponent)
+            library.append(item)
+            saveLibrary()
+            identifyLibrary(item.id)
+        }
+    }
+
+    /// Ids of library pictures still being read or looked up.
+    @Published private(set) var libraryReading: Set<UUID> = []
+    @Published var libraryNote: String?
+
+    private func identifyLibrary(_ id: UUID) {
+        guard let item = library.first(where: { $0.id == id }) else { return }
+        libraryReading.insert(id)
+        let url = URL(fileURLWithPath: item.path)
+        let domains = shopDomains
+        Task {
+            let result = await ProductFinder.identifyPhoto(url)
+            var list = result.ingredients
+            var source = result.source
+            if let name = result.name, list == nil || list?.isEmpty == true, !result.isCard,
+               let info = await ProductFinder.lookUp(name, domains: domains, keys: SearchKeys.load()) {
+                let found = info.ingredients.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !found.isEmpty { list = found; source = info.source }
+            }
+            await MainActor.run {
+                self.libraryReading.remove(id)
+                guard let j = self.library.firstIndex(where: { $0.id == id }) else { return }
+                // A name she typed while it was being read stays.
+                if let name = result.name, self.library[j].name == item.name { self.library[j].name = name }
+                if self.library[j].ingredients == nil, let list, !list.isEmpty {
+                    self.library[j].ingredients = list
+                    self.library[j].ingredientsSource = source
+                }
+                self.library[j].upc = result.upc ?? self.library[j].upc
+                self.library[j].isCard = result.isCard
+                self.saveLibrary()
+                self.matchHeldPhotos()
+            }
+        }
+    }
+
+    /// Her name for a library picture (one of its triggers). Videos that already have it keep
+    /// theirs; new videos get this one.
+    func renameLibrary(_ id: UUID, to text: String) {
+        let name = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, let j = library.firstIndex(where: { $0.id == id }), library[j].name != name else { return }
+        library[j].name = name
+        saveLibrary()
+        matchHeldPhotos()
+    }
+
+    /// Her keywords for a library picture, typed with commas between them.
+    func setLibraryKeywords(_ id: UUID, to text: String) {
+        guard let j = library.firstIndex(where: { $0.id == id }) else { return }
+        let words = Self.cleanKeywords(text.components(separatedBy: ","))
+        guard words != library[j].keywords else { return }
+        library[j].keywords = words
+        saveLibrary()
+        matchHeldPhotos()
+    }
+
     /// Takes a picture out of the library (videos that already have it keep their copy).
     func removeFromLibrary(_ id: UUID) {
         guard let j = library.firstIndex(where: { $0.id == id }) else { return }

@@ -7,6 +7,7 @@ import ImageIO
 /// wasn't), where its ingredients came from, and which take it's on. Names can be changed.
 struct PhotoGridView: View {
     @ObservedObject var model: ReceiverModel
+    @Environment(\.openWindow) private var openWindow
     @AppStorage("photoGridSize") private var size = 200.0
     @State private var targeted = false
     @State private var pinchFrom: Double?
@@ -18,6 +19,8 @@ struct PhotoGridView: View {
                 Text("Photos for \(model.sessionName)").font(.headline)
                 Text("\(photos.count)").foregroundStyle(.secondary)
                 Spacer()
+                Button("Library") { openWindow(id: "library") }
+                    .help("Your picture library: pictures that carry from video to video")
                 Image(systemName: "photo").imageScale(.small)
                 Slider(value: $size, in: 110...480).frame(width: 180)
                 Image(systemName: "photo").imageScale(.large)
@@ -79,6 +82,8 @@ private struct PhotoCell: View {
     @State private var showIngredients = false
     @State private var ingredientsDraft = ""
     @State private var showClips = false
+    @State private var showSave = false
+    @State private var keywordsDraft = ""
     @FocusState private var naming: Bool
 
     var body: some View {
@@ -109,6 +114,7 @@ private struct PhotoCell: View {
             identity
             ingredients
             clipChecks
+            librarySave
         }
         .frame(width: size, alignment: .leading)
         .onAppear { draft = photo.name }
@@ -228,11 +234,158 @@ private struct PhotoCell: View {
         }
     }
 
+    /// Her ask (Dec 24): save this picture to the library, with her keywords.
+    @ViewBuilder private var librarySave: some View {
+        let item = photo.libraryID.flatMap { id in model.library.first { $0.id == id } }
+        Button(item == nil ? "Save to Library…" : "In Library: keywords…") {
+            keywordsDraft = (item?.keywords ?? [photo.name]).joined(separator: ", ")
+            showSave = true
+        }
+        .buttonStyle(.link).font(.caption)
+        .help("Saved pictures are in every video and pop in where a keyword is said")
+        .popover(isPresented: $showSave) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(item == nil ? "Save \(photo.name) to the library" : "\(photo.name) in the library").font(.headline)
+                Text("Keywords, with commas between them. Any of them said in a video makes it pop in.")
+                    .font(.caption).foregroundStyle(.secondary)
+                TextField("Keywords", text: $keywordsDraft)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 320)
+                HStack {
+                    Spacer()
+                    Button("Cancel") { showSave = false }
+                    Button(item == nil ? "Save" : "Save Keywords") {
+                        model.saveToLibrary(photo.id, keywords: keywordsDraft.components(separatedBy: ","))
+                        showSave = false
+                    }
+                    .keyboardShortcut(.defaultAction)
+                }
+            }
+            .padding()
+        }
+    }
+
     /// The clip (segment and take) and the time its name is said in it.
     private func label(for spot: HeldPhoto.Spot) -> String {
         let name = model.takes.first { $0.id == spot.take }?.info.displayName ?? "A clip"
         let seconds = Int(spot.at.rounded(.down))
         return "\(name) at \(seconds / 60):\(String(format: "%02d", seconds % 60))"
+    }
+}
+
+/// Her picture library (Dec 24): pictures that carry from video to video, each with its name
+/// and keywords. Drop pictures here to add them. A picture joins a video's Photos once one of
+/// its keywords is said there.
+struct LibraryView: View {
+    @ObservedObject var model: ReceiverModel
+    @AppStorage("photoGridSize") private var size = 200.0
+    @State private var targeted = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Text("Picture Library").font(.headline)
+                Text("\(model.library.count)").foregroundStyle(.secondary)
+                Spacer()
+                if let note = model.libraryNote {
+                    Text(note).font(.caption).foregroundStyle(.orange).lineLimit(2)
+                }
+            }
+            .padding(12)
+            Divider()
+            if model.library.isEmpty {
+                VStack(spacing: 8) {
+                    Spacer()
+                    Image(systemName: "books.vertical").font(.system(size: 40))
+                    Text("Drop pictures here").font(.headline)
+                    Text("Or use Save to Library on a picture in Photos. Each one is in every video and pops in where one of its keywords is said.")
+                        .multilineTextAlignment(.center)
+                    Spacer()
+                }
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity)
+                .padding()
+            } else {
+                ScrollView {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: size), spacing: 14, alignment: .top)], spacing: 14) {
+                        ForEach(model.library) { item in
+                            LibraryCell(model: model, item: item, size: size)
+                        }
+                    }
+                    .padding(14)
+                }
+            }
+        }
+        .frame(minWidth: 420, minHeight: 320)
+        .dropDestination(for: URL.self) { urls, _ in
+            model.addToLibrary(urls)
+            return true
+        } isTargeted: { targeted = $0 }
+        .overlay {
+            if targeted {
+                RoundedRectangle(cornerRadius: 10)
+                    .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 3, dash: [8, 6]))
+                    .padding(4)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+}
+
+private struct LibraryCell: View {
+    @ObservedObject var model: ReceiverModel
+    let item: LibraryPicture
+    let size: Double
+    @State private var name = ""
+    @State private var keywords = ""
+    @FocusState private var naming: Bool
+    @FocusState private var typingKeywords: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ZStack(alignment: .topTrailing) {
+                Thumbnail(path: item.path, size: size)
+                    .frame(width: size, height: size)
+                    .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                Button {
+                    model.removeFromLibrary(item.id)
+                } label: {
+                    Image(systemName: "xmark.circle.fill").font(.title3).symbolRenderingMode(.palette)
+                        .foregroundStyle(.white, .black.opacity(0.55))
+                }
+                .buttonStyle(.plain)
+                .padding(6)
+                .help("Take it out of the library (videos that already have it keep it)")
+            }
+            TextField("Name", text: $name)
+                .textFieldStyle(.roundedBorder)
+                .focused($naming)
+                .onSubmit { model.renameLibrary(item.id, to: name) }
+                .onChange(of: naming) { _, focused in if !focused { model.renameLibrary(item.id, to: name) } }
+            TextField("Keywords, with commas", text: $keywords)
+                .textFieldStyle(.roundedBorder)
+                .focused($typingKeywords)
+                .onSubmit { model.setLibraryKeywords(item.id, to: keywords) }
+                .onChange(of: typingKeywords) { _, focused in if !focused { model.setLibraryKeywords(item.id, to: keywords) } }
+            Group {
+                if model.libraryReading.contains(item.id) {
+                    Label("Reading the picture…", systemImage: "hourglass").foregroundStyle(.secondary)
+                } else if item.ingredients != nil {
+                    Label("Ingredients saved", systemImage: "list.bullet").foregroundStyle(.secondary)
+                } else {
+                    Label("No ingredients found", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                }
+            }
+            .font(.caption)
+        }
+        .frame(width: size, alignment: .leading)
+        .onAppear {
+            name = item.name
+            keywords = item.keywords.joined(separator: ", ")
+        }
+        .onChange(of: item.name) { _, new in if !naming { name = new } }
+        .onChange(of: item.keywords) { _, new in if !typingKeywords { keywords = new.joined(separator: ", ") } }
     }
 }
 

@@ -45,6 +45,11 @@ struct AutoKamApp: App {
         }
         .defaultSize(width: 900, height: 640)
 
+        Window("Picture Library", id: "library") {
+            LibraryView(model: model)
+        }
+        .defaultSize(width: 900, height: 640)
+
         Window("Preview", id: "preview") {
             TakePreviewView(model: model)
         }
